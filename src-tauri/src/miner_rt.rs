@@ -395,7 +395,9 @@ impl MinerRt {
     fn request_stop(&self, intent: StopIntent) {
         let mut out = Outbox::default();
         {
-            let mut i = self.inner.lock().unwrap();
+            let mut guard = self.inner.lock().unwrap();
+            // Reborrow through the guard once so `child` and `intent` can be borrowed separately.
+            let i = &mut *guard;
             match i.child.as_mut() {
                 Some(c) => {
                     i.intent = intent;
@@ -404,7 +406,7 @@ impl MinerRt {
                 None if intent == StopIntent::Stop => {
                     let prev = i.session.state();
                     let up = i.session.stop_idle();
-                    self.absorb(&i, prev, up, &mut out);
+                    self.absorb(i, prev, up, &mut out);
                 }
                 None => {}
             }
