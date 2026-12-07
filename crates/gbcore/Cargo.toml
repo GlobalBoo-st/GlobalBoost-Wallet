@@ -1,0 +1,8 @@
+[package]
+name = "gbcore"
+description = "GlobalBoost desktop core: cpuminer log parsing, launch validation, CPU detection, node RPC helpers. std-only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

@@ -1,0 +1,11 @@
+target/
+node_modules/
+src-tauri/gen/
+vendor/cpuminer/*
+!vendor/cpuminer/README.txt
+vendor/daemon/*
+!vendor/daemon/README.txt
+vendor/licenses/COPYING.txt
+shots/
+ui-shots/
+build-desktop.log

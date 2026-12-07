@@ -1,0 +1,11 @@
+Bundled third-party software (unmodified binaries)
+
+cpuminer-opt 26.1 (GPL-2.0) - https://github.com/JayDDee/cpuminer-opt
+  Windows build: cpuminer-opt-26.1-windows.zip
+  SHA-256 caf59deb12831e40475c5245a76bf42f9ba2ff620065be5386b80ec55c998e9c
+  Source: https://github.com/JayDDee/cpuminer-opt/releases/tag/v26.1
+  Includes libcurl, zlib, libstdc++/libgcc/winpthread runtime DLLs under their own licenses.
+
+GlobalBoost Core 25.x globalboostd (MIT) - https://github.com/GlobalBoost/GlobalBoost-Y
+  Extracted from globalboost-25.0.0-win64-setup.exe
+  SHA-256 142d6fc24ec4409d3b58ff47c884215747d7aaeb52a557cb22a08e4b1eab42cd

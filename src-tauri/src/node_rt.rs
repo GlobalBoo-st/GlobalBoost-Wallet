@@ -1,0 +1,203 @@
+//! globalboostd management + JSON-RPC over 127.0.0.1 with cookie auth.
+//!
+//! The app never sees or stores RPC credentials: each call reads the node's
+//! `.cookie`, which the node rewrites on every start. Only methods on
+//! `gbcore::rpc::ALLOWED_METHODS` can be called from the UI.
+
+use crate::winproc;
+use gbcore::rpc::{self, Chain};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+/// Where to reach the node. Cheap to clone, so RPC calls never hold a lock
+/// (a `sendtoaddress` may take a while; status polling must not wait for it).
+#[derive(Debug, Clone)]
+pub struct NodeEndpoint {
+    pub chain: Chain,
+    pub datadir: PathBuf,
+}
+
+pub struct NodeRuntime {
+    pub ep: NodeEndpoint,
+    /// A globalboostd this app started (None if the node was already running / external).
+    pub child: Option<Child>,
+    pub daemon_path: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub enum RpcError {
+    /// Node not reachable (not running / still starting / no cookie).
+    Offline(String),
+    /// Node answered with an error object.
+    Node {
+        code: i64,
+        message: String,
+    },
+    Other(String),
+}
+
+impl RpcError {
+    pub fn to_ui(&self) -> String {
+        match self {
+            RpcError::Offline(m) => format!("offline: {m}"),
+            RpcError::Node { code, message } => format!("node error {code}: {message}"),
+            RpcError::Other(m) => m.clone(),
+        }
+    }
+}
+
+impl NodeEndpoint {
+    fn credentials(&self) -> Result<(String, String), RpcError> {
+        let path = rpc::cookie_path(&self.datadir, self.chain);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|_| RpcError::Offline(format!("no cookie at {}", path.display())))?;
+        rpc::parse_cookie(&text).ok_or_else(|| RpcError::Offline("unreadable cookie".into()))
+    }
+
+    /// Raw call (no allow-list): used internally for `stop` and by `call`.
+    pub fn call_raw(
+        &self,
+        method: &str,
+        params: Value,
+        wallet: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
+        let (user, pass) = self.credentials()?;
+        let path = match wallet {
+            Some(w) if rpc::is_wallet_method(method) => rpc::wallet_path(w),
+            _ => "/".to_string(),
+        };
+        let url = format!("http://127.0.0.1:{}{}", self.chain.rpc_port(), path);
+        let body = json!({ "jsonrpc": "1.0", "id": "gbdesktop", "method": method, "params": params });
+        let resp = ureq::post(&url)
+            .timeout(timeout)
+            .set("Authorization", &rpc::basic_auth(&user, &pass))
+            .set("Content-Type", "application/json")
+            .send_json(body);
+        let v: Value = match resp {
+            Ok(r) => r.into_json().map_err(|e| RpcError::Other(e.to_string()))?,
+            // Core answers RPC errors with HTTP 500 + a JSON body.
+            Err(ureq::Error::Status(code, r)) => match r.into_json::<Value>() {
+                Ok(v) => v,
+                Err(_) => {
+                    return Err(if code == 401 {
+                        RpcError::Offline("authentication failed (stale cookie?)".into())
+                    } else {
+                        RpcError::Other(format!("HTTP {code}"))
+                    })
+                }
+            },
+            Err(ureq::Error::Transport(t)) => return Err(RpcError::Offline(t.to_string())),
+        };
+        if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+            return Err(RpcError::Node {
+                code: e.get("code").and_then(Value::as_i64).unwrap_or(0),
+                message: e.get("message").and_then(Value::as_str).unwrap_or("unknown error").to_string(),
+            });
+        }
+        Ok(v.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    pub fn call(&self, method: &str, params: Value, wallet: Option<&str>) -> Result<Value, RpcError> {
+        if !rpc::ALLOWED_METHODS.contains(&method) {
+            return Err(RpcError::Other(format!("method {method} is not allowed from the UI")));
+        }
+        // sendtoaddress can wait on the wallet; everything else is quick.
+        let t = if method == "sendtoaddress" { Duration::from_secs(60) } else { Duration::from_secs(15) };
+        self.call_raw(method, params, wallet, t)
+    }
+
+    /// Cookie credentials for solo mining (passed to cpuminer, never to the UI).
+    pub fn solo_credentials(&self) -> Option<(String, String)> {
+        self.credentials().ok()
+    }
+}
+
+impl NodeRuntime {
+    pub fn new(chain: Chain, datadir: PathBuf, daemon_path: Option<PathBuf>) -> Self {
+        NodeRuntime { ep: NodeEndpoint { chain, datadir }, child: None, daemon_path }
+    }
+
+    pub fn managed_running(&mut self) -> bool {
+        match self.child.as_mut() {
+            Some(c) => match c.try_wait() {
+                Ok(None) => true,
+                _ => {
+                    self.child = None;
+                    false
+                }
+            },
+            None => false,
+        }
+    }
+
+    pub fn locate_daemon(&self, resource_dir: Option<&Path>) -> Option<PathBuf> {
+        let name = format!("globalboostd{}", winproc::EXE);
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(p) = &self.daemon_path {
+            candidates.push(p.clone());
+        }
+        if let Some(r) = resource_dir {
+            candidates.push(r.join("daemon").join(&name));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(d) = exe.parent() {
+                candidates.push(d.join("daemon").join(&name));
+            }
+        }
+        #[cfg(windows)]
+        for var in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+            if let Ok(pf) = std::env::var(var) {
+                candidates.push(Path::new(&pf).join("GlobalBoost").join("daemon").join(&name));
+            }
+        }
+        candidates.into_iter().find(|p| p.is_file())
+    }
+
+    pub fn start(&mut self, resource_dir: Option<&Path>) -> Result<PathBuf, String> {
+        if self.managed_running() {
+            return Err("The node is already running.".into());
+        }
+        let exe = self.locate_daemon(resource_dir).ok_or(
+            "globalboostd was not found. Install GlobalBoost Core 25.x or set the daemon path in Node settings.",
+        )?;
+        std::fs::create_dir_all(&self.ep.datadir).map_err(|e| format!("Cannot create data directory: {e}"))?;
+        let mut cmd = Command::new(&exe);
+        cmd.arg(format!("-datadir={}", self.ep.datadir.display()))
+            .arg("-server=1")
+            .arg("-rpcbind=127.0.0.1")
+            .arg("-rpcallowip=127.0.0.1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(f) = self.ep.chain.flag() {
+            cmd.arg(f);
+        }
+        winproc::hide_window(&mut cmd, false);
+        let child = cmd.spawn().map_err(|e| format!("Could not start {}: {e}", exe.display()))?;
+        self.child = Some(child);
+        Ok(exe)
+    }
+
+    /// Graceful shutdown via RPC `stop`; waits up to `wait`.
+    pub fn stop(&mut self, wait: Duration) -> Result<(), String> {
+        let _ = self.ep.call_raw("stop", json!([]), None, Duration::from_secs(5));
+        if let Some(mut c) = self.child.take() {
+            let deadline = std::time::Instant::now() + wait;
+            loop {
+                match c.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
+                    _ => {
+                        // Never hard-kill the node: an interrupted flush is worse than a
+                        // node that finishes shutting down on its own.
+                        return Err("The node is still shutting down.".into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
