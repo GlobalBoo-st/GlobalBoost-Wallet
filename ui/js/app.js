@@ -129,7 +129,10 @@ function renderChrome(s) {
     ? (syncing ? `<span class="warn">Syncing ${(Math.floor(pct * 100) / 100).toFixed(2)}% · ${int(bc.blocks)}/${int(bc.headers)}${esc(syncEta(bc))}</span>` : `<span class="ok">● Synced</span> · block ${int(bc.blocks)} · ${n.network?.connections ?? 0} peers`)
     : `<span class="err">● Node offline</span>`;
   $('#sb-chain').textContent = (s.settings?.chain || 'main').toUpperCase();
-  $('#sb-wallet').textContent = s.settings?.wallet ? `wallet: ${s.settings.wallet}` : 'wallet: default';
+  const loaded = n?.loadedWallets;
+  $('#sb-wallet').innerHTML = online && n.walletNote ? `<span class="warn">${n.walletNote.startsWith('Loading') ? esc(n.walletNote) : '⚠ no wallet open'}</span>`
+    : online && loaded && !loaded.length ? '<span class="warn">no wallet open</span>'
+    : esc(s.settings?.wallet ? `wallet: ${s.settings.wallet}` : 'wallet: default');
   const wi = s.walletInfo;
   const lock = $('#sb-lock');
   if (!wi) { lock.textContent = ''; } else if (wi.unlocked_until === undefined) { lock.innerHTML = '<span class="warn" title="Wallet is not encrypted. Click to encrypt.">⚠ not encrypted</span>'; } else if (wi.unlocked_until > Date.now() / 1000) { lock.innerHTML = '<span class="ok" title="Wallet unlocked">🔓 unlocked</span>'; } else { lock.innerHTML = '<span title="Wallet encrypted and locked">🔒 locked</span>'; }
@@ -148,6 +151,13 @@ function renderChrome(s) {
 
 async function pollNode() {
   try { store.set({ node: await invoke('node_status') }); } catch (e) { store.set({ node: { online: false, error: String(e) } }); }
+  // The backend may have auto-loaded a wallet and switched to it: pick that up.
+  const n = store.get().node, cur = store.get().settings;
+  if (n?.online && n.wallet != null && cur && n.wallet !== cur.wallet) {
+    const fresh = await invoke('settings_get');
+    store.set({ settings: fresh });
+    if (cur.wallet !== '' || n.wallet !== '') toast(`Wallet “${n.wallet || 'default'}” opened`, 'ok');
+  }
   if (store.get().node?.online) {
     try { store.set({ walletInfo: await invoke('rpc', { method: 'getwalletinfo' }) }); } catch { store.set({ walletInfo: null }); }
   }

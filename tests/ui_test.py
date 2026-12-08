@@ -297,6 +297,22 @@ with sync_playwright() as p:
     check("savings" in pg.inner_text("#wl-list") and pg.evaluate("window.__gb.store.get().settings.wallet") == "savings", "create wallet")
     pg.screenshot(path=str(OUT / "09-wallets.png"))
 
+    # ── wallet auto-load: last used → default → first on disk ─────────────
+    pg.evaluate("""async () => { const g = window.__gb; await g.invoke('node_stop'); g.mock.wallet.wallets = []; g.mock.settings.wallet = 'cold'; await g.invoke('node_start'); }""")
+    pg.wait_for_function("window.__gb.store.get().settings.wallet === 'cold'", timeout=8000)
+    check(pg.evaluate("window.__gb.mock.wallet.wallets") == ["cold"], "auto-loads the last-used wallet after the node starts")
+    check("cold" in pg.inner_text("#sb-wallet"), "status bar shows the auto-loaded wallet")
+    pg.evaluate("""async () => { const g = window.__gb; await g.invoke('node_stop'); g.mock.wallet.wallets = []; g.mock.settings.wallet = 'gone'; await g.invoke('node_start'); }""")
+    pg.wait_for_function("window.__gb.store.get().settings.wallet === 'main'", timeout=8000)
+    check(pg.evaluate("window.__gb.mock.wallet.wallets") == ["main"], "falls back to the first wallet on disk")
+    pg.evaluate("""async () => { const g = window.__gb; await g.invoke('node_stop'); g.mock.wallet.wallets = []; g.mock.wallet.dir = []; await g.invoke('node_start'); }""")
+    pg.wait_for_function("document.querySelector('#sb-wallet').textContent.includes('no wallet open')", timeout=8000)
+    nav("overview"); pg.wait_for_function("document.querySelector('#ov-banner.show') && document.querySelector('#ov-msg').textContent.includes('No wallet found')", timeout=8000)
+    check(pg.locator("#ov-msg a[href='#wallets']").count() == 1, "no-wallet banner links to the Wallets page")
+    pg.screenshot(path=str(OUT / "12-no-wallet.png"))
+    pg.evaluate("""async () => { const g = window.__gb; g.mock.wallet.dir = ['main', 'cold']; await g.invoke('node_stop'); g.mock.settings.wallet = 'main'; await g.invoke('node_start'); }""")
+    pg.wait_for_function("window.__gb.mock.wallet.wallets.includes('main')", timeout=8000)
+
     # ── links page ───────────────────────────────────────────────────────
     nav("links")
     check(pg.locator(".link-card").count() == 13, "links page cards")

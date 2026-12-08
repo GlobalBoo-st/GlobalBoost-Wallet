@@ -58,7 +58,9 @@ export default {
           const ok = await ask({ title: `Close wallet “${esc(d.close)}”?`, body: 'Closing unloads the wallet from the node. You can open it again any time.', ok: 'Close wallet' });
           if (!ok) return;
           await rpc('unloadwallet', [d.close]);
-          if (store.get().settings.wallet === d.close) await saveSettings({ wallet: '' });
+          // Switch to another open wallet; if none is left, remember this one so it opens next time.
+          const left = await rpc('listwallets', []).catch(() => []);
+          if (store.get().settings.wallet === d.close && left.length) await saveSettings({ wallet: left[0] });
           toast('Wallet closed', 'ok');
         }
         load();

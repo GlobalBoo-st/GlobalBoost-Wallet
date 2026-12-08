@@ -259,6 +259,124 @@ struct NodeStatus {
     error: Option<String>,
     blockchain: Value,
     network: Value,
+    /// Wallet the UI talks to (settings.wallet, possibly just chosen by auto-load).
+    wallet: String,
+    /// Names of the wallets the node has loaded.
+    loaded_wallets: Vec<String>,
+    /// "loading <name>" while auto-load runs, or a note when there is nothing to load.
+    wallet_note: Option<String>,
+}
+
+// ───────────────────────────────────────────── wallet auto-load
+//
+// Like the Qt wallet: when the node is up and no wallet is loaded, open the
+// last-used wallet (settings.wallet), else the default wallet in the data
+// directory, else the first wallet found there. Runs once per node session,
+// so a wallet the user closes on purpose stays closed until the next start.
+
+static AUTOLOAD: Mutex<AutoLoad> = Mutex::new(AutoLoad { done: false, busy: false, note: None, uptime: 0 });
+
+struct AutoLoad {
+    done: bool,
+    busy: bool,
+    note: Option<String>,
+    /// Node uptime at the last check: if it goes down, the node restarted.
+    uptime: u64,
+}
+
+fn names(v: &Value, key: Option<&str>) -> Vec<String> {
+    let arr = match key {
+        Some(k) => v.get(k).and_then(Value::as_array),
+        None => v.as_array(),
+    };
+    arr.map(|a| {
+        a.iter()
+            .filter_map(|x| {
+                x.as_str().map(str::to_string).or_else(|| x.get("name").and_then(Value::as_str).map(str::to_string))
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Pick which wallet to open: the last one used, then the default ("") wallet, then the first on disk.
+fn pick_wallet(last: &str, on_disk: &[String]) -> Option<String> {
+    if on_disk.iter().any(|w| w == last) {
+        return Some(last.to_string());
+    }
+    if on_disk.iter().any(|w| w.is_empty()) {
+        return Some(String::new());
+    }
+    on_disk.first().cloned()
+}
+
+fn set_active_wallet(st: &AppState, name: &str) {
+    let mut s = st.settings.lock().unwrap();
+    if s.wallet != name {
+        s.wallet = name.to_string();
+        let _ = s.save(&st.settings_path);
+    }
+}
+
+/// Called from node_status. Returns the loaded wallet names.
+fn ensure_wallet(st: &AppState, ep: &NodeEndpoint) -> Vec<String> {
+    if let Some(up) = ep.call("uptime", json!([]), None).ok().and_then(|v| v.as_u64()) {
+        let mut a = AUTOLOAD.lock().unwrap();
+        if up < a.uptime && !a.busy {
+            a.done = false; // a new node session
+        }
+        a.uptime = up;
+    }
+    let loaded = ep.call("listwallets", json!([]), None).map(|v| names(&v, None)).unwrap_or_default();
+    let last = st.settings.lock().unwrap().wallet.clone();
+    if !loaded.is_empty() {
+        // Talk to a wallet that is actually loaded: keep the chosen one, else use the first.
+        if !loaded.contains(&last) {
+            set_active_wallet(st, &loaded[0]);
+        }
+        let mut a = AUTOLOAD.lock().unwrap();
+        a.done = true;
+        a.note = None;
+        return loaded;
+    }
+    {
+        let mut a = AUTOLOAD.lock().unwrap();
+        if a.done || a.busy {
+            return loaded;
+        }
+        a.busy = true;
+    }
+    let st2 = st.clone();
+    let ep2 = ep.clone();
+    std::thread::spawn(move || {
+        let on_disk =
+            ep2.call("listwalletdir", json!([]), None).map(|v| names(&v, Some("wallets"))).unwrap_or_default();
+        let note = match pick_wallet(&last, &on_disk) {
+            None => Some("No wallet found in the data directory.".to_string()),
+            Some(name) => {
+                AUTOLOAD.lock().unwrap().note =
+                    Some(format!("Loading wallet “{}”…", if name.is_empty() { "default" } else { &name }));
+                // load_on_startup = true, so the node opens it by itself next time.
+                // Loading can rescan, so allow plenty of time.
+                match ep2.call_raw("loadwallet", json!([name, true]), None, Duration::from_secs(600)) {
+                    Ok(_) => {
+                        set_active_wallet(&st2, &name);
+                        None
+                    }
+                    Err(e) if e.to_ui().contains("already loaded") => {
+                        set_active_wallet(&st2, &name);
+                        None
+                    }
+                    Err(e) => Some(format!("Couldn't open wallet “{name}”: {}", e.to_ui())),
+                }
+            }
+        };
+        let mut a = AUTOLOAD.lock().unwrap();
+        a.busy = false;
+        a.done = true;
+        a.note = note;
+    });
+    loaded
 }
 
 #[tauri::command]
@@ -272,7 +390,17 @@ async fn node_status(state: State<'_, AppState>) -> Result<NodeStatus, String> {
         let ep = st.endpoint();
         let bc = ep.call("getblockchaininfo", json!([]), None);
         let net = ep.call("getnetworkinfo", json!([]), None).unwrap_or(Value::Null);
+        let loaded_wallets = if bc.is_ok() {
+            ensure_wallet(&st, &ep)
+        } else {
+            // Node gone: auto-load again the next time it comes up.
+            *AUTOLOAD.lock().unwrap() = AutoLoad { done: false, busy: false, note: None, uptime: 0 };
+            Vec::new()
+        };
         NodeStatus {
+            wallet: st.settings.lock().unwrap().wallet.clone(),
+            loaded_wallets,
+            wallet_note: AUTOLOAD.lock().unwrap().note.clone(),
             online: bc.is_ok(),
             managed,
             chain: st.settings.lock().unwrap().chain.clone(),
@@ -301,6 +429,7 @@ async fn node_start(state: State<'_, AppState>) -> Result<String, String> {
 #[tauri::command]
 async fn node_stop(state: State<'_, AppState>) -> Result<(), String> {
     let st = state.inner().clone();
+    *AUTOLOAD.lock().unwrap() = AutoLoad { done: false, busy: false, note: None, uptime: 0 };
     blocking(move || {
         if st.miner.is_running() && st.settings.lock().unwrap().miner.preset == "solo" {
             st.miner.stop();
@@ -921,5 +1050,16 @@ mod tests {
         assert_eq!(https_host("http://boostr.live"), None);
         assert_eq!(https_host("https://evil.com@globalboo.st/"), None);
         assert_eq!(base64_decode("cHNidP8=").unwrap(), b"psbt\xff");
+    }
+    #[test]
+    fn wallet_choice() {
+        let disk = vec!["".to_string(), "cold".to_string(), "main".to_string()];
+        assert_eq!(pick_wallet("main", &disk).as_deref(), Some("main"));
+        assert_eq!(pick_wallet("gone", &disk).as_deref(), Some(""));
+        assert_eq!(pick_wallet("", &["cold".to_string()]).as_deref(), Some("cold"));
+        assert_eq!(pick_wallet("x", &[]), None);
+        let v = json!({"wallets": [{"name": ""}, {"name": "cold"}]});
+        assert_eq!(names(&v, Some("wallets")), vec!["".to_string(), "cold".to_string()]);
+        assert_eq!(names(&json!(["a", "b"]), None), vec!["a".to_string(), "b".to_string()]);
     }
 }

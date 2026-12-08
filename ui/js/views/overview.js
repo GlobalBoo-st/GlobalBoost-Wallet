@@ -61,7 +61,7 @@ export default {
     const refresh = async () => {
       const n = store.get().node;
       if (!n?.online) {
-        el('ov-msg').textContent = n?.managed ? 'The node is starting…' : 'The node is not running. Start it on the Node page to see balances and activity.';
+        el('ov-msg').innerHTML = n?.managed ? 'The node is starting…' : 'The node is not running. <a href="#node" style="color:var(--brand)">Start it on the Node page →</a>';
         el('ov-banner').dataset.kind = n?.managed ? 'info' : 'warning'; el('ov-banner').classList.add('show');
         return;
       }
@@ -78,8 +78,12 @@ export default {
         total = b.trusted + b.untrusted_pending + b.immature; fiat();
         el('ov-avail').textContent = bsty(b.trusted); el('ov-pend').textContent = bsty(b.untrusted_pending); el('ov-imm').textContent = bsty(b.immature);
       } else {
-        el('ov-msg').textContent = `Wallet: ${bal.reason}. Load or create a wallet on the Node page.`;
-        el('ov-banner').dataset.kind = 'warning'; el('ov-banner').classList.add('show');
+        const note = store.get().node?.walletNote;
+        const loading = note && note.startsWith('Loading');
+        el('ov-msg').innerHTML = loading ? esc(note)
+          : `${esc(note || 'No wallet is open.')} <a href="#wallets" style="color:var(--brand)">Create, restore or open a wallet →</a>`;
+        if (txs.status !== 'fulfilled') el('ov-tx').innerHTML = '<tr><td><div class="empty-art"><img src="assets/art/empty-coin.svg" alt=""><b>No wallet open</b>Balances and activity appear once a wallet is open.</div></td></tr>';
+        el('ov-banner').dataset.kind = loading ? 'info' : 'warning'; el('ov-banner').classList.add('show');
       }
       if (txs.status === 'fulfilled') {
         const rows = txs.value.slice().reverse();
