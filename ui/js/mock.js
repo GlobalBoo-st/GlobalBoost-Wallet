@@ -29,9 +29,10 @@ export function createMock() {
     animations: true, consoleVisible: false, consoleEnabled: false, firstRunDone: true,
     node: { pruneMb: 0, dbcacheMb: 450, par: 0, listen: true, upnp: false, natpmp: false, proxy: '', onion: '', maxConnections: 125, spendZeroConfChange: true, walletRbf: true, signer: '' },
     window: { minimizeToTray: false, minimizeOnClose: false, startOnLogin: false, startMinimized: false },
-    display: { unit: 'BSTY', textScale: 1.12, hideBalances: false, txUrls: 'https://bstyexplorer.globalboost.info/tx/%s\nhttps://xxplorer.globalboo.st/tx/%s', animations: true, soundOnReward: true, soundOnShare: false, volume: 0.7 },
+    display: { unit: 'BSTY', textScale: 1.12, hideBalances: false, txUrls: 'https://bstyexplorer.globalboost.info/tx/%s\nhttps://xxplorer.globalboo.st/tx/%s', animations: true, soundOnReward: true, soundOnShare: false, volume: 0.7, showTicker: true, sidebarCollapsed: false },
     walletOpts: { coinControl: false, psbtControls: false, unlockSeconds: 60, confTarget: 6 },
     requests: [],
+    progress: { shares: 0, blocks: 0, miningSeconds: 0, hashes: 0, achievements: {} },
     miner: { preset: 'zpool', url: PRESETS[0].url, payoutAddress: '', login: '', password: PRESETS[0].password, algo: 'yescrypt', threads: 0, binary: '', extraArgs: '', lowPriority: true },
   };
   const defaults = structuredClone(settings);
@@ -72,6 +73,8 @@ export function createMock() {
     switch (method) {
       case 'getblockchaininfo': return { chain: 'main', blocks: node.blocks, headers: node.headers, verificationprogress: node.blocks / node.headers, difficulty: 0.01234, initialblockdownload: node.blocks < node.headers, size_on_disk: 1.9e9, time: Date.now() / 1000 - 120 | 0, pruned: settings.node.pruneMb > 0 };
       case 'getnetworkinfo': return { version: 250000, subversion: '/GlobalBoost:25.0.0/', connections: node.peers, connections_in: 1, connections_out: Math.max(0, node.peers - 1), networkactive: true };
+      case 'getblockhash': return `00000000${hex(8)}${String(params[0]).padStart(12, '0')}${hex(36)}`;
+      case 'getblockheader': { const h = +String(params[0]).slice(16, 28); return { hash: params[0], height: h, time: (Date.now() / 1000 | 0) - (node.blocks - h) * 600 - 40, nTx: 1 + (h % 7), difficulty: 0.01234 }; }
       case 'getmininginfo': return { blocks: node.blocks, difficulty: 0.01234, networkhashps: 2.41e6 };
       case 'getmempoolinfo': return { size: 7, usage: 21500 };
       case 'uptime': return (Date.now() / 1000 | 0) - node.startedAt;
@@ -225,8 +228,30 @@ export function createMock() {
     return errs;
   }
 
+  // ── price ticker (FreiExchange BSTY/BTC + BSTY/LTC, Biconomy BSTY/USDT) ──
+  const px = { btc: 47504.91, ltc: 35.36, frei: 0.00000036, freiLtc: 0.000418, bico: 0.01875, fail: false, calls: 0 };
+  function priceTicker() {
+    px.calls++;
+    if (px.fail) throw new Error('Biconomy: timed out; FreiExchange: timed out');
+    const w = (v, p) => +(v * (1 + (Math.random() - 0.5) * p)).toPrecision(4);
+    px.bico = w(px.bico, 0.03); px.btc = w(px.btc, 0.004);
+    const mk = [
+      { exchange: 'Biconomy', pair: 'BSTY/USDT', quote: 'USDT', last: px.bico, lastUsd: px.bico, bid: +(px.bico * 0.987).toPrecision(4), ask: +(px.bico * 1.019).toPrecision(4), high: 0.01997, low: 0.01801, changePct: 2.41, volumeBsty: 4333.05, volumeUsd: 82.04, avgUsd: 82.04 / 4333.05, url: 'https://www.biconomy.com/exchange/BSTY_USDT' },
+      { exchange: 'FreiExchange', pair: 'BSTY/BTC', quote: 'BTC', last: px.frei, lastUsd: px.frei * px.btc, bid: 0.00000035, ask: 0.00000037, high: 0.00000037, low: 0.00000034, changePct: 0, volumeBsty: 6595.17, volumeUsd: 0.00239407 * px.btc, avgUsd: 0.00239407 / 6595.17 * px.btc, url: 'https://freiexchange.com/market/BSTY/BTC' },
+      { exchange: 'FreiExchange', pair: 'BSTY/LTC', quote: 'LTC', last: px.freiLtc, lastUsd: px.freiLtc * px.ltc, bid: 0.000401, ask: 0.000566, high: 0.000566, low: 0.000418, changePct: -20.97, volumeBsty: 229.75, volumeUsd: 0.11706566 * px.ltc, avgUsd: 0.11706566 / 229.75 * px.ltc, url: 'https://freiexchange.com/market/BSTY/LTC' },
+    ];
+    const vol = mk.reduce((a, m) => a + m.volumeBsty, 0);
+    const vusd = mk.reduce((a, m) => a + m.volumeUsd, 0);
+    return {
+      updated: Date.now() / 1000 | 0, markets: mk, volumeBsty: vol, volumeUsd: vusd, btcUsd: px.btc, ltcUsd: px.ltc, errors: [],
+      avgUsd: mk.reduce((a, m) => a + m.avgUsd * m.volumeBsty, 0) / vol,
+      lastUsd: mk.reduce((a, m) => a + m.lastUsd * m.volumeBsty, 0) / vol,
+    };
+  }
+
   const commands = {
-    app_info: () => ({ version: '0.1.0', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: 'C:\\Program Files\\GlobalBoost\\cpuminer', variants: LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })), autoVariant: 'cpuminer-avx2-sha', presets: PRESETS }),
+    price_ticker: async () => { if (!settings.display.showTicker) throw new Error('The price ticker is turned off in Settings → Display.'); await sleep(150); return priceTicker(); },
+    app_info: () => ({ version: '0.3.0', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: 'C:\\Program Files\\GlobalBoost\\cpuminer', variants: LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })), autoVariant: 'cpuminer-avx2-sha', presets: PRESETS }),
     settings_get: () => structuredClone(settings),
     settings_set: ({ settings: s }) => { Object.assign(settings, structuredClone(s)); },
     node_status: () => ({
@@ -307,6 +332,6 @@ export function createMock() {
     setSpeed(x) { speed = x; },
     forceShare(kind = 'acc') { if (m.running) share(kind); },
     crash() { if (m.running) { log(`${ts()} SW_ERR: simulated crash`); clearTimers(); m.uptimeCarry += Date.now() - m.runStart; m.running = false; m.stats.lastError = 'SW_ERR: simulated crash'; log('-- miner exited (code 3) --'); setState('error'); emit('miner:message', { text: m.stats.lastError, error: true }); statsOut(); } },
-    node, settings,
+    node, settings, price: px,
   };
 }

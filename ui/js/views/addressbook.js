@@ -34,7 +34,7 @@ export default {
         <td><div class="row-actions">${purpose === 'send' ? `<button class="btn ghost small" data-send="${esc(r.address)}" data-label="${esc(r.label)}">Send</button>` : ''}
         <button class="btn ghost small" data-copy="${esc(r.address)}">Copy</button><button class="btn ghost small" data-edit="${esc(r.address)}" data-label="${esc(r.label)}">Edit</button>
         <button class="btn ghost small" data-exp="${esc(r.address)}">Explorer ↗</button></div></td></tr>`).join('')
-        : `<tr><td colspan="3" class="empty">${purpose === 'send' ? 'No contacts yet. Add one, or give a label to a recipient when you send.' : 'Labelled receiving addresses appear here. Create them on the Receive page.'}</td></tr>`;
+        : `<tr><td colspan="3"><div class="empty-art"><img src="assets/art/empty-book.svg" alt=""><b>${purpose === 'send' ? 'No contacts yet' : 'No labelled addresses yet'}</b>${purpose === 'send' ? 'Add one, or give a label to a recipient when you send.' : 'Labelled receiving addresses appear here. Create them on the Receive page.'}</div></td></tr>`;
     }
     el('ab-body').addEventListener('click', async (e) => {
       const d = e.target.dataset || {};

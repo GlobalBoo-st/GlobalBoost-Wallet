@@ -8,6 +8,7 @@
 
 mod miner_rt;
 mod node_rt;
+mod price;
 mod settings;
 mod winproc;
 
@@ -168,8 +169,12 @@ fn settings_set(state: State<'_, AppState>, settings: Settings) -> Result<(), St
 /// Qt: Options → Reset Options.
 #[tauri::command]
 fn settings_reset(state: State<'_, AppState>) -> Result<Settings, String> {
-    let keep_wallet = state.settings.lock().unwrap().wallet.clone();
-    let fresh = Settings { wallet: keep_wallet, first_run_done: true, ..Default::default() };
+    let (keep_wallet, keep_progress) = {
+        let s = state.settings.lock().unwrap();
+        (s.wallet.clone(), s.progress.clone())
+    };
+    // Achievements and lifetime totals survive a reset; they aren't preferences.
+    let fresh = Settings { wallet: keep_wallet, progress: keep_progress, first_run_done: true, ..Default::default() };
     fresh.save(&state.settings_path).map_err(|e| e.to_string())?;
     *state.settings.lock().unwrap() = fresh.clone();
     Ok(fresh)
@@ -201,7 +206,7 @@ fn open_link(app: tauri::AppHandle, state: State<'_, AppState>, url: String) -> 
         "github.com",
         "fsnn.net",
         "freiexchange.com",
-        "www.biconomy.com",
+        "biconomy.com",
         "rustup.rs",
     ];
     let configured: Vec<String> =
@@ -227,7 +232,12 @@ fn https_host(url: &str) -> Option<String> {
 async fn export_text(app: tauri::AppHandle, file_name: String, contents: String) -> Result<Option<String>, String> {
     blocking(move || {
         let ext = file_name.rsplit('.').next().unwrap_or("txt").to_string();
-        let picked = app.dialog().file().set_file_name(&file_name).add_filter(ext.to_uppercase(), &[ext.as_str()]).blocking_save_file();
+        let picked = app
+            .dialog()
+            .file()
+            .set_file_name(&file_name)
+            .add_filter(ext.to_uppercase(), &[ext.as_str()])
+            .blocking_save_file();
         let Some(fp) = picked else { return Ok(None) };
         let path = fp.into_path().map_err(|e| e.to_string())?;
         std::fs::write(&path, contents).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
@@ -441,7 +451,10 @@ async fn wallet_send(state: State<'_, AppState>, request: SendRequest) -> Result
             options.insert("subtract_fee_from_outputs".into(), Value::Array(subtract));
         }
         if !r.inputs.is_empty() {
-            options.insert("inputs".into(), json!(r.inputs.iter().map(|i| json!({"txid": i.txid, "vout": i.vout})).collect::<Vec<_>>()));
+            options.insert(
+                "inputs".into(),
+                json!(r.inputs.iter().map(|i| json!({"txid": i.txid, "vout": i.vout})).collect::<Vec<_>>()),
+            );
             options.insert("add_inputs".into(), json!(false));
         }
         if let Some(c) = r.change_address.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
@@ -531,7 +544,8 @@ async fn wallet_backup(app: tauri::AppHandle, state: State<'_, AppState>) -> Res
     let wallet = state.wallet();
     blocking(move || {
         let name = format!("{}-backup.dat", wallet.clone().unwrap_or_else(|| "wallet".into()));
-        let Some(fp) = app.dialog().file().set_file_name(&name).add_filter("Wallet backup", &["dat"]).blocking_save_file()
+        let Some(fp) =
+            app.dialog().file().set_file_name(&name).add_filter("Wallet backup", &["dat"]).blocking_save_file()
         else {
             return Ok(None);
         };
@@ -545,7 +559,11 @@ async fn wallet_backup(app: tauri::AppHandle, state: State<'_, AppState>) -> Res
 
 /// Qt: File → Restore Wallet… (native Open dialog → restorewallet name path).
 #[tauri::command]
-async fn wallet_restore(app: tauri::AppHandle, state: State<'_, AppState>, name: String) -> Result<Option<Value>, String> {
+async fn wallet_restore(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Option<Value>, String> {
     if name.trim().is_empty() || name.len() > 64 || name.contains(['/', '\\', ':']) {
         return Err("Choose a wallet name (letters, digits, space, _ . -).".into());
     }
@@ -592,7 +610,8 @@ async fn psbt_save_file(app: tauri::AppHandle, psbt: String) -> Result<Option<St
         return Err("Not a PSBT.".into());
     }
     blocking(move || {
-        let Some(fp) = app.dialog().file().set_file_name("transaction.psbt").add_filter("PSBT", &["psbt"]).blocking_save_file()
+        let Some(fp) =
+            app.dialog().file().set_file_name("transaction.psbt").add_filter("PSBT", &["psbt"]).blocking_save_file()
         else {
             return Ok(None);
         };
@@ -762,6 +781,31 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+// ───────────────────────────────────────────── price ticker
+
+static PRICE_CACHE: Mutex<Option<(std::time::Instant, price::Ticker)>> = Mutex::new(None);
+
+/// Current BSTY price from FreiExchange and Biconomy, cached for 45 s.
+#[tauri::command]
+async fn price_ticker(state: State<'_, AppState>, force: Option<bool>) -> Result<price::Ticker, String> {
+    if !state.settings.lock().unwrap().display.show_ticker {
+        return Err("The price ticker is turned off in Settings → Display.".into());
+    }
+    if !force.unwrap_or(false) {
+        if let Some((at, t)) = PRICE_CACHE.lock().unwrap().as_ref() {
+            if at.elapsed() < Duration::from_secs(45) {
+                return Ok(t.clone());
+            }
+        }
+    }
+    let t = tauri::async_runtime::spawn_blocking(price::fetch).await.map_err(|e| e.to_string())?;
+    if t.markets.is_empty() {
+        return Err(t.errors.join("; "));
+    }
+    *PRICE_CACHE.lock().unwrap() = Some((std::time::Instant::now(), t.clone()));
+    Ok(t)
+}
+
 // ───────────────────────────────────────────── run
 
 pub fn run() {
@@ -778,8 +822,7 @@ pub fn run() {
             let (chain, datadir) = chain_and_datadir(&settings);
             let daemon = Some(settings.daemon_path.trim()).filter(|p| !p.is_empty()).map(PathBuf::from);
             let auto_start = settings.auto_start_node;
-            let start_hidden =
-                settings.window.start_minimized || std::env::args().any(|a| a == "--minimized");
+            let start_hidden = settings.window.start_minimized || std::env::args().any(|a| a == "--minimized");
             let state = AppState {
                 miner: MinerRt::new(app.handle().clone()),
                 node: Arc::new(Mutex::new(NodeRuntime::new(chain, datadir, daemon))),
@@ -850,6 +893,7 @@ pub fn run() {
             miner_pause,
             miner_resume,
             miner_stop,
+            price_ticker,
         ])
         .build(tauri::generate_context!())
         .expect("error while building GlobalBoost")

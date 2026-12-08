@@ -51,7 +51,7 @@ export default {
           <td>${t.label ? esc(t.label) + '<div class="muted addr" style="font-size:12px">' + esc(short(t.address, 14)) + '</div>' : `<span class="addr">${esc(short(t.address, 14))}</span>`}</td>
           <td class="num">${conf}</td><td class="num"><span class="${t.amount < 0 ? 'out' : 'in'}">${esc(bsty(t.amount, { sign: true }))}</span></td>
           <td><div class="row-actions"><button class="btn ghost small" data-copy="${i}" title="${esc(t.txid)}">Copy txid</button></div></td></tr>`;
-      }).join('') : '<tr><td colspan="6" class="empty">No matching transactions.</td></tr>';
+      }).join('') : '<tr><td colspan="6"><div class="empty-art"><img src="assets/art/empty-tx.svg" alt=""><b>No matching transactions</b>Try a wider date range or clear the filters.</div></td></tr>';
     };
     const load = () => rpc('listtransactions', ['*', 1000, 0, true])
       .then((list) => { all = list.slice().reverse(); render(); })

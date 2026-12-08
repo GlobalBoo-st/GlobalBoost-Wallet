@@ -132,6 +132,10 @@ export const LINKS = {
     { name: 'Xplorer', url: 'https://xplorer.globalboo.st/', desc: 'Alternative explorer.' },
     { name: 'eIquidus explorer', url: 'https://bstyexplorer.globalboost.info/', desc: 'Community eIquidus explorer.' },
   ],
+  exchanges: [
+    { name: 'FreiExchange', url: 'https://freiexchange.com/market/BSTY/BTC', desc: 'BSTY/BTC and BSTY/LTC markets.' },
+    { name: 'Biconomy', url: 'https://www.biconomy.com/exchange/BSTY_USDT', desc: 'BSTY/USDT market.' },
+  ],
   guide: { name: 'Mining guide', url: 'https://globalboo.st/how-to-mine-globalboost-bsty/', desc: 'How to mine BSTY.' },
   wallets: { name: 'Wallet downloads', url: 'https://globalboo.st/wallets/', desc: 'Official wallet releases.' },
   faq: { name: 'FAQ', url: 'https://globalboo.st/faq/', desc: 'Frequently asked questions.' },

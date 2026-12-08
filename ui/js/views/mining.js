@@ -4,6 +4,7 @@ import { Stage, formatRate } from '../stage.js';
 import { $, $$, esc, int, uptime, debounce, copy, tip, human, LINKS, openLink } from '../util.js';
 import { ring } from '../celebrate.js';
 import { pickFile } from '../backend.js';
+import { HashLab, hashLabFoot, chainFeed, factsWidget, renderAchievements } from '../play.js';
 
 const PILL = { idle: 'IDLE', starting: 'STARTING', dispatch: 'WORK DISPATCHED', mining: '● MINING', accepted: '✓ SHARE ACCEPTED', paused: 'PAUSED', stopped: 'STOPPED', error: 'ERROR' };
 const FIELDS = ['url', 'address', 'login', 'password', 'algo', 'threads', 'binary', 'extra'];
@@ -31,7 +32,8 @@ function classify(l) {
 }
 
 export default {
-  mount(root, { store, invoke, toast, saveSettings: saveAll }) {
+  mount(root, ctx) {
+    const { store, invoke, toast, saveSettings: saveAll } = ctx;
     const { info, settings } = store.get();
     const form = structuredClone(settings.miner);
     if (!form.threads) form.threads = Math.max(1, info.cores - 1);
@@ -53,7 +55,7 @@ export default {
         <div class="step" data-s="3"><span class="n">3</span><div><b>CPU threads</b>More threads, more hashes. Leave one free for normal use.</div></div>
         <div class="step" data-s="4"><span class="n">4</span><div><b>Start</b>Press <i>Start mining</i>. You'll hear a chime when a reward arrives.</div></div>
       </div>
-      <div class="explain" id="explain" style="margin-bottom:14px"><span class="icon" id="ex-icon"></span><div><b id="ex-title"></b> <span id="ex-text"></span></div></div>
+      <div class="card art-hero art-chip mine-hero explain" id="explain"><span class="icon" id="ex-icon" style="font-size:30px"></span><div class="txt"><b id="ex-title"></b><span id="ex-text"></span></div></div>
       <div class="mining">
         <div class="grid" style="gap:12px">
           <div class="stage" id="stage"><canvas id="stage-canvas" aria-label="Mining state animation" role="img"></canvas></div>
@@ -102,6 +104,16 @@ export default {
         <button class="btn ghost small" id="log-clear" hidden>Clear</button>
       </div>
       <div class="log mono" id="log" hidden></div>
+      <div class="play">
+        <div class="card pad"><div class="section-label">Hash lab${tip('An illustration of the guessing game your CPU plays. Each line is a sample attempt: a nonce (the number being tried) and the hash it produces. A hash with enough leading zeros wins. The real miner tries far more than can be drawn; shares and blocks show up here when they really happen.')}<span class="grow"></span><span class="hint">live sample</span></div>
+          <div class="hashlab"><canvas id="hashlab" role="img" aria-label="Animated sample of hash attempts"></canvas></div>
+          <div class="hashlab-foot" id="hashlab-foot"></div></div>
+        <div class="grid" style="gap:12px;align-content:start">
+          <div class="card pad"><div class="section-label">Live chain${tip('The newest blocks your node has accepted. Each block bundles transactions and links to the one before it. A purple block is one your miner solved.')}</div><div class="chainfeed" id="chainfeed"></div></div>
+          <div class="card pad"><div class="section-label">Did you know?</div><div id="facts"></div></div>
+        </div>
+      </div>
+      <div class="card pad" style="margin-top:12px"><div class="section-label">Achievements<span class="grow"></span><span class="hint" id="ach-count"></span></div><div class="ach-grid" id="ach"></div></div>
       <details class="learn" id="learn"><summary>How mining works (2-minute read)</summary><div class="body">
         <div><b>What is mining?</b><br>Miners bundle new transactions into blocks and compete to find a special number (a “hash”) that makes the block valid. The first one to find it earns the block reward. That's how new BSTY is created and how the network stays secure.</div>
         <div><b>Pool vs solo</b><br>Solo: you keep the whole reward, but with a single PC it can take months or years to find a block. Pool: many miners share the work and the rewards, so you get small, regular payouts. Most people should use a pool.</div>
@@ -199,7 +211,7 @@ export default {
     el('threads').addEventListener('input', () => stage.setThreads(parseInt(el('threads').value, 10) || 1));
     el('preset').addEventListener('change', () => { applyPreset(true); validateSoon(); saveSettings(); });
     el('lowprio').addEventListener('change', saveSettings);
-    el('anim').addEventListener('change', () => { stage.setAnimations(el('anim').checked); saveSettings(); });
+    el('anim').addEventListener('change', () => { stage.setAnimations(el('anim').checked); lab?.setAnimations(el('anim').checked); saveSettings(); });
     el('chime').addEventListener('change', saveSettings);
     el('test-chime').addEventListener('click', () => ring({ volume: store.get().settings.display?.volume ?? 0.7 }));
     el('guide-link').addEventListener('click', (e) => { e.preventDefault(); openLink(LINKS.guide.url); });
@@ -328,6 +340,28 @@ export default {
       const share = mine > 0 && net > 0 ? `${(100 * mine / net).toPrecision(2)}%` : '—';
       o.innerHTML = `Network: <b>${formatRate(net)}</b> · difficulty <b>${diff.toPrecision(4)}</b> · your share of the network <b>${share}</b> · solo, you'd find a block about every <b>${solo}</b> ${tip('Estimate from your hashrate and the current difficulty. Luck varies a lot. In a pool you get paid for shares instead, so payouts are smaller but regular.')}`;
     }
+    // ── learning & play
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches || settings.display?.animations === false;
+    const lab = new HashLab(el('hashlab'), { reduced });
+    const feed = chainFeed(el('chainfeed'), { invoke, store });
+    const stopFacts = factsWidget(el('facts'));
+    let achKey = '';
+    const renderPlay = (s) => {
+      const m = s.miner;
+      lab.set(m.running && m.state !== 'paused', m.hashrate);
+      const prog = s.progress || s.settings?.progress || {};
+      el('hashlab-foot').innerHTML = hashLabFoot(m, prog, lab);
+      const key = JSON.stringify([prog.achievements, Math.floor((prog.shares || 0)), Math.floor((prog.miningSeconds || 0) / 60), Math.floor(Math.log10((prog.hashes || 0) + 1) * 4)]);
+      if (key !== achKey) {
+        achKey = key;
+        renderAchievements(el('ach'), prog);
+        el('ach-count').textContent = `${Object.keys(prog.achievements || {}).length} unlocked`;
+      }
+    };
+    const unsubPlay = store.sub(renderPlay);
+    renderPlay(store.get());
+    el('learn').addEventListener('toggle', () => { if (el('learn').open) ctx.progress?.award('student'); });
+
     loadOdds();
     const oddsTimer = setInterval(loadOdds, 30000);
     put();
@@ -338,11 +372,11 @@ export default {
     // backend pulses
     const offs = [];
     import('../backend.js').then(({ listen }) => {
-      listen('miner:share', ({ blockSolved }) => stage.pulseShare(blockSolved)).then((u) => offs.push(u));
+      listen('miner:share', ({ blockSolved }) => { stage.pulseShare(blockSolved); lab.share(blockSolved); if (blockSolved) feed.markMine(); }).then((u) => offs.push(u));
       listen('miner:work', () => stage.pulseWork()).then((u) => offs.push(u));
     });
 
-    this._cleanup = () => { if (dirty) saveNow(); alive = false; unsub(); clearInterval(oddsTimer); stage.destroy(); offs.forEach((u) => u()); };
+    this._cleanup = () => { if (dirty) saveNow(); alive = false; unsub(); unsubPlay(); clearInterval(oddsTimer); stage.destroy(); lab.destroy(); feed.destroy(); stopFacts(); offs.forEach((u) => u()); };
   },
   unmount() { this._cleanup?.(); },
 };

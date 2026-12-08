@@ -78,7 +78,7 @@ export default {
         const reqs = (store.get().settings.requests || []).filter((r) => r.wallet === wallet);
         box.innerHTML = `<table class="data"><thead><tr><th>Date</th><th>Label</th><th>Message</th><th class="num">Amount</th><th></th></tr></thead><tbody>
           ${reqs.map((r, i) => `<tr class="clickable" data-i="${i}"><td class="mono">${when(r.created)}</td><td>${esc(r.label || '—')}</td><td>${esc(r.message || '')}</td><td class="num">${r.amount ? esc(bsty(+r.amount)) : '<span class="muted">any</span>'}</td>
-            <td><div class="row-actions"><button class="btn ghost small" data-show="${i}">Show</button><button class="btn ghost small" data-del="${i}" aria-label="Remove request">✕</button></div></td></tr>`).join('') || '<tr><td colspan="5" class="empty">No payment requests yet. Create one above.</td></tr>'}
+            <td><div class="row-actions"><button class="btn ghost small" data-show="${i}">Show</button><button class="btn ghost small" data-del="${i}" aria-label="Remove request">✕</button></div></td></tr>`).join('') || '<tr><td colspan="5"><div class="empty-art"><img src="assets/art/empty-coin.svg" alt=""><b>No payment requests yet</b>Create one above to get a QR code you can share.</div></td></tr>'}
           </tbody></table>`;
         box.onclick = async (e) => {
           const del = e.target.dataset?.del, sh = e.target.dataset?.show ?? e.target.closest('tr[data-i]')?.dataset.i;

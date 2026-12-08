@@ -9,11 +9,13 @@
 //! * [`addr`]  – BSTY address checks (Base58Check + bech32, with SHA-256)
 //! * [`rpc`]   – node data dir, cookie auth, JSON-RPC request bodies
 //! * [`fmt`]   – hashrate / amount / duration formatting
+//! * [`price`] – exchange ticker → USD price, 24 h average and volume
 
 pub mod addr;
 pub mod cpu;
 pub mod fmt;
 pub mod log;
 pub mod miner;
+pub mod price;
 pub mod rpc;
 mod sha256;

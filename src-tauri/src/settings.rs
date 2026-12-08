@@ -6,6 +6,7 @@
 //! Network / Window / Display) plus this app's own extras (sounds, mining).
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -143,7 +144,12 @@ pub struct WindowOptions {
 
 impl Default for WindowOptions {
     fn default() -> Self {
-        WindowOptions { minimize_to_tray: false, minimize_on_close: false, start_on_login: false, start_minimized: false }
+        WindowOptions {
+            minimize_to_tray: false,
+            minimize_on_close: false,
+            start_on_login: false,
+            start_minimized: false,
+        }
     }
 }
 
@@ -162,6 +168,10 @@ pub struct DisplayOptions {
     pub sound_on_reward: bool,
     pub sound_on_share: bool,
     pub volume: f64,
+    /// Price ticker in the title bar (contacts FreiExchange and Biconomy).
+    pub show_ticker: bool,
+    /// Sidebar shrunk to an icon rail.
+    pub sidebar_collapsed: bool,
 }
 
 impl Default for DisplayOptions {
@@ -175,6 +185,8 @@ impl Default for DisplayOptions {
             sound_on_reward: true,
             sound_on_share: false,
             volume: 0.7,
+            show_ticker: true,
+            sidebar_collapsed: false,
         }
     }
 }
@@ -236,6 +248,19 @@ pub struct Settings {
     pub wallet_opts: WalletOptions,
     pub requests: Vec<PaymentRequest>,
     pub miner: MinerForm,
+    pub progress: Progress,
+}
+
+/// Lifetime mining totals and unlocked achievements (id → unix time).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Progress {
+    pub shares: u64,
+    pub blocks: u64,
+    pub mining_seconds: u64,
+    /// Total hashes computed (hashrate × time), an f64 because it grows fast.
+    pub hashes: f64,
+    pub achievements: BTreeMap<String, u64>,
 }
 
 impl Default for Settings {
@@ -256,6 +281,7 @@ impl Default for Settings {
             display: DisplayOptions::default(),
             wallet_opts: WalletOptions::default(),
             requests: Vec::new(),
+            progress: Progress::default(),
             miner: MinerForm::default(),
         }
     }
@@ -293,7 +319,8 @@ mod tests {
         assert!(a.contains(&"-prune=1000".to_string()));
         assert!(a.contains(&"-proxy=127.0.0.1:9050".to_string()));
         assert!(a.contains(&"-par=-2".to_string()));
-        let bad = NodeOptions { prune_mb: 100, proxy: "x y:1".into(), signer: "relative.exe".into(), ..Default::default() };
+        let bad =
+            NodeOptions { prune_mb: 100, proxy: "x y:1".into(), signer: "relative.exe".into(), ..Default::default() };
         let b = bad.to_args();
         assert!(!b.iter().any(|s| s.starts_with("-prune") || s.starts_with("-proxy") || s.starts_with("-signer")));
         assert!(Settings::default().display.tx_urls.contains("%s"));

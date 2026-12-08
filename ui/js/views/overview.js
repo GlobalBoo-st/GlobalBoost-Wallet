@@ -1,19 +1,27 @@
 // Overview: balances, network telemetry, mining summary, recent activity.
-import { $, esc, bsty, int, ago, short, unitLabel, tip, LINKS, openLink } from '../util.js';
+import { $, esc, bsty, int, ago, short, unitLabel, tip, LINKS, openLink, prefs } from '../util.js';
 import { formatRate } from '../stage.js';
+import { usd } from '../chrome.js';
 
 export default {
   mount(root, { store, invoke }) {
     root.innerHTML = `
       <div class="page-head"><div><h1>Overview</h1><div class="sub" id="ov-sub">wallet · node · miner</div></div></div>
       <div class="banner" id="ov-banner"><div class="msg" id="ov-msg"></div></div>
-      <div class="card balance-hero" style="margin-bottom:12px">
-        <div><div class="section-label" style="margin-bottom:10px">Total balance</div><div class="total" id="ov-total">—</div></div>
+      <div class="card art-hero balance-hero" style="margin-bottom:12px">
+        <div class="cap">Total balance</div>
+        <div><div class="total" id="ov-total">—</div><div class="fiat" id="ov-fiat" style="margin-top:8px"></div></div>
         <div class="split">
           <div>Available<b id="ov-avail">—</b></div>
           <div>Pending${tip("Incoming payments waiting for their first confirmation.")}<b id="ov-pend">—</b></div>
           <div>Immature${tip("Mined rewards that need 100 confirmations before they can be spent.")}<b id="ov-imm" style="color:var(--warning)">—</b></div>
         </div>
+      </div>
+      <div class="quick" style="margin-bottom:12px">
+        <a class="card" href="#send"><span class="ic c-brand"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span><div><b>Send</b><span>Pay someone</span></div></a>
+        <a class="card" href="#receive"><span class="ic c-pos"><svg viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></span><div><b>Receive</b><span>Request a payment</span></div></a>
+        <a class="card" href="#mining"><span class="ic c-share"><svg viewBox="0 0 24 24"><path d="M12 2l8.5 5v10L12 22l-8.5-5V7z"/><path d="M12 8l4 2.3v4.4L12 17l-4-2.3v-4.4z"/></svg></span><div><b>Mine BSTY</b><span>Put your CPU to work</span></div></a>
+        <a class="card" href="#markets"><span class="ic c-warn"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-7"/></svg></span><div><b>Markets</b><span id="ov-px">Live BSTY price</span></div></a>
       </div>
       <div class="grid g4" style="margin-bottom:12px">
         <div class="card tile" data-accent="brand"><div class="cap">Block height</div><div class="val" id="ov-h">—</div><div class="foot" id="ov-h-f">—</div></div>
@@ -35,18 +43,21 @@ export default {
           <span class="pill" id="ov-m-pill" data-state="idle">IDLE</span>
         </div>
       </div>
-      <div class="grid g4" style="margin-top:12px">
-        <a class="card link-card" href="#send"><b>↑ Send</b><span>Pay someone</span></a>
-        <a class="card link-card" href="#receive"><b>↓ Receive</b><span>Request a payment</span></a>
-        <div class="card link-card" data-url="${LINKS.boostr.url}"><b>boostr.live ↗</b><span>Private video meetings</span></div>
-        <div class="card link-card" data-url="${LINKS.explorers[0].url}"><b>Explorer ↗</b><span>Browse the blockchain</span></div>
+      <div class="grid g2" style="margin-top:12px">
+        <div class="card link-card" data-url="${LINKS.boostr.url}"><b>boostr.live ↗</b><span>Private video meetings on the GlobalBoost network</span></div>
+        <div class="card link-card" data-url="${LINKS.explorers[0].url}"><b>Block explorer ↗</b><span>Browse blocks, transactions and addresses</span></div>
       </div>`;
     const el = (id) => $('#' + id, root);
     el('ov-mine').addEventListener('click', () => { location.hash = 'mining'; });
     root.querySelectorAll('[data-url]').forEach((c) => c.addEventListener('click', () => openLink(c.dataset.url)));
     el('ov-mine').addEventListener('keydown', (e) => { if (e.key === 'Enter') location.hash = 'mining'; });
 
-    let alive = true;
+    let alive = true, total = null;
+    const fiat = () => {
+      const t = store.get().price;
+      el('ov-px').textContent = t?.lastUsd ? `BSTY ${usd(t.lastUsd)}` : 'Live BSTY price';
+      el('ov-fiat').innerHTML = total != null && t?.lastUsd ? (prefs.hide ? '<span class="masked">≈ $0000.00</span>' : `≈ <b>${esc(usd(total * t.lastUsd, 2))}</b> at ${esc(usd(t.lastUsd))} / BSTY`) : '';
+    };
     const refresh = async () => {
       const n = store.get().node;
       if (!n?.online) {
@@ -64,6 +75,7 @@ export default {
       if (bal.status === 'fulfilled') {
         const b = bal.value.mine;
         el('ov-total').innerHTML = `${esc(bsty(b.trusted + b.untrusted_pending + b.immature, { unit: false }))}<small>${esc(unitLabel())}</small>`;
+        total = b.trusted + b.untrusted_pending + b.immature; fiat();
         el('ov-avail').textContent = bsty(b.trusted); el('ov-pend').textContent = bsty(b.untrusted_pending); el('ov-imm').textContent = bsty(b.immature);
       } else {
         el('ov-msg').textContent = `Wallet: ${bal.reason}. Load or create a wallet on the Node page.`;
@@ -75,7 +87,7 @@ export default {
           <tr><td style="width:24px"><span class="${t.category === 'send' ? 'out' : t.category === 'receive' ? 'in' : 'gen'}">${t.category === 'send' ? '↑' : t.category === 'receive' ? '↓' : '⛏'}</span></td>
           <td>${esc(t.label || short(t.address, 9) || t.category)}<div class="muted" style="font-size:11px">${ago(t.time)} · ${t.confirmations ? int(t.confirmations) + ' conf' : 'unconfirmed'}</div></td>
           <td class="num"><span class="${t.amount < 0 ? 'out' : 'in'}">${bsty(t.amount, { sign: true })}</span></td></tr>`).join('')
-          : '<tr><td class="empty">No transactions yet.</td></tr>';
+          : '<tr><td><div class="empty-art"><img src="assets/art/empty-tx.svg" alt=""><b>No transactions yet</b>Receive some BSTY or start mining to see activity here.</div></td></tr>';
       }
       if (mi.status === 'fulfilled') {
         el('ov-diff').textContent = Number(mi.value.difficulty).toPrecision(5);
@@ -93,7 +105,7 @@ export default {
       el('ov-m-rate').textContent = m.running ? formatRate(m.hashrate) : m.state === 'paused' ? 'Paused' : 'Idle';
       el('ov-m-f').textContent = m.running || m.state === 'paused' ? `${int(m.accepted)} accepted · ${m.stale}/${m.rejected} stale/rej` : 'Open Mining to start';
     };
-    const unsub = store.sub((s) => { render(s); });
+    const unsub = store.sub((s) => { render(s); fiat(); });
     render(store.get());
     refresh();
     const iv = setInterval(() => document.visibilityState === 'visible' && refresh(), 5000);
