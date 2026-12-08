@@ -156,7 +156,7 @@ impl NodeRuntime {
         candidates.into_iter().find(|p| p.is_file())
     }
 
-    pub fn start(&mut self, resource_dir: Option<&Path>) -> Result<PathBuf, String> {
+    pub fn start(&mut self, resource_dir: Option<&Path>, extra_args: &[String]) -> Result<PathBuf, String> {
         if self.managed_running() {
             return Err("The node is already running.".into());
         }
@@ -175,6 +175,8 @@ impl NodeRuntime {
         if let Some(f) = self.ep.chain.flag() {
             cmd.arg(f);
         }
+        // Options from the Settings page (prune, dbcache, proxy, UPnP, …), validated in settings.rs.
+        cmd.args(extra_args);
         winproc::hide_window(&mut cmd, false);
         let child = cmd.spawn().map_err(|e| format!("Could not start {}: {e}", exe.display()))?;
         self.child = Some(child);

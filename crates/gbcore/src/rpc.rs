@@ -108,65 +108,142 @@ pub fn wallet_path(name: &str) -> String {
 }
 
 /// RPC methods the UI may call. Everything else is rejected before it reaches the node
-/// (no `dumpprivkey`, `stop`, `importdescriptors`, … from the WebView).
+/// (no `dumpprivkey`, `stop`, `importdescriptors`, … from the WebView). The optional
+/// Debug console is separate (`console_*` below) and off by default.
 pub const ALLOWED_METHODS: &[&str] = &[
-    "getblockchaininfo",
-    "getnetworkinfo",
-    "getmininginfo",
-    "getpeerinfo",
-    "getconnectioncount",
-    "getmempoolinfo",
-    "uptime",
-    "listwallets",
-    "listwalletdir",
-    "loadwallet",
-    "createwallet",
-    "getwalletinfo",
-    "getbalances",
-    "getnewaddress",
-    "getaddressinfo",
-    "validateaddress",
-    "listtransactions",
-    "gettransaction",
-    "listreceivedbyaddress",
-    "listlabels",
-    "getaddressesbylabel",
-    "setlabel",
-    "estimatesmartfee",
-    "sendtoaddress",
-    "walletpassphrase",
-    "walletlock",
-    "encryptwallet",
-    "backupwallet",
-    "abandontransaction",
+    // node / network (Debug window: Information, Peers, Network traffic)
+    "getblockchaininfo", "getnetworkinfo", "getmininginfo", "getpeerinfo", "getconnectioncount",
+    "getmempoolinfo", "uptime", "getnettotals", "listbanned", "setban", "clearbanned", "disconnectnode",
+    "setnetworkactive", "getblockcount", "getbestblockhash", "getindexinfo", "estimatesmartfee",
+    // wallets (File menu: open / close / create / restore is a separate command with a file picker)
+    "listwallets", "listwalletdir", "loadwallet", "unloadwallet", "createwallet", "getwalletinfo",
+    "getbalances", "rescanblockchain", "abortrescan", "keypoolrefill",
+    // addresses / address book
+    "getnewaddress", "getrawchangeaddress", "getaddressinfo", "validateaddress", "listlabels",
+    "getaddressesbylabel", "setlabel", "listreceivedbyaddress", "listaddressgroupings",
+    // history
+    "listtransactions", "gettransaction", "listsinceblock", "decoderawtransaction",
+    // sending (Send dialog incl. coin control, RBF, PSBT)
+    "listunspent", "lockunspent", "listlockunspent", "send", "sendtoaddress", "bumpfee", "psbtbumpfee",
+    "abandontransaction", "walletcreatefundedpsbt", "walletprocesspsbt", "finalizepsbt", "analyzepsbt",
+    "decodepsbt", "combinepsbt", "sendrawtransaction",
+    // security (Settings menu: encrypt, change passphrase, lock)
+    "walletpassphrase", "walletlock", "encryptwallet", "walletpassphrasechange",
+    // Sign / verify message
+    "signmessage", "verifymessage",
 ];
 
 /// Methods that must go to the wallet endpoint.
 pub fn is_wallet_method(m: &str) -> bool {
     matches!(
         m,
-        "getwalletinfo"
-            | "getbalances"
-            | "getnewaddress"
-            | "getaddressinfo"
-            | "listtransactions"
-            | "gettransaction"
-            | "listreceivedbyaddress"
-            | "listlabels"
-            | "getaddressesbylabel"
-            | "setlabel"
-            | "sendtoaddress"
-            | "walletpassphrase"
-            | "walletlock"
-            | "encryptwallet"
-            | "backupwallet"
-            | "abandontransaction"
+        "getwalletinfo" | "getbalances" | "rescanblockchain" | "abortrescan" | "keypoolrefill" | "getnewaddress"
+            | "getrawchangeaddress" | "getaddressinfo" | "listlabels" | "getaddressesbylabel" | "setlabel"
+            | "listreceivedbyaddress" | "listaddressgroupings" | "listtransactions" | "gettransaction"
+            | "listsinceblock" | "listunspent" | "lockunspent" | "listlockunspent" | "send" | "sendtoaddress"
+            | "sendmany" | "sendall" | "bumpfee" | "psbtbumpfee" | "abandontransaction" | "walletcreatefundedpsbt"
+            | "walletprocesspsbt" | "walletpassphrase" | "walletlock" | "encryptwallet" | "walletpassphrasechange"
+            | "signmessage" | "backupwallet" | "dumpprivkey" | "dumpwallet" | "listdescriptors" | "importdescriptors"
+            | "importprivkey" | "importaddress" | "importpubkey" | "importmulti" | "importwallet" | "sethdseed"
+            | "upgradewallet" | "getunconfirmedbalance" | "getbalance" | "listaddressbalances" | "settxfee"
+            | "getreceivedbyaddress" | "getreceivedbylabel" | "listreceivedbylabel" | "simulaterawtransaction"
+            | "fundrawtransaction" | "signrawtransactionwithwallet" | "removeprunedfunds" | "migratewallet"
     )
 }
 
 /// Methods whose params must never be logged.
 pub fn is_sensitive(m: &str) -> bool {
-    matches!(m, "walletpassphrase" | "encryptwallet")
+    matches!(m, "walletpassphrase" | "encryptwallet" | "walletpassphrasechange" | "importprivkey" | "sethdseed" | "importwallet")
+}
+
+/// Console commands that reveal keys, move funds or stop the node: the UI asks first.
+pub fn console_needs_confirm(method: &str, args: &[String]) -> Option<&'static str> {
+    match method {
+        "dumpprivkey" | "dumpwallet" => Some("reveals private keys"),
+        "listdescriptors" if args.first().map(|a| a.trim() == "true").unwrap_or(false) => Some("reveals private keys"),
+        "importprivkey" | "importdescriptors" | "importwallet" | "importmulti" | "sethdseed" => Some("changes the wallet's keys"),
+        "send" | "sendtoaddress" | "sendmany" | "sendall" | "sendrawtransaction" => Some("sends coins"),
+        "stop" => Some("shuts the node down"),
+        "encryptwallet" | "walletpassphrasechange" | "removeprunedfunds" | "migratewallet" => Some("changes the wallet"),
+        _ => None,
+    }
+}
+
+/// Split a Debug-console line like Core's console: `method arg1 "two words" [1,2] {"a":1}`.
+/// Quotes group words; brackets/braces keep JSON arrays/objects together. Returns (method, args).
+pub fn split_console(line: &str) -> Result<(String, Vec<String>), String> {
+    let mut toks: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut started = false;
+    for c in line.trim().chars() {
+        if let Some(q) = quote {
+            if escaped {
+                cur.push(c);
+                escaped = false;
+            } else if c == '\\' {
+                cur.push(c);
+                escaped = true;
+            } else if c == q {
+                quote = None;
+                if depth > 0 {
+                    cur.push(c);
+                }
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => {
+                quote = Some(c);
+                started = true;
+                if depth > 0 {
+                    cur.push(c);
+                }
+            }
+            '[' | '{' => {
+                depth += 1;
+                cur.push(c);
+                started = true;
+            }
+            ']' | '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err("Unbalanced brackets.".into());
+                }
+                cur.push(c);
+            }
+            c if c.is_whitespace() && depth == 0 => {
+                if started {
+                    toks.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            c if c.is_control() => return Err("Control characters are not allowed.".into()),
+            _ => {
+                cur.push(c);
+                started = true;
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err("Unclosed quote.".into());
+    }
+    if depth != 0 {
+        return Err("Unbalanced brackets.".into());
+    }
+    if started {
+        toks.push(cur);
+    }
+    let mut it = toks.into_iter();
+    let method = it.next().ok_or("Type a command, e.g. getblockchaininfo")?;
+    if !method.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+        return Err(format!("\"{method}\" is not an RPC command name."));
+    }
+    Ok((method, it.collect()))
 }
 
 #[cfg(test)]
@@ -196,5 +273,22 @@ mod tests {
         assert_eq!(wallet_path("my wallet/1"), "/wallet/my%20wallet%2F1");
         assert!(ALLOWED_METHODS.contains(&"sendtoaddress") && !ALLOWED_METHODS.contains(&"dumpprivkey"));
         assert!(is_wallet_method("getbalances") && !is_wallet_method("getblockchaininfo"));
+        assert!(!ALLOWED_METHODS.contains(&"backupwallet") && !ALLOWED_METHODS.contains(&"stop"));
+        assert_eq!(split_console("getblockhash 100").unwrap(), ("getblockhash".into(), vec!["100".into()]));
+        assert_eq!(
+            split_console(r#"setlabel "Y1 2" "my label" "#).unwrap().1,
+            vec!["Y1 2".to_string(), "my label".to_string()]
+        );
+        assert_eq!(
+            split_console(r#"send [{"Yabc": 1.5}] 6"#).unwrap().1,
+            vec![r#"[{"Yabc": 1.5}]"#.to_string(), "6".to_string()]
+        );
+        assert!(split_console("getinfo \"x").is_err());
+        assert!(split_console("Bad-Name").is_err());
+        assert!(split_console("   ").is_err());
+        assert_eq!(console_needs_confirm("dumpprivkey", &[]), Some("reveals private keys"));
+        assert_eq!(console_needs_confirm("listdescriptors", &["true".into()]), Some("reveals private keys"));
+        assert_eq!(console_needs_confirm("listdescriptors", &[]), None);
+        assert_eq!(console_needs_confirm("getblockcount", &[]), None);
     }
 }

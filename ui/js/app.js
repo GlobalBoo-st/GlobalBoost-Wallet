@@ -1,23 +1,61 @@
-// App shell: global store, backend events, node polling, router, status bar.
+// App shell: global store, backend events, node polling, router, navigation,
+// status bar, privacy mode, keyboard shortcuts, reward detection.
 import { invoke, listen, isMock, mock } from './backend.js';
-import { $, $$, createStore, toast, int } from './util.js';
+import { $, $$, createStore, toast, int, prefs, esc, LINKS, openLink, human, modal } from './util.js';
+import { celebrate, tick } from './celebrate.js';
 import overview from './views/overview.js';
 import send from './views/send.js';
 import receive from './views/receive.js';
 import transactions from './views/transactions.js';
+import addressbook from './views/addressbook.js';
 import mining from './views/mining.js';
+import signverify from './views/signverify.js';
+import psbt from './views/psbt.js';
+import debug from './views/debug.js';
+import wallets from './views/wallets.js';
 import nodeView from './views/node.js';
+import settingsView from './views/settings.js';
+import links from './views/links.js';
 
-const VIEWS = { overview, send, receive, transactions, mining, node: nodeView };
+const ICON = {
+  overview: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
+  send: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  receive: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+  transactions: '<path d="M4 6h16M4 12h16M4 18h10"/>',
+  addressbook: '<rect x="5" y="3" width="14" height="18" rx="2"/><circle cx="12" cy="10" r="2.5"/><path d="M8 17c1-2 2.4-3 4-3s3 1 4 3"/>',
+  mining: '<path d="M12 2l8.5 5v10L12 22l-8.5-5V7z"/><path d="M12 8l4 2.3v4.4L12 17l-4-2.3v-4.4z"/>',
+  signverify: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>',
+  psbt: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',
+  debug: '<path d="M4 17l6-6-6-6M12 19h8"/>',
+  wallets: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M16 12h2M3 9h18"/>',
+  node: '<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l2.8 2.8M16.2 16.2L19 19M5 19l2.8-2.8M16.2 7.8L19 5"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  links: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+};
+const NAV = [
+  ['Wallet', [['overview', 'Overview', 'Alt+1'], ['send', 'Send', 'Alt+2'], ['receive', 'Receive', 'Alt+3'], ['transactions', 'Transactions', 'Alt+4'], ['addressbook', 'Address book', '']]],
+  ['Mining', [['mining', 'Mining', 'Alt+5']]],
+  ['Tools', [['signverify', 'Sign / Verify', ''], ['psbt', 'PSBT', ''], ['debug', 'Debug window', '']]],
+  ['System', [['wallets', 'Wallets', ''], ['node', 'Node', ''], ['settings', 'Settings', ''], ['links', 'Links', '']]],
+];
+const VIEWS = { overview, send, receive, transactions, addressbook, mining, signverify, psbt, debug, wallets, node: nodeView, settings: settingsView, links };
 
 export const store = createStore({
-  info: null, settings: null, node: null,
+  info: null, settings: null, node: null, walletInfo: null,
   miner: { state: 'idle', running: false, hashrate: 0, accepted: 0 },
   log: [],
 });
-
-const ctx = { store, invoke, toast };
+const ctx = { store, invoke, toast, saveSettings, applyPrefs };
 let current = null;
+
+function buildNav() {
+  $('#nav').innerHTML = NAV.map(([g, items]) => `<div class="group">${g}</div>` + items.map(([id, label, key]) =>
+    `<a data-view="${id}" href="#${id}" title="${label}${key ? ` (${key})` : ''}"><svg viewBox="0 0 24 24">${ICON[id]}</svg>${label}${id === 'mining' ? '<span class="badge" id="nav-mining-badge" hidden></span>' : ''}</a>`).join('')).join('');
+  const L = LINKS;
+  const items = [[L.boostr.name, L.boostr.url], [L.website.name, L.website.url], ...L.explorers.map((e) => [e.name, e.url])];
+  $('#side-links').innerHTML = items.map(([n, u]) => `<a data-url="${esc(u)}" title="${esc(u)}">${esc(n)}<span class="ext">↗</span></a>`).join('');
+  $('#side-links').addEventListener('click', (e) => { const u = e.target.closest('[data-url]')?.dataset.url; if (u) openLink(u); });
+}
 
 function route() {
   const name = (location.hash.slice(1) || 'overview').split('?')[0];
@@ -29,7 +67,37 @@ function route() {
   main.scrollTop = 0;
   current = VIEWS[view];
   current.mount(main, ctx);
-  document.title = `GlobalBoost · ${view[0].toUpperCase()}${view.slice(1)}`;
+  document.title = `GlobalBoost · ${$(`#nav a[data-view="${view}"]`)?.textContent || view}`;
+}
+
+/** Apply display settings: text size, unit, privacy, explorer URLs. */
+export function applyPrefs(s) {
+  const d = s.display || {};
+  document.documentElement.style.zoom = String(d.textScale || 1.12);
+  prefs.unit = d.unit || 'BSTY';
+  prefs.hide = !!d.hideBalances;
+  prefs.txUrls = (d.txUrls || '').split(/\r?\n/).map((x) => x.trim()).filter((x) => x.startsWith('https://'));
+  $('#privacy').setAttribute('aria-pressed', String(prefs.hide));
+}
+export async function saveSettings(patch) {
+  const next = { ...store.get().settings, ...patch };
+  await invoke('settings_set', { settings: next });
+  const fresh = await invoke('settings_get');
+  applyPrefs(fresh);
+  store.set({ settings: fresh });
+  return fresh;
+}
+
+// ── sync ETA from block progress samples ─────────────────────
+const samples = [];
+function syncEta(bc) {
+  const now = Date.now() / 1000;
+  samples.push([now, bc.blocks]);
+  while (samples.length > 40 || (samples.length && now - samples[0][0] > 600)) samples.shift();
+  if (samples.length < 3) return '';
+  const [t0, b0] = samples[0];
+  const rate = (bc.blocks - b0) / (now - t0);
+  return rate > 0 ? ` · ~${human((bc.headers - bc.blocks) / rate)} left` : '';
 }
 
 function renderChrome(s) {
@@ -38,15 +106,18 @@ function renderChrome(s) {
   const bc = n?.blockchain || {};
   const syncing = online && bc.initialblockdownload;
   $('#node-dot').className = `dot ${online ? (syncing ? 'warn' : 'on') : n ? 'err' : ''}`;
-  $('#node-label').textContent = online ? (syncing ? 'Syncing' : 'Node online') : 'Node offline';
+  $('#node-label').textContent = online ? (syncing ? 'Syncing' : 'Node online') : n?.managed ? 'Node starting' : 'Node offline';
   $('#node-height').textContent = `height ${online ? int(bc.blocks) : '—'}`;
   $('#node-peers').textContent = `peers ${online ? n.network?.connections ?? '—' : '—'}`;
   const pct = online && bc.verificationprogress != null ? Math.min(100, bc.verificationprogress * 100) : null;
   $('#sb-sync').innerHTML = online
-    ? (syncing ? `<span class="warn">Syncing ${(Math.floor(pct * 100) / 100).toFixed(2)}% · ${int(bc.blocks)}/${int(bc.headers)}</span>` : `<span class="ok">● Synced</span> · block ${int(bc.blocks)}`)
+    ? (syncing ? `<span class="warn">Syncing ${(Math.floor(pct * 100) / 100).toFixed(2)}% · ${int(bc.blocks)}/${int(bc.headers)}${esc(syncEta(bc))}</span>` : `<span class="ok">● Synced</span> · block ${int(bc.blocks)} · ${n.network?.connections ?? 0} peers`)
     : `<span class="err">● Node offline</span>`;
   $('#sb-chain').textContent = (s.settings?.chain || 'main').toUpperCase();
-  $('#sb-wallet').textContent = s.settings?.wallet ? `wallet: ${s.settings.wallet}` : '';
+  $('#sb-wallet').textContent = s.settings?.wallet ? `wallet: ${s.settings.wallet}` : 'wallet: default';
+  const wi = s.walletInfo;
+  const lock = $('#sb-lock');
+  if (!wi) { lock.textContent = ''; } else if (wi.unlocked_until === undefined) { lock.innerHTML = '<span class="warn" title="Wallet is not encrypted. Click to encrypt.">⚠ not encrypted</span>'; } else if (wi.unlocked_until > Date.now() / 1000) { lock.innerHTML = '<span class="ok" title="Wallet unlocked">🔓 unlocked</span>'; } else { lock.innerHTML = '<span title="Wallet encrypted and locked">🔒 locked</span>'; }
 
   const m = s.miner;
   const badge = $('#nav-mining-badge');
@@ -56,17 +127,78 @@ function renderChrome(s) {
   badge.textContent = { mining: 'LIVE', accepted: 'SHARE', paused: 'PAUSED', error: 'ERR', starting: '…', dispatch: '…' }[m.state] || '';
   const sb = $('#sb-miner');
   const rate = m.hashrate > 0 ? (m.hashrate >= 1e3 ? `${(m.hashrate / 1e3).toFixed(2)} kH/s` : `${m.hashrate.toFixed(0)} H/s`) : '';
-  sb.className = { mining: 'ok', accepted: 'accent', paused: 'warn', error: 'err' }[m.state] || '';
+  sb.className = `clickable ${{ mining: 'ok', accepted: 'accent', paused: 'warn', error: 'err' }[m.state] || ''}`;
   sb.textContent = m.running || m.state === 'paused' || m.state === 'error' ? `⛏ ${m.state.toUpperCase()}${rate && m.running ? ' ' + rate : ''}` : '';
 }
 
 async function pollNode() {
   try { store.set({ node: await invoke('node_status') }); } catch (e) { store.set({ node: { online: false, error: String(e) } }); }
+  if (store.get().node?.online) {
+    try { store.set({ walletInfo: await invoke('rpc', { method: 'getwalletinfo' }) }); } catch { store.set({ walletInfo: null }); }
+  }
+}
+
+// ── reward detection: block solved event, new mined tx, pool payout ──
+const seen = new Set();
+let primed = false;
+async function watchRewards() {
+  if (!store.get().node?.online) return;
+  let list;
+  try { list = await invoke('rpc', { method: 'listtransactions', params: ['*', 30, 0] }); } catch { return; }
+  const payout = store.get().settings?.miner?.payoutAddress;
+  for (const t of list) {
+    const key = `${t.txid}:${t.vout ?? ''}:${t.category}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!primed) continue; // first pass only learns history
+    const d = store.get().settings?.display || {};
+    if (t.category === 'generate' || t.category === 'immature') {
+      celebrate({ kind: 'mined', amount: t.amount, sound: d.soundOnReward !== false, volume: d.volume ?? 0.7 });
+    } else if (t.category === 'receive' && payout && t.address === payout) {
+      celebrate({ kind: 'payout', amount: t.amount, sound: d.soundOnReward !== false, volume: d.volume ?? 0.7 });
+    }
+  }
+  primed = true;
+}
+
+function shortcuts(e) {
+  if (e.altKey && !e.ctrlKey && /^[1-5]$/.test(e.key)) {
+    location.hash = ['overview', 'send', 'receive', 'transactions', 'mining'][+e.key - 1];
+    e.preventDefault();
+  } else if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'h') {
+    togglePrivacy(); e.preventDefault();
+  }
+}
+async function togglePrivacy() {
+  const s = store.get().settings;
+  await saveSettings({ display: { ...s.display, hideBalances: !s.display.hideBalances } });
+  toast(prefs.hide ? 'Balances hidden' : 'Balances shown');
+  route(); // re-render amounts
+}
+
+async function onboarding() {
+  const s = store.get().settings;
+  if (s.firstRunDone) return;
+  await modal(`<h2>Welcome to GlobalBoost</h2>
+    <div style="font-size:14.5px;line-height:1.6">
+      <p>This app is a full GlobalBoost (BSTY) wallet with a built-in CPU miner. Three things to know:</p>
+      <ol style="padding-left:20px">
+        <li><b>The node syncs first.</b> The bottom bar shows progress. Balances appear when it's done.</li>
+        <li><b>Back up your wallet.</b> Use <i>Wallets → Backup wallet</i> and keep the file somewhere safe. Encrypt it with a passphrase too.</li>
+        <li><b>Mining is optional.</b> Open <i>Mining</i>, pick a pool and press Start. You'll hear a chime and see a celebration when a reward arrives.</li>
+      </ol>
+      <p class="muted">Shortcuts: <span class="kbd">Alt</span>+<span class="kbd">1</span>…<span class="kbd">5</span> switch pages, <span class="kbd">Ctrl</span>+<span class="kbd">H</span> hides balances.</p>
+    </div>
+    <div class="actions"><button class="btn primary" data-x="1" autofocus>Get started</button></div>`,
+  { onMount: (box, close) => box.addEventListener('click', (e) => { if (e.target.dataset?.x) close(true); }) });
+  await saveSettings({ firstRunDone: true });
 }
 
 async function init() {
   const [info, settings, snap] = await Promise.all([invoke('app_info'), invoke('settings_get'), invoke('miner_snapshot')]);
+  applyPrefs(settings);
   store.set({ info, settings, miner: snap.stats, log: snap.log });
+  buildNav();
 
   listen('miner:stats', (st) => store.set({ miner: st }));
   listen('miner:state', ({ state }) => store.set({ miner: { ...store.get().miner, state } }));
@@ -74,24 +206,34 @@ async function init() {
     const log = store.get().log.concat(lines);
     store.set({ log: log.length > 2000 ? log.slice(-2000) : log });
   });
-  listen('miner:message', ({ text, error }) => { if (!error) toast(text, 'share'); });
+  listen('miner:message', ({ text, error }) => { if (!error && !/Block solved/.test(text)) toast(text, 'share'); });
+  listen('miner:share', ({ blockSolved }) => {
+    const d = store.get().settings?.display || {};
+    if (blockSolved) celebrate({ kind: 'block', sound: d.soundOnReward !== false, volume: d.volume ?? 0.7 });
+    else if (d.soundOnShare) tick({ volume: d.volume ?? 0.7 });
+  });
 
   store.sub(renderChrome);
   renderChrome(store.get());
   window.addEventListener('hashchange', route);
-  $$('#nav a').forEach((a) => a.addEventListener('click', () => { location.hash = a.dataset.view; }));
+  document.addEventListener('keydown', shortcuts);
+  $('#privacy').addEventListener('click', togglePrivacy);
+  $('#sb-miner').addEventListener('click', () => { location.hash = 'mining'; });
+  $('#sb-lock').addEventListener('click', () => { location.hash = 'wallets'; });
+  $('#sb-wallet').addEventListener('click', () => { location.hash = 'wallets'; });
   route();
 
+  if (isMock) {
+    window.__gb = { store, mock, invoke, celebrate };
+    if (settings.autoStartNode) await invoke('node_start');
+  }
   await pollNode();
   setInterval(() => { if (document.visibilityState === 'visible') pollNode(); }, 3000);
-
-  if (isMock) {
-    window.__gb = { store, mock, invoke };
-    // In the browser simulator, bring the node up like the app's auto-start would.
-    if (settings.autoStartNode) invoke('node_start').then(pollNode);
-  }
+  watchRewards();
+  setInterval(watchRewards, isMock ? 2000 : 10000);
+  onboarding();
 }
 
 init().catch((e) => {
-  $('#main').innerHTML = `<div class="banner show" data-kind="error"><div class="msg">Failed to start: ${String(e)}</div></div>`;
+  $('#main').innerHTML = `<div class="banner show" data-kind="error"><div class="msg">Failed to start: ${esc(String(e))}</div></div>`;
 });

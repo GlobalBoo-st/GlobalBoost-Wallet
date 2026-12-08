@@ -1,5 +1,5 @@
 // Overview: balances, network telemetry, mining summary, recent activity.
-import { $, esc, bsty, int, ago, short } from '../util.js';
+import { $, esc, bsty, int, ago, short, unitLabel, tip, LINKS, openLink } from '../util.js';
 import { formatRate } from '../stage.js';
 
 export default {
@@ -8,11 +8,11 @@ export default {
       <div class="page-head"><div><h1>Overview</h1><div class="sub" id="ov-sub">wallet · node · miner</div></div></div>
       <div class="banner" id="ov-banner"><div class="msg" id="ov-msg"></div></div>
       <div class="card balance-hero" style="margin-bottom:12px">
-        <div><div class="section-label" style="margin-bottom:10px">Total balance</div><div class="total" id="ov-total">—<small>BSTY</small></div></div>
+        <div><div class="section-label" style="margin-bottom:10px">Total balance</div><div class="total" id="ov-total">—</div></div>
         <div class="split">
           <div>Available<b id="ov-avail">—</b></div>
-          <div>Pending<b id="ov-pend">—</b></div>
-          <div>Immature<b id="ov-imm" style="color:var(--warning)">—</b></div>
+          <div>Pending${tip("Incoming payments waiting for their first confirmation.")}<b id="ov-pend">—</b></div>
+          <div>Immature${tip("Mined rewards that need 100 confirmations before they can be spent.")}<b id="ov-imm" style="color:var(--warning)">—</b></div>
         </div>
       </div>
       <div class="grid g4" style="margin-bottom:12px">
@@ -34,9 +34,16 @@ export default {
           </div>
           <span class="pill" id="ov-m-pill" data-state="idle">IDLE</span>
         </div>
+      </div>
+      <div class="grid g4" style="margin-top:12px">
+        <a class="card link-card" href="#send"><b>↑ Send</b><span>Pay someone</span></a>
+        <a class="card link-card" href="#receive"><b>↓ Receive</b><span>Request a payment</span></a>
+        <div class="card link-card" data-url="${LINKS.boostr.url}"><b>boostr.live ↗</b><span>Private video meetings</span></div>
+        <div class="card link-card" data-url="${LINKS.explorers[0].url}"><b>Explorer ↗</b><span>Browse the blockchain</span></div>
       </div>`;
     const el = (id) => $('#' + id, root);
     el('ov-mine').addEventListener('click', () => { location.hash = 'mining'; });
+    root.querySelectorAll('[data-url]').forEach((c) => c.addEventListener('click', () => openLink(c.dataset.url)));
     el('ov-mine').addEventListener('keydown', (e) => { if (e.key === 'Enter') location.hash = 'mining'; });
 
     let alive = true;
@@ -56,7 +63,7 @@ export default {
       if (!alive) return;
       if (bal.status === 'fulfilled') {
         const b = bal.value.mine;
-        el('ov-total').innerHTML = `${bsty(b.trusted + b.untrusted_pending + b.immature)}<small>BSTY</small>`;
+        el('ov-total').innerHTML = `${esc(bsty(b.trusted + b.untrusted_pending + b.immature, { unit: false }))}<small>${esc(unitLabel())}</small>`;
         el('ov-avail').textContent = bsty(b.trusted); el('ov-pend').textContent = bsty(b.untrusted_pending); el('ov-imm').textContent = bsty(b.immature);
       } else {
         el('ov-msg').textContent = `Wallet: ${bal.reason}. Load or create a wallet on the Node page.`;

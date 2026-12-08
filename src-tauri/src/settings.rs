@@ -1,6 +1,9 @@
-//! Persisted UI/app settings (JSON in the app config dir). Never holds secrets:
+//! Persisted app settings (JSON in the app config dir). Never holds secrets:
 //! the node's RPC credentials come from its cookie file at use time, and the
 //! wallet passphrase is never stored.
+//!
+//! Covers everything in GlobalBoost-Qt's Options dialog (Main / Wallet /
+//! Network / Window / Display) plus this app's own extras (sounds, mining).
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -38,6 +41,175 @@ impl Default for MinerForm {
     }
 }
 
+/// Node options passed to globalboostd at start (Qt: Options → Main / Network / Wallet).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NodeOptions {
+    /// 0 = no pruning, else target MiB (min 550).
+    pub prune_mb: u32,
+    /// Database cache MiB (Core default 450).
+    pub dbcache_mb: u32,
+    /// Script verification threads (0 = auto, negative = leave N cores free).
+    pub par: i32,
+    pub listen: bool,
+    pub upnp: bool,
+    pub natpmp: bool,
+    /// host:port of a SOCKS5 proxy (empty = none).
+    pub proxy: String,
+    /// Separate SOCKS5 proxy for Tor onion services (empty = none / same as proxy).
+    pub onion: String,
+    pub max_connections: u32,
+    pub spend_zero_conf_change: bool,
+    pub wallet_rbf: bool,
+    /// External signer command (HWI), e.g. C:\tools\hwi.exe
+    pub signer: String,
+}
+
+impl Default for NodeOptions {
+    fn default() -> Self {
+        NodeOptions {
+            prune_mb: 0,
+            dbcache_mb: 450,
+            par: 0,
+            listen: true,
+            upnp: false,
+            natpmp: false,
+            proxy: String::new(),
+            onion: String::new(),
+            max_connections: 125,
+            spend_zero_conf_change: true,
+            wallet_rbf: true,
+            signer: String::new(),
+        }
+    }
+}
+
+impl NodeOptions {
+    /// Validated globalboostd arguments. Invalid values are dropped (the UI validates first).
+    pub fn to_args(&self) -> Vec<String> {
+        let mut a = Vec::new();
+        if self.prune_mb >= 550 {
+            a.push(format!("-prune={}", self.prune_mb));
+        }
+        if (4..=16384).contains(&self.dbcache_mb) {
+            a.push(format!("-dbcache={}", self.dbcache_mb));
+        }
+        if (-16..=16).contains(&self.par) && self.par != 0 {
+            a.push(format!("-par={}", self.par));
+        }
+        a.push(format!("-listen={}", u8::from(self.listen)));
+        a.push(format!("-upnp={}", u8::from(self.upnp)));
+        a.push(format!("-natpmp={}", u8::from(self.natpmp)));
+        if is_host_port(&self.proxy) {
+            a.push(format!("-proxy={}", self.proxy.trim()));
+        }
+        if is_host_port(&self.onion) {
+            a.push(format!("-onion={}", self.onion.trim()));
+        }
+        if (1..=1000).contains(&self.max_connections) {
+            a.push(format!("-maxconnections={}", self.max_connections));
+        }
+        a.push(format!("-spendzeroconfchange={}", u8::from(self.spend_zero_conf_change)));
+        a.push(format!("-walletrbf={}", u8::from(self.wallet_rbf)));
+        let signer = self.signer.trim();
+        if !signer.is_empty() && !signer.contains('"') && Path::new(signer).is_absolute() {
+            a.push(format!("-signer={signer}"));
+        }
+        a
+    }
+}
+
+/// "host:port" / "[v6]:port" with a sane host and port.
+pub fn is_host_port(s: &str) -> bool {
+    let s = s.trim();
+    if s.is_empty() || s.len() > 260 || s.chars().any(|c| c.is_whitespace() || c == '"') {
+        return false;
+    }
+    let (host, port) = match s.rsplit_once(':') {
+        Some(x) => x,
+        None => return false,
+    };
+    !host.is_empty() && port.parse::<u16>().map(|p| p > 0).unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WindowOptions {
+    pub minimize_to_tray: bool,
+    pub minimize_on_close: bool,
+    pub start_on_login: bool,
+    pub start_minimized: bool,
+}
+
+impl Default for WindowOptions {
+    fn default() -> Self {
+        WindowOptions { minimize_to_tray: false, minimize_on_close: false, start_on_login: false, start_minimized: false }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DisplayOptions {
+    /// "BSTY" | "mBSTY" | "uBSTY" | "sat"
+    pub unit: String,
+    /// 1.0 / 1.12 / 1.25 / 1.4
+    pub text_scale: f64,
+    /// Qt "Mask values" (Ctrl+H)
+    pub hide_balances: bool,
+    /// Qt "Third-party transaction URLs": one per line, %s = txid
+    pub tx_urls: String,
+    pub animations: bool,
+    pub sound_on_reward: bool,
+    pub sound_on_share: bool,
+    pub volume: f64,
+}
+
+impl Default for DisplayOptions {
+    fn default() -> Self {
+        DisplayOptions {
+            unit: "BSTY".into(),
+            text_scale: 1.12,
+            hide_balances: false,
+            tx_urls: "https://bstyexplorer.globalboost.info/tx/%s\nhttps://xxplorer.globalboo.st/tx/%s".into(),
+            animations: true,
+            sound_on_reward: true,
+            sound_on_share: false,
+            volume: 0.7,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WalletOptions {
+    /// Qt "Enable coin control features"
+    pub coin_control: bool,
+    /// Qt "Enable PSBT controls"
+    pub psbt_controls: bool,
+    /// Lock the wallet again this many seconds after an unlock for sending.
+    pub unlock_seconds: u32,
+    /// Default confirmation target for fee estimation.
+    pub conf_target: u32,
+}
+
+impl Default for WalletOptions {
+    fn default() -> Self {
+        WalletOptions { coin_control: false, psbt_controls: false, unlock_seconds: 60, conf_target: 6 }
+    }
+}
+
+/// A saved payment request (Qt: Receive → Requested payments history).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PaymentRequest {
+    pub wallet: String,
+    pub address: String,
+    pub amount: String,
+    pub label: String,
+    pub message: String,
+    pub created: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -52,8 +224,17 @@ pub struct Settings {
     /// Ask a node this app started to shut down when the app quits.
     pub stop_node_on_exit: bool,
     pub wallet: String,
+    /// Kept for older settings files; mirrors display.animations.
     pub animations: bool,
     pub console_visible: bool,
+    /// Debug window RPC console (off by default; it can run any node command).
+    pub console_enabled: bool,
+    pub first_run_done: bool,
+    pub node: NodeOptions,
+    pub window: WindowOptions,
+    pub display: DisplayOptions,
+    pub wallet_opts: WalletOptions,
+    pub requests: Vec<PaymentRequest>,
     pub miner: MinerForm,
 }
 
@@ -68,6 +249,13 @@ impl Default for Settings {
             wallet: String::new(),
             animations: true,
             console_visible: false,
+            console_enabled: false,
+            first_run_done: false,
+            node: NodeOptions::default(),
+            window: WindowOptions::default(),
+            display: DisplayOptions::default(),
+            wallet_opts: WalletOptions::default(),
+            requests: Vec::new(),
             miner: MinerForm::default(),
         }
     }
@@ -88,8 +276,26 @@ impl Settings {
             copy.miner.login.clear();
             copy.miner.password.clear();
         }
+        copy.requests.truncate(500);
         let tmp: PathBuf = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(&copy)?)?;
         std::fs::rename(tmp, path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn node_args() {
+        let o = NodeOptions { prune_mb: 1000, proxy: "127.0.0.1:9050".into(), par: -2, ..Default::default() };
+        let a = o.to_args();
+        assert!(a.contains(&"-prune=1000".to_string()));
+        assert!(a.contains(&"-proxy=127.0.0.1:9050".to_string()));
+        assert!(a.contains(&"-par=-2".to_string()));
+        let bad = NodeOptions { prune_mb: 100, proxy: "x y:1".into(), signer: "relative.exe".into(), ..Default::default() };
+        let b = bad.to_args();
+        assert!(!b.iter().any(|s| s.starts_with("-prune") || s.starts_with("-proxy") || s.starts_with("-signer")));
+        assert!(Settings::default().display.tx_urls.contains("%s"));
     }
 }

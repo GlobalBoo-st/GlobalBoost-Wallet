@@ -76,7 +76,9 @@ export class Stage {
   }
 
   resize() {
-    const dpr = window.devicePixelRatio || 1;
+    // CSS zoom (text-size setting) enlarges the canvas on screen; render at that density.
+    const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+    const dpr = (window.devicePixelRatio || 1) * zoom;
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     if (!w || !h) return;
     this.canvas.width = Math.round(w * dpr); this.canvas.height = Math.round(h * dpr);

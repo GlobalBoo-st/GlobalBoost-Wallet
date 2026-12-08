@@ -1,8 +1,10 @@
 //! GlobalBoost desktop: Tauri 2 shell.
 //!
 //! The WebView (ui/) can only call the commands registered below. Node RPC is
-//! limited to `gbcore::rpc::ALLOWED_METHODS`; the miner can only run
-//! `cpuminer*` builds with validated arguments; no shell is ever involved.
+//! limited to `gbcore::rpc::ALLOWED_METHODS`; the optional Debug console is a
+//! separate, opt-in command. The miner only runs `cpuminer*` builds with
+//! validated arguments; no shell is ever involved. Links open only for
+//! allow-listed GlobalBoost hosts and the user's explorer URLs.
 
 mod miner_rt;
 mod node_rt;
@@ -15,13 +17,14 @@ use gbcore::miner::{self as gm, LaunchConfig, Source};
 use gbcore::rpc::Chain;
 use miner_rt::{MinerRt, StatsDto};
 use node_rt::{NodeEndpoint, NodeRuntime};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use settings::{MinerForm, Settings};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 #[derive(Clone)]
 struct AppState {
@@ -42,6 +45,13 @@ impl AppState {
             Chain::Main => Network::Main,
             _ => Network::Test,
         }
+    }
+    fn wallet(&self) -> Option<String> {
+        Some(self.settings.lock().unwrap().wallet.clone()).filter(|w| !w.is_empty())
+    }
+    fn start_node(&self) -> Result<PathBuf, String> {
+        let args = self.settings.lock().unwrap().node.to_args();
+        self.node.lock().unwrap().start(self.resource_dir.as_deref(), &args)
     }
 }
 
@@ -98,6 +108,7 @@ struct AppInfo {
     variants: Vec<VariantDto>,
     auto_variant: Option<String>,
     presets: Vec<PresetDto>,
+    settings_path: String,
 }
 
 #[tauri::command]
@@ -129,6 +140,7 @@ fn app_info(app: tauri::AppHandle, state: State<'_, AppState>) -> AppInfo {
                 solo: p.source == Source::SoloRpc,
             })
             .collect(),
+        settings_path: state.settings_path.display().to_string(),
     }
 }
 
@@ -151,6 +163,77 @@ fn settings_set(state: State<'_, AppState>, settings: Settings) -> Result<(), St
     }
     *state.settings.lock().unwrap() = settings;
     Ok(())
+}
+
+/// Qt: Options → Reset Options.
+#[tauri::command]
+fn settings_reset(state: State<'_, AppState>) -> Result<Settings, String> {
+    let keep_wallet = state.settings.lock().unwrap().wallet.clone();
+    let fresh = Settings { wallet: keep_wallet, first_run_done: true, ..Default::default() };
+    fresh.save(&state.settings_path).map_err(|e| e.to_string())?;
+    *state.settings.lock().unwrap() = fresh.clone();
+    Ok(fresh)
+}
+
+/// Qt: Options → "Start GlobalBoost on system login".
+#[tauri::command]
+fn set_autostart(app: tauri::AppHandle, enable: bool) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let al = app.autolaunch();
+    if enable {
+        al.enable().map_err(|e| e.to_string())?;
+    } else {
+        al.disable().map_err(|e| e.to_string())?;
+    }
+    al.is_enabled().map_err(|e| e.to_string())
+}
+
+/// Open a web link in the default browser, only for GlobalBoost hosts and the
+/// user's configured explorer URL hosts (https only).
+#[tauri::command]
+fn open_link(app: tauri::AppHandle, state: State<'_, AppState>, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let host = https_host(&url).ok_or("Only https:// links can be opened.")?;
+    const ALLOWED: [&str; 8] = [
+        "globalboo.st",
+        "globalboost.info",
+        "boostr.live",
+        "github.com",
+        "fsnn.net",
+        "freiexchange.com",
+        "www.biconomy.com",
+        "rustup.rs",
+    ];
+    let configured: Vec<String> =
+        state.settings.lock().unwrap().display.tx_urls.lines().filter_map(https_host).collect();
+    let ok = ALLOWED.iter().any(|d| host == *d || host.ends_with(&format!(".{d}"))) || configured.contains(&host);
+    if !ok {
+        return Err(format!("Links to {host} are not allowed."));
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+fn https_host(url: &str) -> Option<String> {
+    let rest = url.trim().strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next()?.split(':').next()?.to_ascii_lowercase();
+    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return None;
+    }
+    Some(host)
+}
+
+/// Save text (CSV exports) through a native Save dialog. Returns the path, or None if cancelled.
+#[tauri::command]
+async fn export_text(app: tauri::AppHandle, file_name: String, contents: String) -> Result<Option<String>, String> {
+    blocking(move || {
+        let ext = file_name.rsplit('.').next().unwrap_or("txt").to_string();
+        let picked = app.dialog().file().set_file_name(&file_name).add_filter(ext.to_uppercase(), &[ext.as_str()]).blocking_save_file();
+        let Some(fp) = picked else { return Ok(None) };
+        let path = fp.into_path().map_err(|e| e.to_string())?;
+        std::fs::write(&path, contents).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await?
 }
 
 // ───────────────────────────────────────────── node
@@ -200,8 +283,7 @@ async fn node_start(state: State<'_, AppState>) -> Result<String, String> {
         if st.endpoint().call("uptime", json!([]), None).is_ok() {
             return Ok("A node is already running; using it.".to_string());
         }
-        let mut n = st.node.lock().unwrap();
-        n.start(st.resource_dir.as_deref()).map(|p| format!("Started {}", p.display()))
+        st.start_node().map(|p| format!("Started {}", p.display()))
     })
     .await?
 }
@@ -227,53 +309,317 @@ async fn rpc(
     wallet: Option<String>,
 ) -> Result<Value, String> {
     let ep = state.endpoint();
-    let wallet = wallet.or_else(|| Some(state.settings.lock().unwrap().wallet.clone()).filter(|w| !w.is_empty()));
+    let wallet = wallet.or_else(|| state.wallet());
     blocking(move || ep.call(&method, params.unwrap_or_else(|| json!([])), wallet.as_deref()).map_err(|e| e.to_ui()))
         .await?
 }
 
-/// Send with optional one-shot unlock. Amount is a decimal string, parsed exactly.
+/// Debug window console (Qt: Help → Debug window → Console). Off unless enabled in
+/// Settings. Commands that reveal keys, move coins or stop the node need `confirmed`.
 #[tauri::command]
-async fn wallet_send(
-    state: State<'_, AppState>,
+async fn console_exec(state: State<'_, AppState>, line: String, confirmed: bool) -> Result<Value, String> {
+    if !state.settings.lock().unwrap().console_enabled {
+        return Err("The console is turned off. Enable it in Settings → Advanced.".into());
+    }
+    let (method, args) = gbcore::rpc::split_console(&line)?;
+    if let Some(why) = gbcore::rpc::console_needs_confirm(&method, &args) {
+        if !confirmed {
+            return Err(format!("CONFIRM:{method} {why}"));
+        }
+    }
+    let params: Vec<Value> =
+        args.iter().map(|a| serde_json::from_str::<Value>(a).unwrap_or_else(|_| Value::String(a.clone()))).collect();
+    let ep = state.endpoint();
+    let wallet = state.wallet();
+    blocking(move || {
+        ep.call_raw(&method, Value::Array(params), wallet.as_deref(), Duration::from_secs(120)).map_err(|e| e.to_ui())
+    })
+    .await?
+}
+
+// ───────────────────────────────────────────── wallet
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Recipient {
     address: String,
     amount: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
     subtract_fee: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InputRef {
+    txid: String,
+    vout: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendRequest {
+    recipients: Vec<Recipient>,
+    /// Confirmation target in blocks (fee estimation), used when fee_rate is empty.
+    #[serde(default)]
+    conf_target: Option<u32>,
+    /// Custom fee rate in sat/vB (decimal string), overrides conf_target.
+    #[serde(default)]
+    fee_rate: Option<String>,
+    #[serde(default = "yes")]
+    replaceable: bool,
+    /// Coin control: spend exactly these inputs.
+    #[serde(default)]
+    inputs: Vec<InputRef>,
+    #[serde(default)]
+    change_address: Option<String>,
+    /// Create an unsigned PSBT instead of sending.
+    #[serde(default)]
+    psbt_only: bool,
+    #[serde(default)]
     passphrase: Option<String>,
+    #[serde(default)]
     comment: Option<String>,
-) -> Result<String, String> {
-    let units = gbcore::fmt::parse_amount(&amount)
-        .filter(|u| *u > 0)
-        .ok_or("Enter an amount greater than 0 with at most 8 decimals.")?;
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SendResult {
+    txid: Option<String>,
+    psbt: Option<String>,
+    complete: bool,
+}
+
+fn valid_address(ep: &NodeEndpoint, net: Network, a: &str) -> bool {
+    ep.call("validateaddress", json!([a]), None)
+        .ok()
+        .and_then(|v| v.get("isvalid").and_then(Value::as_bool))
+        .unwrap_or_else(|| gbcore::addr::is_valid(a, net))
+}
+
+/// Qt Send dialog: several recipients, labels, fee target or custom rate, RBF,
+/// coin control, subtract-fee per recipient, or "Create Unsigned" PSBT.
+#[tauri::command]
+async fn wallet_send(state: State<'_, AppState>, request: SendRequest) -> Result<SendResult, String> {
     let ep = state.endpoint();
     let net = state.network();
-    let wallet = Some(state.settings.lock().unwrap().wallet.clone()).filter(|w| !w.is_empty());
+    let wallet = state.wallet();
+    let unlock_secs = state.settings.lock().unwrap().wallet_opts.unlock_seconds.clamp(10, 600);
     blocking(move || {
-        let address = address.trim().to_string();
-        let ok = ep
-            .call("validateaddress", json!([address]), None)
-            .ok()
-            .and_then(|v| v.get("isvalid").and_then(Value::as_bool))
-            .unwrap_or_else(|| gbcore::addr::is_valid(&address, net));
-        if !ok {
-            return Err("Not a valid GlobalBoost address.".to_string());
+        let r = request;
+        if r.recipients.is_empty() || r.recipients.len() > 100 {
+            return Err("Add between 1 and 100 recipients.".to_string());
         }
+        let mut outputs = Vec::new();
+        let mut subtract = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (i, rc) in r.recipients.iter().enumerate() {
+            let a = rc.address.trim();
+            if !valid_address(&ep, net, a) {
+                return Err(format!("Recipient {}: not a valid GlobalBoost address.", i + 1));
+            }
+            if !seen.insert(a.to_string()) {
+                return Err(format!("Recipient {}: duplicate address.", i + 1));
+            }
+            let units = gbcore::fmt::parse_amount(&rc.amount)
+                .filter(|u| *u > 0)
+                .ok_or(format!("Recipient {}: enter an amount greater than 0 with at most 8 decimals.", i + 1))?;
+            let mut o = serde_json::Map::new();
+            o.insert(a.to_string(), Value::String(gbcore::fmt::amount(units)));
+            outputs.push(Value::Object(o));
+            if rc.subtract_fee {
+                subtract.push(json!(i));
+            }
+        }
+        let mut options = serde_json::Map::new();
+        options.insert("replaceable".into(), json!(r.replaceable));
+        if !subtract.is_empty() {
+            options.insert("subtract_fee_from_outputs".into(), Value::Array(subtract));
+        }
+        if !r.inputs.is_empty() {
+            options.insert("inputs".into(), json!(r.inputs.iter().map(|i| json!({"txid": i.txid, "vout": i.vout})).collect::<Vec<_>>()));
+            options.insert("add_inputs".into(), json!(false));
+        }
+        if let Some(c) = r.change_address.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            if !valid_address(&ep, net, c) {
+                return Err("Custom change address is not valid.".into());
+            }
+            options.insert("change_address".into(), json!(c));
+        }
+        if r.psbt_only {
+            options.insert("psbt".into(), json!(true));
+            options.insert("add_to_wallet".into(), json!(false));
+        }
+        let fee_rate = r.fee_rate.as_deref().map(str::trim).filter(|f| !f.is_empty());
+        if let Some(f) = fee_rate {
+            let ok = f.parse::<f64>().map(|v| v > 0.0 && v <= 10_000.0).unwrap_or(false);
+            if !ok {
+                return Err("Custom fee must be between 0 and 10000 sat/vB.".into());
+            }
+        }
+        let conf = if fee_rate.is_some() { Value::Null } else { json!(r.conf_target.unwrap_or(6).clamp(1, 1008)) };
+        let fee = fee_rate.map(|f| json!(f.parse::<f64>().unwrap_or(1.0))).unwrap_or(Value::Null);
+        let params = json!([outputs, conf, "unset", fee, Value::Object(options)]);
+
         let w = wallet.as_deref();
-        let unlocked = match passphrase.filter(|p| !p.is_empty()) {
+        let unlocked = match r.passphrase.filter(|p| !p.is_empty()).filter(|_| !r.psbt_only) {
             Some(p) => {
-                ep.call("walletpassphrase", json!([p, 60]), w).map_err(|e| e.to_ui())?;
+                ep.call("walletpassphrase", json!([p, unlock_secs]), w).map_err(|e| e.to_ui())?;
                 true
             }
             None => false,
         };
-        let amt = gbcore::fmt::amount(units); // exact decimal string; Core accepts strings
-        let res = ep.call("sendtoaddress", json!([address, amt, comment.unwrap_or_default(), "", subtract_fee]), w);
+        let res = ep.call("send", params, w);
         if unlocked {
             let _ = ep.call("walletlock", json!([]), w);
         }
-        res.map(|v| v.as_str().unwrap_or_default().to_string()).map_err(|e| e.to_ui())
+        let v = res.map_err(|e| e.to_ui())?;
+        // Remember labels in the address book, like Qt does for send-to addresses.
+        for rc in r.recipients.iter().filter(|rc| !rc.label.trim().is_empty()) {
+            let _ = ep.call("setlabel", json!([rc.address.trim(), rc.label.trim()]), w);
+        }
+        let _ = r.comment; // comments are stored by Qt only; `send` has no comment field
+        Ok(SendResult {
+            txid: v.get("txid").and_then(Value::as_str).map(str::to_string),
+            psbt: v.get("psbt").and_then(Value::as_str).map(str::to_string),
+            complete: v.get("complete").and_then(Value::as_bool).unwrap_or(false),
+        })
     })
     .await?
+}
+
+/// Run one wallet RPC with a one-shot unlock (bump fee, sign message, sign PSBT…).
+#[tauri::command]
+async fn wallet_with_unlock(
+    state: State<'_, AppState>,
+    method: String,
+    params: Value,
+    passphrase: Option<String>,
+) -> Result<Value, String> {
+    if !matches!(method.as_str(), "bumpfee" | "signmessage" | "walletprocesspsbt" | "keypoolrefill" | "getnewaddress") {
+        return Err(format!("{method} cannot be used with unlock."));
+    }
+    let ep = state.endpoint();
+    let wallet = state.wallet();
+    let secs = state.settings.lock().unwrap().wallet_opts.unlock_seconds.clamp(10, 600);
+    blocking(move || {
+        let w = wallet.as_deref();
+        let unlocked = match passphrase.filter(|p| !p.is_empty()) {
+            Some(p) => {
+                ep.call("walletpassphrase", json!([p, secs]), w).map_err(|e| e.to_ui())?;
+                true
+            }
+            None => false,
+        };
+        let res = ep.call(&method, params, w);
+        if unlocked {
+            let _ = ep.call("walletlock", json!([]), w);
+        }
+        res.map_err(|e| e.to_ui())
+    })
+    .await?
+}
+
+/// Qt: File → Backup Wallet… (native Save dialog, node writes the file).
+#[tauri::command]
+async fn wallet_backup(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let ep = state.endpoint();
+    let wallet = state.wallet();
+    blocking(move || {
+        let name = format!("{}-backup.dat", wallet.clone().unwrap_or_else(|| "wallet".into()));
+        let Some(fp) = app.dialog().file().set_file_name(&name).add_filter("Wallet backup", &["dat"]).blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = fp.into_path().map_err(|e| e.to_string())?;
+        ep.call_raw("backupwallet", json!([path.display().to_string()]), wallet.as_deref(), Duration::from_secs(120))
+            .map_err(|e| e.to_ui())?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await?
+}
+
+/// Qt: File → Restore Wallet… (native Open dialog → restorewallet name path).
+#[tauri::command]
+async fn wallet_restore(app: tauri::AppHandle, state: State<'_, AppState>, name: String) -> Result<Option<Value>, String> {
+    if name.trim().is_empty() || name.len() > 64 || name.contains(['/', '\\', ':']) {
+        return Err("Choose a wallet name (letters, digits, space, _ . -).".into());
+    }
+    let ep = state.endpoint();
+    blocking(move || {
+        let Some(fp) = app.dialog().file().add_filter("Wallet backup", &["dat", "*"]).blocking_pick_file() else {
+            return Ok(None);
+        };
+        let path = fp.into_path().map_err(|e| e.to_string())?;
+        ep.call_raw("restorewallet", json!([name.trim(), path.display().to_string()]), None, Duration::from_secs(600))
+            .map(Some)
+            .map_err(|e| e.to_ui())
+    })
+    .await?
+}
+
+/// Qt: File → Load PSBT from file… Returns base64.
+#[tauri::command]
+async fn psbt_open_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    blocking(move || {
+        let Some(fp) = app.dialog().file().add_filter("PSBT", &["psbt", "txt"]).blocking_pick_file() else {
+            return Ok(None);
+        };
+        let path = fp.into_path().map_err(|e| e.to_string())?;
+        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        if bytes.len() > 10 * 1024 * 1024 {
+            return Err("That file is too large to be a PSBT.".into());
+        }
+        // Binary PSBT starts with magic "psbt\xff"; otherwise treat as base64 text.
+        if bytes.starts_with(b"psbt\xff") {
+            Ok(Some(gbcore::rpc::base64(&bytes)))
+        } else {
+            Ok(Some(String::from_utf8_lossy(&bytes).trim().to_string()))
+        }
+    })
+    .await?
+}
+
+/// Save a PSBT (base64) as a binary .psbt file.
+#[tauri::command]
+async fn psbt_save_file(app: tauri::AppHandle, psbt: String) -> Result<Option<String>, String> {
+    let bytes = base64_decode(psbt.trim()).ok_or("Not a base64 PSBT.")?;
+    if !bytes.starts_with(b"psbt\xff") {
+        return Err("Not a PSBT.".into());
+    }
+    blocking(move || {
+        let Some(fp) = app.dialog().file().set_file_name("transaction.psbt").add_filter("PSBT", &["psbt"]).blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = fp.into_path().map_err(|e| e.to_string())?;
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await?
+}
+
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.bytes().filter(|c| !c.is_ascii_whitespace()) {
+        if c == b'=' {
+            break;
+        }
+        let v = T.iter().position(|&t| t == c)? as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
 }
 
 // ───────────────────────────────────────────── miner
@@ -374,17 +720,66 @@ fn miner_stop(state: State<'_, AppState>) {
     state.miner.stop();
 }
 
+// ───────────────────────────────────────────── window / tray
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let show = MenuItem::with_id(app, "show", "Show GlobalBoost", true, None::<&str>)?;
+    let mining = MenuItem::with_id(app, "mining", "Mining…", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &mining, &sep, &quit])?;
+    let mut tb = TrayIconBuilder::with_id("main").tooltip("GlobalBoost").menu(&menu).show_menu_on_left_click(false);
+    if let Some(icon) = app.default_window_icon() {
+        tb = tb.icon(icon.clone());
+    }
+    tb.on_menu_event(|app, e| match e.id.as_ref() {
+        "show" => show_main(app),
+        "mining" => {
+            show_main(app);
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.eval("location.hash = 'mining'");
+            }
+        }
+        "quit" => app.exit(0),
+        _ => {}
+    })
+    .on_tray_icon_event(|tray, e| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+            show_main(tray.app_handle());
+        }
+    })
+    .build(app)?;
+    Ok(())
+}
+
 // ───────────────────────────────────────────── run
 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
         .setup(|app| {
             let settings_path = app.path().app_config_dir()?.join("settings.json");
             let settings = Settings::load(&settings_path);
             let (chain, datadir) = chain_and_datadir(&settings);
             let daemon = Some(settings.daemon_path.trim()).filter(|p| !p.is_empty()).map(PathBuf::from);
             let auto_start = settings.auto_start_node;
+            let start_hidden =
+                settings.window.start_minimized || std::env::args().any(|a| a == "--minimized");
             let state = AppState {
                 miner: MinerRt::new(app.handle().clone()),
                 node: Arc::new(Mutex::new(NodeRuntime::new(chain, datadir, daemon))),
@@ -397,22 +792,58 @@ pub fn run() {
                 let st = state.clone();
                 std::thread::spawn(move || {
                     if st.endpoint().call("uptime", json!([]), None).is_err() {
-                        let _ = st.node.lock().unwrap().start(st.resource_dir.as_deref());
+                        let _ = st.start_node();
                     }
                 });
             }
             app.manage(state);
+            if let Err(e) = build_tray(app) {
+                eprintln!("tray unavailable: {e}");
+            }
+            if start_hidden {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            let Some(st) = window.app_handle().try_state::<AppState>() else { return };
+            let opts = st.settings.lock().unwrap().window.clone();
+            match event {
+                // Qt: "Minimize instead of exit when the window is closed"
+                tauri::WindowEvent::CloseRequested { api, .. } if opts.minimize_on_close => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                // Qt: "Show only a tray icon after minimizing the window"
+                tauri::WindowEvent::Resized(_) if opts.minimize_to_tray => {
+                    if window.is_minimized().unwrap_or(false) {
+                        let _ = window.hide();
+                    }
+                }
+                _ => {}
+            }
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
             settings_get,
             settings_set,
+            settings_reset,
+            set_autostart,
+            open_link,
+            export_text,
             node_status,
             node_start,
             node_stop,
             rpc,
+            console_exec,
             wallet_send,
+            wallet_with_unlock,
+            wallet_backup,
+            wallet_restore,
+            psbt_open_file,
+            psbt_save_file,
             miner_validate,
             miner_snapshot,
             miner_start,
@@ -434,4 +865,17 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hosts_and_b64() {
+        assert_eq!(https_host("https://xxplorer.globalboo.st/tx/abc").as_deref(), Some("xxplorer.globalboo.st"));
+        assert_eq!(https_host("https://boostr.live").as_deref(), Some("boostr.live"));
+        assert_eq!(https_host("http://boostr.live"), None);
+        assert_eq!(https_host("https://evil.com@globalboo.st/"), None);
+        assert_eq!(base64_decode("cHNidP8=").unwrap(), b"psbt\xff");
+    }
 }

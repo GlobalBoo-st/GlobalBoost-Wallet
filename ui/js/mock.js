@@ -26,9 +26,15 @@ export function createMock() {
 
   const settings = {
     chain: 'main', datadir: '', daemonPath: '', autoStartNode: true, stopNodeOnExit: true, wallet: 'main',
-    animations: true, consoleVisible: false,
+    animations: true, consoleVisible: false, consoleEnabled: false, firstRunDone: true,
+    node: { pruneMb: 0, dbcacheMb: 450, par: 0, listen: true, upnp: false, natpmp: false, proxy: '', onion: '', maxConnections: 125, spendZeroConfChange: true, walletRbf: true, signer: '' },
+    window: { minimizeToTray: false, minimizeOnClose: false, startOnLogin: false, startMinimized: false },
+    display: { unit: 'BSTY', textScale: 1.12, hideBalances: false, txUrls: 'https://bstyexplorer.globalboost.info/tx/%s\nhttps://xxplorer.globalboo.st/tx/%s', animations: true, soundOnReward: true, soundOnShare: false, volume: 0.7 },
+    walletOpts: { coinControl: false, psbtControls: false, unlockSeconds: 60, confTarget: 6 },
+    requests: [],
     miner: { preset: 'zpool', url: PRESETS[0].url, payoutAddress: '', login: '', password: PRESETS[0].password, algo: 'yescrypt', threads: 0, binary: '', extraArgs: '', lowPriority: true },
   };
+  const defaults = structuredClone(settings);
 
   // ── node + wallet ────────────────────────────────────────
   const node = { online: false, managed: false, blocks: 1234560, headers: 1234577, peers: 0, startedAt: 0, encrypted: true };
@@ -51,23 +57,63 @@ export function createMock() {
   }, 1000);
   void nodeTick;
 
+  const wallet = { encrypted: true, unlockedUntil: 0, labels: { YQm4Hk7xF8b2nZr9uVtWc3sLpDeJa1KgEo: ['Mining payout', 'receive'], Xk2Lq8Wn5Rt7Yp3Hs9Bv4Cx6Zm1Nf8Gd2J: ['Exchange', 'receive'], YA1icEq8Wn5Rt7Yp3Hs9Bv4Cx6Zm1Nf8Gd: ['Alice', 'send'] }, wallets: ['main'], dir: ['main', 'cold'], banned: [] };
+  const utxos = [
+    { txid: hex(64), vout: 0, address: addrs[0], label: 'Mining payout', amount: 800.25, confirmations: 120 },
+    { txid: hex(64), vout: 1, address: addrs[2], label: 'Exchange', amount: 484.2807121, confirmations: 33 },
+  ];
+  const net = { recv: 4.1e7, sent: 1.2e7 };
+  const needUnlock = () => { if (wallet.encrypted && wallet.unlockedUntil < Date.now() / 1000) throw new Error('node error -13: Error: Please enter the wallet passphrase with walletpassphrase first.'); };
+  const PSBT_UNSIGNED = 'cHNidP8BAHECAAAAAUZhayB1bnNpZ25lZCBwc2J0IGZvciBVSSB0ZXN0cw==';
+  const PSBT_SIGNED = 'cHNidP8BAHECAAAAAVNpZ25lZCBmYWtlIHBzYnQgZm9yIFVJIHRlc3Rz';
+
   function rpc(method, params) {
     if (!node.online) throw new Error('offline: could not connect to the node (is it running?)');
     switch (method) {
-      case 'getblockchaininfo': return { chain: 'main', blocks: node.blocks, headers: node.headers, verificationprogress: node.blocks / node.headers, difficulty: 0.01234, initialblockdownload: node.blocks < node.headers, size_on_disk: 1.9e9 };
-      case 'getnetworkinfo': return { version: 250000, subversion: '/GlobalBoost:25.0.0/', connections: node.peers, connections_in: 0, connections_out: node.peers };
+      case 'getblockchaininfo': return { chain: 'main', blocks: node.blocks, headers: node.headers, verificationprogress: node.blocks / node.headers, difficulty: 0.01234, initialblockdownload: node.blocks < node.headers, size_on_disk: 1.9e9, time: Date.now() / 1000 - 120 | 0, pruned: settings.node.pruneMb > 0 };
+      case 'getnetworkinfo': return { version: 250000, subversion: '/GlobalBoost:25.0.0/', connections: node.peers, connections_in: 1, connections_out: Math.max(0, node.peers - 1), networkactive: true };
       case 'getmininginfo': return { blocks: node.blocks, difficulty: 0.01234, networkhashps: 2.41e6 };
+      case 'getmempoolinfo': return { size: 7, usage: 21500 };
       case 'uptime': return (Date.now() / 1000 | 0) - node.startedAt;
-      case 'listwallets': return ['main'];
-      case 'listwalletdir': return { wallets: [{ name: 'main' }, { name: 'cold' }] };
-      case 'loadwallet': case 'createwallet': return { name: params[0], warning: '' };
-      case 'getwalletinfo': return { walletname: 'main', txcount: txs.length, unlocked_until: node.encrypted ? 0 : undefined, private_keys_enabled: true, descriptors: true };
+      case 'getnettotals': net.recv += 3000 + Math.random() * 9000; net.sent += 800 + Math.random() * 3000; return { totalbytesrecv: net.recv | 0, totalbytessent: net.sent | 0 };
+      case 'setnetworkactive': return params[0];
+      case 'getpeerinfo': return Array.from({ length: node.peers }, (_, i) => ({ id: i + 1, addr: `203.0.113.${10 + i}:8226`, inbound: i === 0, connection_type: i === 0 ? 'inbound' : 'outbound-full-relay', subver: '/GlobalBoost:25.0.0/', pingtime: 0.04 + i * 0.01, bytessent: 1e5 * (i + 1), bytesrecv: 3e5 * (i + 1) }));
+      case 'disconnectnode': node.peers = Math.max(0, node.peers - 1); return null;
+      case 'listbanned': return wallet.banned;
+      case 'setban': wallet.banned.push({ address: params[0] + '/32', banned_until: (Date.now() / 1000 | 0) + (params[2] || 86400) }); return null;
+      case 'clearbanned': wallet.banned = []; return null;
+      case 'listwallets': return wallet.wallets.slice();
+      case 'listwalletdir': return { wallets: wallet.dir.map((name) => ({ name })) };
+      case 'loadwallet': if (!wallet.wallets.includes(params[0])) wallet.wallets.push(params[0]); return { name: params[0], warning: '' };
+      case 'unloadwallet': wallet.wallets = wallet.wallets.filter((w) => w !== params[0]); return { warning: '' };
+      case 'createwallet': wallet.wallets.push(params[0]); wallet.dir.push(params[0]); return { name: params[0], warning: '' };
+      case 'getwalletinfo': return { walletname: settings.wallet || 'main', txcount: txs.length, unlocked_until: wallet.encrypted ? wallet.unlockedUntil : undefined, private_keys_enabled: true, descriptors: true, keypoolsize: 1000 };
+      case 'walletpassphrase': if (params[0] === 'wrong') throw new Error('node error -14: Error: The wallet passphrase entered was incorrect.'); wallet.unlockedUntil = Date.now() / 1000 + (params[1] || 60); return null;
+      case 'walletlock': wallet.unlockedUntil = 0; return null;
+      case 'encryptwallet': wallet.encrypted = true; wallet.unlockedUntil = 0; return 'wallet encrypted';
+      case 'walletpassphrasechange': if (params[0] === 'wrong') throw new Error('node error -14: Error: The wallet passphrase entered was incorrect.'); return null;
+      case 'rescanblockchain': return { start_height: params[0] || 0, stop_height: node.blocks };
+      case 'keypoolrefill': needUnlock(); return null;
       case 'getbalances': return balances();
       case 'listtransactions': { const [, count = 10, skip = 0] = params; return txs.slice(skip, skip + count).reverse(); }
+      case 'gettransaction': { const t = txs.find((x) => x.txid === params[0]); if (!t) throw new Error('node error -5: Invalid or non-wallet transaction id'); return { ...t, hex: '0200000001' + hex(120), 'bip125-replaceable': t.confirmations ? 'no' : 'yes', trusted: t.confirmations > 0 }; }
+      case 'bumpfee': { needUnlock(); const t = txs.find((x) => x.txid === params[0]); const n2 = hex(64); if (t) t.txid = n2; return { txid: n2, origfee: 0.0000226, fee: 0.0000452 }; }
+      case 'abandontransaction': { const i = txs.findIndex((x) => x.txid === params[0]); if (i >= 0) txs[i].confirmations = -1; return null; }
       case 'listreceivedbyaddress': return received;
-      case 'getnewaddress': { const a = params[1] === 'legacy' ? 'Y' + hex(16).replace(/[0lIO]/g, 'k').slice(0, 33).padEnd(33, 'q') : 'gb1q' + hex(38).replace(/[1bio]/g, 'q'); received.unshift({ address: a, amount: 0, confirmations: 0, label: params[0] || '' }); return a; }
+      case 'getnewaddress': { const a = params[1] === 'legacy' ? 'Y' + hex(16).replace(/[0lIO]/g, 'k').slice(0, 33).padEnd(33, 'q') : 'gb1q' + hex(38).replace(/[1bio]/g, 'q'); received.unshift({ address: a, amount: 0, confirmations: 0, label: params[0] || '' }); if (params[0]) wallet.labels[a] = [params[0], 'receive']; return a; }
+      case 'listlabels': return [...new Set(Object.values(wallet.labels).filter(([, p]) => !params[0] || p === params[0]).map(([l]) => l))];
+      case 'getaddressesbylabel': { const out = {}; for (const [a, [l, p]] of Object.entries(wallet.labels)) if (l === params[0]) out[a] = { purpose: p }; return out; }
+      case 'setlabel': wallet.labels[params[0]] = [params[1], wallet.labels[params[0]]?.[1] || (received.some((r) => r.address === params[0]) ? 'receive' : 'send')]; return null;
       case 'validateaddress': return { isvalid: ADDR.test(params[0]) };
-      case 'estimatesmartfee': return { feerate: 0.00001, blocks: 6 };
+      case 'estimatesmartfee': return { feerate: 0.00001 * Math.max(1, 12 / (params[0] || 6)), blocks: params[0] };
+      case 'listunspent': return utxos;
+      case 'signmessage': needUnlock(); if (!/^[XY]/.test(params[0])) throw new Error('node error -3: Address does not refer to key'); return 'H' + btoa(hex(48)).slice(0, 86) + '=';
+      case 'verifymessage': return params[1].startsWith('H') && params[2] === 'hello';
+      case 'analyzepsbt': return params[0] === PSBT_SIGNED ? { next: 'finalizer', inputs: [{ is_final: true }], fee: 0.0000226 } : { next: 'signer', inputs: [{ is_final: false }], fee: 0.0000226 };
+      case 'decodepsbt': return { tx: { vout: [{ value: 12.5, scriptPubKey: { address: 'YA1icEq8Wn5Rt7Yp3Hs9Bv4Cx6Zm1Nf8Gd' } }] } };
+      case 'walletprocesspsbt': needUnlock(); return { psbt: PSBT_SIGNED, complete: true };
+      case 'finalizepsbt': return params[0] === PSBT_SIGNED ? { hex: '02000000' + hex(100), complete: true } : { psbt: params[0], complete: false };
+      case 'sendrawtransaction': return hex(64);
       default: throw new Error(`node error -32601: Method not found (${method})`);
     }
   }
@@ -191,15 +237,39 @@ export function createMock() {
     node_start: async () => { if (node.online) return 'A node is already running; using it.'; await sleep(600 / speed); Object.assign(node, { online: true, managed: true, startedAt: Date.now() / 1000 | 0, peers: 4 }); return 'Started globalboostd.exe'; },
     node_stop: async () => { if (m.running && m.cfg?.preset === 'solo') halt('stopped', '-- stopped --'); await sleep(500 / speed); Object.assign(node, { online: false, managed: false, peers: 0 }); },
     rpc: ({ method, params }) => rpc(method, params || []),
-    wallet_send: async ({ address, amount, passphrase }) => {
-      if (!/^\d*(\.\d{1,8})?$/.test(amount) || !(+amount > 0)) throw new Error('Enter an amount greater than 0 with at most 8 decimals.');
-      if (!ADDR.test(address.trim())) throw new Error('Not a valid GlobalBoost address.');
-      if (node.encrypted && !passphrase) throw new Error('node error -13: Error: Please enter the wallet passphrase with walletpassphrase first.');
-      if (passphrase === 'wrong') throw new Error('node error -14: Error: The wallet passphrase entered was incorrect.');
-      await sleep(700 / speed);
+    wallet_send: async ({ request: r }) => {
+      for (const [i, rc] of r.recipients.entries()) {
+        if (!ADDR.test(rc.address)) throw new Error(`Recipient ${i + 1}: not a valid GlobalBoost address.`);
+        if (!/^\d*(\.\d{1,8})?$/.test(rc.amount) || !(+rc.amount > 0)) throw new Error(`Recipient ${i + 1}: enter an amount greater than 0 with at most 8 decimals.`);
+      }
+      if (r.psbtOnly) return { txid: null, psbt: PSBT_UNSIGNED, complete: false };
+      if (wallet.encrypted) { if (!r.passphrase) throw new Error('node error -13: Error: Please enter the wallet passphrase with walletpassphrase first.'); rpc('walletpassphrase', [r.passphrase, 60]); }
+      await sleep(500 / speed);
       const txid = hex(64);
-      txs.unshift({ address, category: 'send', amount: -amount, confirmations: 0, txid, time: Date.now() / 1000 | 0, fee: -0.0000226, label: '' });
-      return txid;
+      for (const rc of r.recipients) { txs.unshift({ address: rc.address, category: 'send', amount: -rc.amount, confirmations: 0, txid, time: Date.now() / 1000 | 0, fee: -0.0000226, label: rc.label || '' }); if (rc.label) wallet.labels[rc.address] = [rc.label, 'send']; }
+      wallet.unlockedUntil = 0;
+      return { txid, psbt: null, complete: true };
+    },
+    wallet_with_unlock: async ({ method, params, passphrase }) => {
+      if (passphrase) rpc('walletpassphrase', [passphrase, 60]);
+      try { return rpc(method, params); } finally { wallet.unlockedUntil = 0; }
+    },
+    wallet_backup: () => 'C:\\Users\\you\\Documents\\main-backup.dat',
+    wallet_restore: () => null,
+    psbt_open_file: () => PSBT_UNSIGNED,
+    psbt_save_file: () => 'C:\\Users\\you\\transaction.psbt',
+    settings_reset: () => { const keep = settings.wallet; Object.assign(settings, structuredClone(defaults), { wallet: keep, firstRunDone: true }); return structuredClone(settings); },
+    set_autostart: ({ enable }) => enable,
+    open_link: ({ url }) => { (window.__gbOpened ||= []).push(url); },
+    export_text: ({ fileName, contents }) => { window.__gbSaved = { fileName, contents }; return `C:\\Users\\you\\Documents\\${fileName}`; },
+    console_exec: ({ line, confirmed }) => {
+      if (!settings.consoleEnabled) throw new Error('The console is turned off. Enable it in Settings → Advanced.');
+      const [method, ...args] = line.trim().split(/\s+/);
+      if (['dumpprivkey', 'dumpwallet', 'stop'].includes(method) && !confirmed) throw new Error(`CONFIRM:${method} ${method === 'stop' ? 'shuts the node down' : 'reveals private keys'}`);
+      if (method === 'help') return 'getblockchaininfo\ngetblockcount\ngetpeerinfo\n…';
+      if (method === 'getblockcount') return node.blocks;
+      if (method === 'dumpprivkey') return 'L1mockPrivateKeyNotReal';
+      return rpc(method, args.map((a) => { try { return JSON.parse(a); } catch { return a; } }));
     },
     miner_validate: ({ form }) => validate(form),
     miner_snapshot: () => ({ stats: dto(), log: m.history.slice() }),
@@ -231,6 +301,9 @@ export function createMock() {
     listen(evt, fn) { (listeners[evt] ||= []).push(fn); return Promise.resolve(() => { listeners[evt] = listeners[evt].filter((f) => f !== fn); }); },
     async pickFile() { return 'D:\\tools\\cpuminer-opt-custom\\cpuminer-zen3.exe'; },
     // test hooks
+    addMined(amount = 25) { txs.unshift({ address: addrs[0], category: 'immature', amount, confirmations: 1, txid: hex(64), time: Date.now() / 1000 | 0, label: 'Mining payout' }); },
+    solveBlock() { if (m.running) share('block'); },
+    wallet,
     setSpeed(x) { speed = x; },
     forceShare(kind = 'acc') { if (m.running) share(kind); },
     crash() { if (m.running) { log(`${ts()} SW_ERR: simulated crash`); clearTimers(); m.uptimeCarry += Date.now() - m.runStart; m.running = false; m.stats.lastError = 'SW_ERR: simulated crash'; log('-- miner exited (code 3) --'); setState('error'); emit('miner:message', { text: m.stats.lastError, error: true }); statsOut(); } },

@@ -1,11 +1,24 @@
 // Mining view: header + state pill + controls, animated stage, telemetry tiles,
 // validated configuration, toggleable raw miner log.
 import { Stage, formatRate } from '../stage.js';
-import { $, $$, esc, int, uptime, debounce, copy } from '../util.js';
+import { $, $$, esc, int, uptime, debounce, copy, tip, human, LINKS, openLink } from '../util.js';
+import { ring } from '../celebrate.js';
 import { pickFile } from '../backend.js';
 
 const PILL = { idle: 'IDLE', starting: 'STARTING', dispatch: 'WORK DISPATCHED', mining: '● MINING', accepted: '✓ SHARE ACCEPTED', paused: 'PAUSED', stopped: 'STOPPED', error: 'ERROR' };
 const FIELDS = ['url', 'address', 'login', 'password', 'algo', 'threads', 'binary', 'extra'];
+
+// Plain-language explanation of each state (shown under the header).
+const EXPLAIN = {
+  idle: ['⛏', 'Ready to mine.', 'Follow the four steps above, then press <b>Start mining</b>. Your computer will help secure the GlobalBoost network and earn BSTY.'],
+  starting: ['🔌', 'Connecting…', 'The miner is starting its threads and connecting to the pool. This usually takes a few seconds.'],
+  dispatch: ['📦', 'Work received.', 'The pool sent a block template to work on. Your hashrate appears after the first measurement (about 30 s).'],
+  mining: ['✅', 'Mining.', 'Your CPU is trying billions of combinations. Each time it finds one good enough, the pool counts a <b>share</b>. Shares turn into payouts according to the pool’s rules.'],
+  accepted: ['🎯', 'Share accepted!', 'The pool counted your work. More shares means a bigger part of the pool’s rewards.'],
+  paused: ['⏸', 'Paused.', 'The miner is stopped, but this session’s totals are kept. Press <b>Resume</b> to continue.'],
+  stopped: ['⏹', 'Stopped.', 'Mining has ended. Press <b>Start mining</b> to begin a new session.'],
+  error: ['⚠️', 'Something needs attention.', 'See the red message above. Network problems retry automatically. A wrong login or address needs fixing in the settings on the right.'],
+};
 
 function classify(l) {
   if (l.startsWith('$ ') || l.startsWith('--')) return 'l-cmd';
@@ -18,7 +31,7 @@ function classify(l) {
 }
 
 export default {
-  mount(root, { store, invoke, toast }) {
+  mount(root, { store, invoke, toast, saveSettings: saveAll }) {
     const { info, settings } = store.get();
     const form = structuredClone(settings.miner);
     if (!form.threads) form.threads = Math.max(1, info.cores - 1);
@@ -34,43 +47,52 @@ export default {
         <button class="btn primary" id="start" style="min-width:128px">Start mining</button>
       </div>
       <div class="banner" id="banner"><div class="msg" id="banner-msg"></div><button class="btn ghost small" id="banner-x" aria-label="Dismiss">✕</button></div>
+      <div class="steps" id="steps">
+        <div class="step" data-s="1"><span class="n">1</span><div><b>Choose a pool</b>A pool combines many miners so you're paid regularly.</div></div>
+        <div class="step" data-s="2"><span class="n">2</span><div><b>Payout address</b>Where your BSTY goes. Click <i>From wallet</i>.</div></div>
+        <div class="step" data-s="3"><span class="n">3</span><div><b>CPU threads</b>More threads, more hashes. Leave one free for normal use.</div></div>
+        <div class="step" data-s="4"><span class="n">4</span><div><b>Start</b>Press <i>Start mining</i>. You'll hear a chime when a reward arrives.</div></div>
+      </div>
+      <div class="explain" id="explain" style="margin-bottom:14px"><span class="icon" id="ex-icon"></span><div><b id="ex-title"></b> <span id="ex-text"></span></div></div>
       <div class="mining">
         <div class="grid" style="gap:12px">
           <div class="stage" id="stage"><canvas id="stage-canvas" aria-label="Mining state animation" role="img"></canvas></div>
           <div class="grid g3">
-            <div class="card tile" data-accent="positive"><div class="cap">Hashrate</div><div class="val" id="t-rate">—</div><div class="foot" id="t-rate-f">waiting for first report</div></div>
-            <div class="card tile" data-accent="share" id="tile-acc"><div class="cap">Accepted shares</div><div class="val" id="t-acc">0</div><div class="foot" id="t-acc-f">0 submitted</div></div>
-            <div class="card tile" id="tile-rej"><div class="cap">Stale / Rejected</div><div class="val" id="t-rej">0 / 0</div><div class="foot" id="t-rej-f">no errors</div></div>
-            <div class="card tile"><div class="cap">Uptime</div><div class="val" id="t-up">00:00:00</div><div class="foot" id="t-up-f">not running</div></div>
-            <div class="card tile" data-accent="brand"><div class="cap">Block height</div><div class="val" id="t-blk">—</div><div class="foot" id="t-blk-f">no work yet</div></div>
-            <div class="card tile"><div class="cap">Engine</div><div class="val" id="t-eng">—</div><div class="foot" id="t-eng-f">—</div></div>
+            <div class="card tile" data-accent="positive"><div class="cap">Hashrate${tip("How many guesses per second your CPU makes. Higher is better. kH/s = thousands per second.")}</div><div class="val" id="t-rate">—</div><div class="foot" id="t-rate-f">waiting for first report</div></div>
+            <div class="card tile" data-accent="share" id="tile-acc"><div class="cap">Accepted shares${tip("Proofs of work the pool accepted. Pools pay according to your shares.")}</div><div class="val" id="t-acc">0</div><div class="foot" id="t-acc-f">0 submitted</div></div>
+            <div class="card tile" id="tile-rej"><div class="cap">Stale / Rejected${tip("Stale: found just after a new block, so it arrived too late. Rejected: refused by the pool. A few is normal. Many means a network or setup problem.")}</div><div class="val" id="t-rej">0 / 0</div><div class="foot" id="t-rej-f">no errors</div></div>
+            <div class="card tile"><div class="cap">Uptime${tip("How long the miner has been running in this session (pauses not counted).")}</div><div class="val" id="t-up">00:00:00</div><div class="foot" id="t-up-f">not running</div></div>
+            <div class="card tile" data-accent="brand"><div class="cap">Block height${tip("The number of the block being mined right now. It goes up about every 10 minutes.")}</div><div class="val" id="t-blk">—</div><div class="foot" id="t-blk-f">no work yet</div></div>
+            <div class="card tile"><div class="cap">Engine${tip("Which cpuminer build is used. Auto picks the fastest one your processor supports (AVX2, SHA…).")}</div><div class="val" id="t-eng">—</div><div class="foot" id="t-eng-f">—</div></div>
           </div>
+          <div class="card pad odds" id="odds">Network stats load when the node is online.</div>
         </div>
         <form class="card pad config" id="cfg" autocomplete="off" novalidate>
           <div class="section-label">Configuration<span class="grow"></span><span class="hint" id="lock-hint" hidden>stop to edit</span></div>
-          <div class="field"><label for="preset">Pool / work source</label>
+          <div class="field"><label for="preset">Pool / work source${tip("zpool pays out in BSTY automatically. Mining-Dutch needs an account. Solo mines against your own node: big rewards, but rare.")}</label>
             <select id="preset">${info.presets.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
             <div class="hint" id="preset-hint"></div></div>
-          <div class="field" data-f="url"><label for="url">Pool / RPC URL</label><input id="url" class="mono" type="text" spellcheck="false"><div class="err"></div></div>
-          <div class="field" data-f="address"><label for="address">Payout address</label>
+          <div class="field" data-f="url"><label for="url">Pool / RPC URL${tip("Filled in by the pool choice. Only change it for a custom pool.")}</label><input id="url" class="mono" type="text" spellcheck="false"><div class="err"></div></div>
+          <div class="field" data-f="address"><label for="address">Payout address${tip("A BSTY address in your wallet. From wallet creates a fresh one labelled “Mining payout”.")}</label>
             <div class="row"><input id="address" class="mono" type="text" spellcheck="false"><button type="button" class="btn ghost fixed" id="from-wallet" title="Create a new receiving address labelled “Mining payout”">From wallet</button></div>
             <div class="err"></div></div>
           <div class="row">
-            <div class="field" data-f="login"><label for="login">Login</label><input id="login" class="mono" type="text" spellcheck="false"><div class="err"></div></div>
-            <div class="field" data-f="password"><label for="password">Password / options</label><input id="password" class="mono" type="text" spellcheck="false"><div class="err"></div></div>
+            <div class="field" data-f="login"><label for="login">Login${tip("Your pool username, e.g. account.worker. zpool uses your payout address instead.")}</label><input id="login" class="mono" type="text" spellcheck="false"><div class="err"></div></div>
+            <div class="field" data-f="password"><label for="password">Password / options${tip("Most pools ignore this (x). zpool uses it for payout options.")}</label><input id="password" class="mono" type="text" spellcheck="false"><div class="err"></div></div>
           </div>
           <hr class="divider">
           <div class="section-label" style="margin:4px 0 0">Engine</div>
           <div class="row">
-            <div class="field" data-f="algo"><label for="algo">Algorithm</label><input id="algo" class="mono" type="text" list="algos" spellcheck="false"><datalist id="algos"><option value="yescrypt"></datalist><div class="err"></div></div>
-            <div class="field" data-f="threads"><label for="threads">CPU threads <span class="muted">of ${info.cores}</span></label><input id="threads" class="mono" type="number" min="1" max="${info.cores}"><div class="err"></div></div>
+            <div class="field" data-f="algo"><label for="algo">Algorithm${tip("GlobalBoost uses yescrypt. Leave as is.")}</label><input id="algo" class="mono" type="text" list="algos" spellcheck="false"><datalist id="algos"><option value="yescrypt"></datalist><div class="err"></div></div>
+            <div class="field" data-f="threads"><label for="threads">CPU threads <span class="muted">of ${info.cores}</span>${tip("More threads, more hashrate, but your PC gets busier and warmer. The default leaves one thread free.")}</label><input id="threads" class="mono" type="number" min="1" max="${info.cores}"><div class="err"></div></div>
           </div>
-          <div class="field" data-f="binary"><label for="binary">Miner build</label><select id="binary" class="mono"></select><div class="err"></div></div>
+          <div class="field" data-f="binary"><label for="binary">Miner build${tip("Auto is recommended. Greyed-out builds need CPU features your processor lacks.")}</label><select id="binary" class="mono"></select><div class="err"></div></div>
           <div class="cpu-info">CPU  ${esc(info.cpuBrand || 'unknown')}\n     ${esc(info.cpuSummary)}</div>
-          <div class="field" data-f="extra"><label for="extra">Extra arguments</label><input id="extra" class="mono" type="text" spellcheck="false" placeholder="--retry-pause=10 --stratum-keepalive">
+          <div class="field" data-f="extra"><label for="extra">Extra arguments${tip("Advanced: extra cpuminer options such as --retry-pause=10.")}</label><input id="extra" class="mono" type="text" spellcheck="false" placeholder="--retry-pause=10 --stratum-keepalive">
             <div class="hint">Passed to cpuminer as-is. URL, login, threads and algorithm come from the fields above.</div><div class="err"></div></div>
           <label class="check"><input type="checkbox" id="lowprio"> Run miner at below-normal priority</label>
           <label class="check"><input type="checkbox" id="anim"> Animate mining stage</label>
+          <div class="row" style="align-items:center"><label class="check"><input type="checkbox" id="chime"> Chime when a reward arrives</label><button type="button" class="btn ghost small fixed" id="test-chime">▶ Test</button></div>
         </form>
       </div>
       <div class="console-bar">
@@ -79,11 +101,19 @@ export default {
         <button class="btn ghost small" id="log-copy" hidden>Copy</button>
         <button class="btn ghost small" id="log-clear" hidden>Clear</button>
       </div>
-      <div class="log mono" id="log" hidden></div>`;
+      <div class="log mono" id="log" hidden></div>
+      <details class="learn" id="learn"><summary>How mining works (2-minute read)</summary><div class="body">
+        <div><b>What is mining?</b><br>Miners bundle new transactions into blocks and compete to find a special number (a “hash”) that makes the block valid. The first one to find it earns the block reward. That's how new BSTY is created and how the network stays secure.</div>
+        <div><b>Pool vs solo</b><br>Solo: you keep the whole reward, but with a single PC it can take months or years to find a block. Pool: many miners share the work and the rewards, so you get small, regular payouts. Most people should use a pool.</div>
+        <div><b>Shares</b><br>A share is a “nearly good enough” answer. It proves to the pool that you are working, and the pool pays according to your shares. Shares are not coins yet.</div>
+        <div><b>When do I get paid?</b><br>Pools pay when your balance reaches their payout threshold. Mined block rewards must mature for 100 blocks (about 17 hours) before you can spend them.</div>
+        <div><b>Is it safe for my PC?</b><br>Mining keeps your CPU busy, so it runs warmer and uses more power. Lower the thread count if your PC feels slow. Antivirus may flag cpuminer; it's the official open-source build.</div>
+        <div><b>Learn more</b><br><a href="#" id="guide-link" style="color:var(--brand)">GlobalBoost mining guide ↗</a></div>
+      </div></details>`;
 
     const el = (id) => $('#' + id, root);
     const stage = new Stage(el('stage-canvas'));
-    stage.setAnimations(settings.animations);
+    stage.setAnimations(settings.display?.animations !== false);
     let touched = new Set(), showAll = false, lastAccepted = store.get().miner.accepted, lastState = null, lastError = null;
 
     // ── binary options
@@ -103,7 +133,8 @@ export default {
       el('preset').value = form.preset; el('url').value = form.url; el('address').value = form.payoutAddress;
       el('login').value = form.login; el('password').value = form.password; el('algo').value = form.algo;
       el('threads').value = form.threads; el('extra').value = form.extraArgs; el('lowprio').checked = form.lowPriority;
-      el('anim').checked = settings.animations;
+      el('anim').checked = settings.display?.animations !== false;
+      el('chime').checked = settings.display?.soundOnReward !== false;
       applyPreset(false);
     };
     const read = () => {
@@ -147,19 +178,31 @@ export default {
       }
       return errs.length === 0;
     };
-    const validate = async () => showErrors(await invoke('miner_validate', { form: read() }));
+    let alive = true;
+    const validate = async () => { if (!alive) return true; const errs = await invoke('miner_validate', { form: read() }); return alive ? showErrors(errs) : true; };
     const validateSoon = debounce(validate, 250);
-    const saveSettings = debounce(() => invoke('settings_set', { settings: { ...store.get().settings, miner: read(), animations: el('anim').checked, consoleVisible: el('log-toggle').getAttribute('aria-expanded') === 'true' } }).then(() => invoke('settings_get')).then((s) => store.set({ settings: s })), 600);
+    let dirty = false;
+    const saveNow = () => {
+      if (!alive && !dirty) return;
+      dirty = false;
+      const cur = store.get().settings;
+      saveAll({ miner: read(), consoleVisible: el('log-toggle').getAttribute('aria-expanded') === 'true', display: { ...cur.display, animations: el('anim').checked, soundOnReward: el('chime').checked } });
+    };
+    const saveLater = debounce(() => { if (alive) saveNow(); }, 600);
+    const saveSettings = () => { dirty = true; saveLater(); };
 
     const fieldOf = { url: 'url', address: 'address', login: 'login', password: 'password', algo: 'algo', threads: 'threads', extra: 'extra' };
     for (const [id, f] of Object.entries(fieldOf)) {
-      el(id).addEventListener('input', () => { validateSoon(); saveSettings(); });
+      el(id).addEventListener('input', () => { validateSoon(); saveSettings(); render(store.get()); });
       el(id).addEventListener('blur', () => { touched.add(f); validate(); });
     }
     el('threads').addEventListener('input', () => stage.setThreads(parseInt(el('threads').value, 10) || 1));
     el('preset').addEventListener('change', () => { applyPreset(true); validateSoon(); saveSettings(); });
     el('lowprio').addEventListener('change', saveSettings);
     el('anim').addEventListener('change', () => { stage.setAnimations(el('anim').checked); saveSettings(); });
+    el('chime').addEventListener('change', saveSettings);
+    el('test-chime').addEventListener('click', () => ring({ volume: store.get().settings.display?.volume ?? 0.7 }));
+    el('guide-link').addEventListener('click', (e) => { e.preventDefault(); openLink(LINKS.guide.url); });
     bin.addEventListener('change', async () => {
       if (bin.value === '__browse__') {
         const p = await pickFile();
@@ -219,6 +262,16 @@ export default {
       const m = s.miner;
       const pill = el('pill');
       pill.dataset.state = m.state; pill.textContent = PILL[m.state] || m.state.toUpperCase();
+      const [icon, title, text] = EXPLAIN[m.state] || EXPLAIN.idle;
+      el('explain').dataset.state = m.state; el('ex-icon').textContent = icon; el('ex-title').textContent = title; el('ex-text').innerHTML = text;
+      const p = presetOf(form.preset);
+      const addrOk = !!(el('address').value.trim()) || (!p.loginIsPayoutAddress && !p.solo && !!el('login').value.trim());
+      const live = m.running || m.state === 'paused';
+      const done = [true, addrOk, (parseInt(el('threads').value, 10) || 0) > 0, live];
+      const now = done.findIndex((d) => !d);
+      $$('.step', root).forEach((st, i) => { st.classList.toggle('done', done[i]); st.classList.toggle('now', i === now); });
+      el('steps').hidden = live && m.accepted > 0;
+      renderOdds(m);
       el('stage').dataset.state = m.state;
       stage.setState(m.state);
       stage.setHashrate(m.running ? m.hashrate : 0);
@@ -265,6 +318,18 @@ export default {
         logLen = s.log.length;
       }
     };
+    let mi = null;
+    const loadOdds = async () => { if (!store.get().node?.online) return; try { mi = await invoke('rpc', { method: 'getmininginfo' }); renderOdds(store.get().miner); } catch { /* offline */ } };
+    function renderOdds(m) {
+      const o = el('odds');
+      if (!mi) { o.innerHTML = 'Network stats load when the node is online.'; return; }
+      const diff = +mi.difficulty || 0, net = +mi.networkhashps || 0, mine = m.running ? +m.hashrate || 0 : 0;
+      const solo = mine > 0 && diff > 0 ? human(diff * 4294967296 / mine) : '—';
+      const share = mine > 0 && net > 0 ? `${(100 * mine / net).toPrecision(2)}%` : '—';
+      o.innerHTML = `Network: <b>${formatRate(net)}</b> · difficulty <b>${diff.toPrecision(4)}</b> · your share of the network <b>${share}</b> · solo, you'd find a block about every <b>${solo}</b> ${tip('Estimate from your hashrate and the current difficulty. Luck varies a lot. In a pool you get paid for shares instead, so payouts are smaller but regular.')}`;
+    }
+    loadOdds();
+    const oddsTimer = setInterval(loadOdds, 30000);
     put();
     const unsub = store.sub(render);
     render(store.get());
@@ -277,7 +342,7 @@ export default {
       listen('miner:work', () => stage.pulseWork()).then((u) => offs.push(u));
     });
 
-    this._cleanup = () => { unsub(); stage.destroy(); offs.forEach((u) => u()); saveSettings(); };
+    this._cleanup = () => { if (dirty) saveNow(); alive = false; unsub(); clearInterval(oddsTimer); stage.destroy(); offs.forEach((u) => u()); };
   },
   unmount() { this._cleanup?.(); },
 };
