@@ -213,6 +213,11 @@ impl MinerRt {
         self.inner.lock().unwrap().child.is_some()
     }
 
+    /// Threads of the running (or paused) session's config.
+    pub fn threads(&self) -> Option<u32> {
+        self.inner.lock().unwrap().cfg.as_ref().map(|c| c.threads)
+    }
+
     pub fn state(&self) -> State {
         self.inner.lock().unwrap().session.state()
     }

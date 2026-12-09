@@ -279,6 +279,67 @@ pub struct Settings {
     pub requests: Vec<PaymentRequest>,
     pub miner: MinerForm,
     pub progress: Progress,
+    /// Mining schedule: weekly windows with their own thread counts.
+    pub schedule: Schedule,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Schedule {
+    pub enabled: bool,
+    /// Threads outside every window (0 = miner stopped).
+    pub outside: u32,
+    pub windows: Vec<ScheduleWindow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ScheduleWindow {
+    pub id: String,
+    pub name: String,
+    /// 0 = Sunday … 6 = Saturday (days the window starts on)
+    pub days: Vec<u8>,
+    /// "HH:MM"; an end at or before the start runs past midnight
+    pub start: String,
+    pub end: String,
+    pub threads: u32,
+    pub enabled: bool,
+}
+
+impl Default for ScheduleWindow {
+    fn default() -> Self {
+        ScheduleWindow {
+            id: String::new(),
+            name: String::new(),
+            days: vec![],
+            start: "22:00".into(),
+            end: "07:00".into(),
+            threads: 1,
+            enabled: true,
+        }
+    }
+}
+
+impl Schedule {
+    /// Windows the scheduler can use (bad times are skipped).
+    pub fn windows(&self) -> Vec<gbcore::schedule::Window> {
+        use gbcore::schedule::{parse_hhmm, Window, DAY};
+        self.windows
+            .iter()
+            .filter_map(|w| {
+                let (start, end) = (parse_hhmm(&w.start)?, parse_hhmm(&w.end)?);
+                (start < DAY).then(|| Window {
+                    id: w.id.clone(),
+                    name: w.name.clone(),
+                    days: w.days.iter().copied().filter(|d| *d < 7).collect(),
+                    start,
+                    end,
+                    threads: w.threads,
+                    enabled: w.enabled,
+                })
+            })
+            .collect()
+    }
 }
 
 /// Lifetime mining totals and unlocked achievements (id → unix time).
@@ -312,6 +373,7 @@ impl Default for Settings {
             wallet_opts: WalletOptions::default(),
             requests: Vec::new(),
             progress: Progress::default(),
+            schedule: Schedule::default(),
             miner: MinerForm::default(),
         }
     }

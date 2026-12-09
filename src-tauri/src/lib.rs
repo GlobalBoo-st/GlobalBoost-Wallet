@@ -11,6 +11,7 @@ mod miner_rt;
 mod minerpack;
 mod node_rt;
 mod price;
+mod sched;
 mod settings;
 mod winproc;
 
@@ -269,10 +270,17 @@ async fn settings_set(app: tauri::AppHandle, state: State<'_, AppState>, setting
 
 fn settings_set_now(state: &AppState, settings: Settings) -> Result<(), String> {
     // Save while holding the lock so concurrent saves can't interleave.
-    {
+    let schedule_changed = {
         let mut cur = state.settings.lock().unwrap();
         settings.save(&state.settings_path).map_err(|e| format!("Could not save settings: {e}"))?;
+        let changed = cur.schedule != settings.schedule;
         *cur = settings.clone();
+        changed
+    };
+    if schedule_changed {
+        // apply an edited schedule right away instead of at the next 15 s check
+        let st = state.clone();
+        std::thread::spawn(move || schedule_tick(&st));
     }
     let (chain, datadir) = chain_and_datadir(&settings);
     {
@@ -301,6 +309,7 @@ fn settings_reset_now(state: &AppState) -> Result<Settings, String> {
         wallet: cur.wallet.clone(),
         progress: cur.progress.clone(),
         requests: cur.requests.clone(),
+        schedule: cur.schedule.clone(),
         first_run_done: true,
         ..Default::default()
     };
@@ -1304,33 +1313,109 @@ async fn miner_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> 
 async fn miner_start(state: State<'_, AppState>, form: MinerForm) -> Result<(), String> {
     let st = state.inner().clone();
     blocking(move || {
-        let (mut cfg, errs) = validate_form(&st, &form);
-        if let Some(e) = errs.first() {
-            return Err(e.message.clone());
+        let r = start_miner(&st, &form, true);
+        if r.is_ok() {
+            sched::manual(st.settings.lock().unwrap().schedule.enabled);
         }
-        if cfg.source == Source::SoloRpc {
-            let (u, p) = st.endpoint().solo_credentials().ok_or(
-                "Solo mining needs this app's node running (no RPC cookie found). Start the node on the Node page.",
-            )?;
-            cfg.login = u;
-            cfg.password = p;
-            cfg.url = format!("http://127.0.0.1:{}", st.endpoint().chain.rpc_port());
-        }
-        let bin = miner_rt::resolve_binary(form.binary.trim(), &st.cpu, st.resource_dir.as_deref())?;
-        {
-            let mut s = st.settings.lock().unwrap();
-            s.miner = form.clone();
-            let _ = s.save(&st.settings_path);
-        }
-        st.miner.start(cfg, bin, form.low_priority)
+        r
     })
     .await?
+}
+
+/// Validate and start the miner. `save` keeps the form as the user's settings
+/// (the schedule starts it with other thread counts without saving them).
+fn start_miner(st: &AppState, form: &MinerForm, save: bool) -> Result<(), String> {
+    let (mut cfg, errs) = validate_form(st, form);
+    if let Some(e) = errs.first() {
+        return Err(e.message.clone());
+    }
+    if cfg.source == Source::SoloRpc {
+        let (u, p) = st.endpoint().solo_credentials().ok_or(
+            "Solo mining needs this app's node running (no RPC cookie found). Start the node on the Node page.",
+        )?;
+        cfg.login = u;
+        cfg.password = p;
+        cfg.url = format!("http://127.0.0.1:{}", st.endpoint().chain.rpc_port());
+    }
+    let bin = miner_rt::resolve_binary(form.binary.trim(), &st.cpu, st.resource_dir.as_deref())?;
+    if save {
+        let mut s = st.settings.lock().unwrap();
+        s.miner = form.clone();
+        let _ = s.save(&st.settings_path);
+    }
+    st.miner.start(cfg, bin, form.low_priority)
+}
+
+/// One scheduler step: start, restart (other thread count) or stop the miner.
+fn schedule_tick(st: &AppState) {
+    let (sch, form) = {
+        let s = st.settings.lock().unwrap();
+        (s.schedule.clone(), s.miner.clone())
+    };
+    let windows = sch.windows();
+    let state = st.miner.state();
+    let paused = state == gm::State::Paused;
+    let running = st.miner.is_running();
+    match sched::decide(
+        sch.enabled,
+        &windows,
+        sch.outside,
+        sched::now_week_minute(),
+        running,
+        paused,
+        st.miner.threads(),
+    ) {
+        sched::Action::Nothing => {}
+        sched::Action::Stop => {
+            applog::log("schedule: stopping the miner (outside its windows)".to_string());
+            st.miner.stop();
+            sched::record(None, true);
+        }
+        sched::Action::Start(threads) => {
+            if running {
+                st.miner.stop();
+                let t0 = std::time::Instant::now();
+                while st.miner.is_running() && t0.elapsed() < Duration::from_secs(8) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            let f = MinerForm { threads: threads.min(st.cpu.logical_cores.max(1)), ..form };
+            let r = start_miner(st, &f, false);
+            applog::log(format!("schedule: start with {threads} threads → {r:?}"));
+            sched::record(Some(r), false);
+        }
+    }
+}
+
+#[tauri::command]
+async fn schedule_status(state: State<'_, AppState>) -> Result<sched::Status, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let sch = st.settings.lock().unwrap().schedule.clone();
+        sched::status(sch.enabled, &sch.windows(), sch.outside)
+    })
+    .await
+}
+
+/// "Resume schedule now": drop the manual override and apply the schedule.
+#[tauri::command]
+async fn schedule_resume(state: State<'_, AppState>) -> Result<(), String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        sched::resume_schedule();
+        schedule_tick(&st);
+    })
+    .await
 }
 
 #[tauri::command]
 async fn miner_pause(state: State<'_, AppState>) -> Result<(), String> {
     let st = state.inner().clone();
-    blocking(move || st.miner.pause()).await
+    blocking(move || {
+        sched::manual(st.settings.lock().unwrap().schedule.enabled);
+        st.miner.pause()
+    })
+    .await
 }
 #[tauri::command]
 async fn miner_resume(state: State<'_, AppState>) -> Result<(), String> {
@@ -1339,6 +1424,7 @@ async fn miner_resume(state: State<'_, AppState>) -> Result<(), String> {
         // Solo mining logs in with the node's cookie, which changes when the node
         // restarts: pick up the current one before resuming.
         let creds = st.endpoint().solo_credentials();
+        sched::manual(st.settings.lock().unwrap().schedule.enabled);
         st.miner.resume_with(creds)
     })
     .await?
@@ -1346,7 +1432,11 @@ async fn miner_resume(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 async fn miner_stop(state: State<'_, AppState>) -> Result<(), String> {
     let st = state.inner().clone();
-    blocking(move || st.miner.stop()).await
+    blocking(move || {
+        sched::manual(st.settings.lock().unwrap().schedule.enabled);
+        st.miner.stop()
+    })
+    .await
 }
 
 // ───────────────────────────────────────────── window / tray
@@ -1727,6 +1817,14 @@ pub fn run() {
                 cpu: Arc::new(gbcore::cpu::detect()),
                 resource_dir: app.path().resource_dir().ok(),
             };
+            {
+                // Mining schedule: check every 15 s (a settings change applies within that).
+                let st = state.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(15));
+                    schedule_tick(&st);
+                });
+            }
             // The optional miner package lives in the per-user app data folder.
             if let Ok(d) = app.path().app_local_data_dir() {
                 minerpack::init(d.join("miner"));
@@ -1798,6 +1896,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
+            schedule_status,
+            schedule_resume,
             minerpack_status,
             minerpack_download,
             minerpack_install_file,

@@ -14,6 +14,7 @@ import receive from './views/receive.js';
 import transactions from './views/transactions.js';
 import addressbook from './views/addressbook.js';
 import mining from './views/mining.js';
+import schedule from './views/schedule.js';
 import signverify from './views/signverify.js';
 import psbt from './views/psbt.js';
 import debug from './views/debug.js';
@@ -30,6 +31,7 @@ const ICON = {
   transactions: '<path d="M4 6h16M4 12h16M4 18h10"/>',
   addressbook: '<rect x="5" y="3" width="14" height="18" rx="2"/><circle cx="12" cy="10" r="2.5"/><path d="M8 17c1-2 2.4-3 4-3s3 1 4 3"/>',
   mining: '<path d="M12 2l8.5 5v10L12 22l-8.5-5V7z"/><path d="M12 8l4 2.3v4.4L12 17l-4-2.3v-4.4z"/>',
+  schedule: '<rect x="3" y="4.5" width="18" height="16" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/><path d="M12 13v3l2 1.2"/>',
   signverify: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>',
   psbt: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',
   debug: '<path d="M4 17l6-6-6-6M12 19h8"/>',
@@ -44,11 +46,11 @@ const ICON = {
 };
 const NAV = [
   ['Wallet', [['overview', 'Overview', 'Alt+1'], ['send', 'Send', 'Alt+2'], ['receive', 'Receive', 'Alt+3'], ['transactions', 'Transactions', 'Alt+4'], ['addressbook', 'Address book', ''], ['markets', 'Markets', 'Alt+6']]],
-  ['Mining', [['mining', 'Mining', 'Alt+5']]],
+  ['Mining', [['mining', 'Mining', 'Alt+5'], ['schedule', 'Schedule', '']]],
   ['Tools', [['signverify', 'Sign / Verify', ''], ['psbt', 'PSBT', ''], ['debug', 'Debug window', '']]],
   ['System', [['wallets', 'Wallets', ''], ['node', 'Node', ''], ['settings', 'Settings', ''], ['links', 'Links', '']]],
 ];
-const VIEWS = { overview, send, receive, transactions, addressbook, markets, mining, signverify, psbt, debug, wallets, node: nodeView, settings: settingsView, links };
+const VIEWS = { overview, send, receive, transactions, addressbook, markets, mining, schedule, signverify, psbt, debug, wallets, node: nodeView, settings: settingsView, links };
 
 export const store = createStore({
   info: null, settings: null, node: null, walletInfo: null,

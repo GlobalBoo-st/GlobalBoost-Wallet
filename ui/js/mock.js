@@ -1,3 +1,4 @@
+import * as SC from './schedcore.js';
 // Browser-only simulator of the Tauri backend: same commands, same events,
 // cpuminer-opt 26.1 log formats. Used for UI development and UI tests.
 // Never loaded inside the app (backend.js only imports it without __TAURI__).
@@ -30,6 +31,7 @@ export function createMock() {
     node: { pruneMb: 0, dbcacheMb: 450, par: 0, listen: true, upnp: false, natpmp: false, proxy: '', onion: '', maxConnections: 125, spendZeroConfChange: true, walletRbf: true, signer: '' },
     window: { minimizeToTray: false, minimizeOnClose: false, startOnLogin: false, startMinimized: false },
     display: { unit: 'BSTY', textScale: 1.12, hideBalances: false, txUrls: 'https://bstyexplorer.globalboost.info/tx/%s\nhttps://xxplorer.globalboo.st/tx/%s', animations: true, soundOnReward: true, soundOnShare: false, volume: 0.7, showTicker: true, sidebarCollapsed: false, borderSpark: true, intro: true },
+    schedule: { enabled: false, outside: 0, windows: [] },
     walletOpts: { coinControl: false, psbtControls: false, unlockSeconds: 60, confTarget: 6, autoCreate: true, defaultName: 'BSTY_Wallet' },
     requests: [],
     progress: { shares: 0, blocks: 0, miningSeconds: 0, hashes: 0, achievements: {} },
@@ -290,6 +292,41 @@ export function createMock() {
   // Optional miner package (installed unless a test removes it).
   const pack = { installed: true, quarantine: false, version: 'cpuminer-opt 26.1' };
   const packStatus = () => ({ installed: pack.installed, version: pack.installed ? pack.version : null, dir: 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner', missing: [], officialVersion: 'cpuminer-opt 26.1', downloadUrl: 'https://github.com/JayDDee/cpuminer-opt/releases/download/v26.1/cpuminer-opt-26.1-windows.zip', sha256: 'caf59deb12831e40475c5245a76bf42f9ba2ff620065be5386b80ec55c998e9c' });
+  // ── mining schedule (mirrors src-tauri/src/sched.rs) ──
+  const sched = {
+    last: null, overridden: false, byScheduler: false, lastError: null, lastTry: 0,
+    clock: null, // tests can set a minute of the week
+    now() { return this.clock ?? SC.nowWeekMinute(); },
+    manual() { this.byScheduler = false; if (settings.schedule.enabled) this.overridden = true; },
+  };
+  async function startMiner(form, save) {
+    if (!pack.installed && !/[\\/]/.test(form.binary || '')) throw new Error('The miner isn\u2019t installed yet. Use \u201cDownload the miner\u201d on the Mining page.');
+    const e = validate(form);
+    if (e.length) throw new Error(e[0].message);
+    if (m.running) throw new Error('The miner is already running.');
+    const p = PRESETS.find((x) => x.id === form.preset);
+    m.cfg = { ...form, loginIsPayoutAddress: p.loginIsPayoutAddress, url: p.solo ? 'http://127.0.0.1:8225' : form.url };
+    m.bin = form.binary && !form.binary.includes('\\') ? form.binary : form.binary ? form.binary.split(/[\\/]/).pop().replace(/\.exe$/i, '') : 'cpuminer-avx2-sha';
+    m.history = []; m.stats = blankStats(); m.base = blankStats(); m.uptimeCarry = 0;
+    if (save) Object.assign(settings.miner, form);
+    launch();
+  }
+  async function schedTick() {
+    const S = settings.schedule;
+    if (!S.enabled) { Object.assign(sched, { last: null, overridden: false, byScheduler: false, lastError: null }); return; }
+    const want = SC.desired(S, sched.now());
+    const key = `${want.threads}:${want.window?.id || ''}`;
+    if (sched.last !== key) Object.assign(sched, { last: key, overridden: false, lastError: null, lastTry: 0 });
+    if (sched.overridden) return;
+    const paused = m.state === 'paused';
+    if (!want.threads) { if ((m.running || paused) && sched.byScheduler) { if (m.running) halt('stopped', '-- stopped by schedule --'); else setState('stopped'); sched.byScheduler = false; } return; }
+    if (paused || (m.running && m.cfg?.threads === want.threads)) return;
+    if (sched.lastError && Date.now() - sched.lastTry < 300000) return;
+    sched.lastTry = Date.now();
+    if (m.running) { halt('stopped', '-- schedule: changing threads --'); await sleep(50); }
+    try { await startMiner({ ...settings.miner, threads: want.threads }, false); sched.byScheduler = true; sched.lastError = null; } catch (err) { sched.lastError = err.message || String(err); }
+  }
+  setInterval(() => { schedTick(); }, 3000);
   const commands = {
     minerpack_status: () => packStatus(),
     minerpack_download: async () => {
@@ -322,7 +359,7 @@ export function createMock() {
     price_ticker: async () => { if (!settings.display.showTicker) throw new Error('The price ticker is turned off in Settings → Display.'); await sleep(150); return priceTicker(); },
     app_info: () => ({ version: '0.4.0', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: pack.installed ? 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner' : null, variants: pack.installed ? LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })) : [], autoVariant: pack.installed ? 'cpuminer-avx2-sha' : null, presets: PRESETS }),
     settings_get: () => structuredClone(settings),
-    settings_set: ({ settings: s }) => { Object.assign(settings, structuredClone(s)); },
+    settings_set: ({ settings: s }) => { const before = JSON.stringify(settings.schedule); Object.assign(settings, structuredClone(s)); if (JSON.stringify(settings.schedule) !== before) setTimeout(schedTick, 0); },
     node_status: () => withPhase(node.external ? { log: { height: node.blocks, headers: node.headers, progress: node.blocks / node.headers, tipTime: (Date.now() / 1000 | 0) - (node.headers - node.blocks) * 600 - 60, tipLoggedAt: Date.now() / 1000 | 0, message: null, stopped: false, loaded: true },
       wallet: settings.wallet, loadedWallets: [], online: false, managed: false, runningElsewhere: true, chain: settings.chain, datadir: 'C:\\Users\\you\\AppData\\Roaming\\GlobalBoost', error: 'offline: no cookie at C:\\Users\\you\\AppData\\Roaming\\GlobalBoost\\.cookie', blockchain: null, network: null }
       : node.online && Date.now() < (node.warmUntil || 0) ? {
@@ -358,7 +395,7 @@ export function createMock() {
     wallet_restore: () => null,
     psbt_open_file: () => PSBT_UNSIGNED,
     psbt_save_file: () => 'C:\\Users\\you\\transaction.psbt',
-    settings_reset: () => { const keep = settings.wallet; Object.assign(settings, structuredClone(defaults), { wallet: keep, firstRunDone: true }); return structuredClone(settings); },
+    settings_reset: () => { const keep = settings.wallet, keepSched = settings.schedule; Object.assign(settings, structuredClone(defaults), { wallet: keep, schedule: keepSched, firstRunDone: true }); return structuredClone(settings); },
     set_autostart: ({ enable }) => enable,
     open_link: ({ url }) => { (window.__gbOpened ||= []).push(url); },
     export_text: ({ fileName, contents }) => { window.__gbSaved = { fileName, contents }; return `C:\\Users\\you\\Documents\\${fileName}`; },
@@ -373,24 +410,19 @@ export function createMock() {
     },
     miner_validate: ({ form }) => validate(form),
     miner_snapshot: () => ({ stats: dto(), log: m.history.slice() }),
-    miner_start: async ({ form }) => {
-      if (!pack.installed && !/[\\/]/.test(form.binary || '')) throw new Error('The miner isn\u2019t installed yet. Use \u201cDownload the miner\u201d on the Mining page.');
-      const e = validate(form);
-      if (e.length) throw new Error(e[0].message);
-      if (m.running) throw new Error('The miner is already running.');
-      const p = PRESETS.find((x) => x.id === form.preset);
-      m.cfg = { ...form, loginIsPayoutAddress: p.loginIsPayoutAddress, url: p.solo ? 'http://127.0.0.1:8225' : form.url };
-      m.bin = form.binary && !form.binary.includes('\\') ? form.binary : form.binary ? form.binary.split(/[\\/]/).pop().replace(/\.exe$/i, '') : 'cpuminer-avx2-sha';
-      m.history = []; m.stats = blankStats(); m.base = blankStats(); m.uptimeCarry = 0;
-      Object.assign(settings.miner, form);
-      launch();
+    schedule_status: () => {
+      const wm = sched.now(); const want = SC.desired(settings.schedule, wm); const next = SC.nextChange(settings.schedule, wm);
+      return { enabled: settings.schedule.enabled, threads: want.threads, window: want.window?.id || null, windowName: want.window?.name || null, nextInMin: next?.inMin ?? null, nextThreads: next?.want.threads ?? null, nextWindowName: next?.want.window?.name || null, overridden: settings.schedule.enabled && sched.overridden, startedBySchedule: sched.byScheduler, lastError: settings.schedule.enabled ? sched.lastError : null, weekMinute: wm, overlaps: [] };
     },
-    miner_pause: () => { if (m.running) halt('paused', '-- paused --'); },
+    schedule_resume: async () => { sched.overridden = false; sched.lastError = null; sched.lastTry = 0; await schedTick(); },
+    miner_start: async ({ form }) => { await startMiner(form, true); sched.manual(); },
+    miner_pause: () => { sched.manual(); if (m.running) halt('paused', '-- paused --'); },
     miner_resume: () => {
+      sched.manual();
       if (m.state !== 'paused') throw new Error('Nothing to resume.');
       m.base = { ...m.stats }; launch();
     },
-    miner_stop: () => { if (m.running) halt('stopped', '-- stopped --'); else if (m.state !== 'idle') setState('stopped'); },
+    miner_stop: () => { sched.manual(); if (m.running) halt('stopped', '-- stopped --'); else if (m.state !== 'idle') setState('stopped'); },
   };
 
   return {
@@ -406,6 +438,8 @@ export function createMock() {
     solveBlock() { if (m.running) share('block'); },
     wallet,
     pack,
+    sched,
+    schedTick,
     setSpeed(x) { speed = x; },
     forceShare(kind = 'acc') { if (m.running) share(kind); },
     crash() { if (m.running) { log(`${ts()} SW_ERR: simulated crash`); clearTimers(); m.uptimeCarry += Date.now() - m.runStart; m.running = false; m.stats.lastError = 'SW_ERR: simulated crash'; log('-- miner exited (code 3) --'); setState('error'); emit('miner:message', { text: m.stats.lastError, error: true }); statsOut(); } },

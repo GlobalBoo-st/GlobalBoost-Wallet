@@ -3,22 +3,20 @@
 // skipped when animations are off (Settings → Display), with the OS
 // "reduce motion" setting, and under automated testing (unless ?intro=1).
 
-const COIN_FACE = `<svg viewBox="0 0 100 100" aria-hidden="true">
-  <defs>
-    <radialGradient id="ci-silver" cx="38%" cy="32%" r="75%"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#d9dee6"/><stop offset=".8" stop-color="#9aa3b1"/><stop offset="1" stop-color="#6c7584"/></radialGradient>
-    <radialGradient id="ci-red" cx="40%" cy="35%" r="70%"><stop offset="0" stop-color="#ff5a5f"/><stop offset="1" stop-color="#b3151c"/></radialGradient>
-    <radialGradient id="ci-blue" cx="40%" cy="35%" r="70%"><stop offset="0" stop-color="#3f7fe0"/><stop offset="1" stop-color="#143a7c"/></radialGradient>
-    <linearGradient id="ci-shine" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/></linearGradient>
-  </defs>
-  <circle cx="50" cy="50" r="50" fill="url(#ci-silver)"/>
-  <circle cx="50" cy="50" r="47.5" fill="none" stroke="#7d8696" stroke-width="2.4" stroke-dasharray="1.6 1.4"/>
-  <circle cx="50" cy="50" r="43" fill="url(#ci-blue)"/>
-  <circle cx="50" cy="50" r="36" fill="#f7f9fc"/>
-  <circle cx="50" cy="50" r="30" fill="url(#ci-red)"/>
-  <path d="M63.2 36.2 A19 19 0 1 0 68.8 53.4" fill="none" stroke="#fff" stroke-width="8.5" stroke-linecap="butt"/>
-  <path d="M50 51.2 H70.5 V58" fill="none" stroke="#fff" stroke-width="7.5" stroke-linejoin="miter"/>
-  <circle cx="50" cy="50" r="50" fill="url(#ci-shine)"/>
-</svg>`;
+// Coin face: a silver rim around the official GlobalBoost logo (ui/assets/logo-coin.png,
+// falling back to the app logo).
+const COIN_FACE = `<div class="coin-face" aria-hidden="true">
+  <svg class="coin-rim" viewBox="0 0 100 100">
+    <defs>
+      <radialGradient id="ci-silver" cx="38%" cy="32%" r="75%"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#d9dee6"/><stop offset=".8" stop-color="#9aa3b1"/><stop offset="1" stop-color="#6c7584"/></radialGradient>
+      <linearGradient id="ci-shine" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".5"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    </defs>
+    <circle cx="50" cy="50" r="50" fill="url(#ci-silver)"/>
+    <circle cx="50" cy="50" r="47.5" fill="none" stroke="#7d8696" stroke-width="2.4" stroke-dasharray="1.6 1.4"/>
+  </svg>
+  <img class="coin-logo" src="assets/logo-coin.png" alt="" onerror="this.onerror=null;this.src='assets/logo.png'">
+  <svg class="coin-shine" viewBox="0 0 100 100"><circle cx="50" cy="50" r="50" fill="url(#ci-shine)"/></svg>
+</div>`;
 
 const ROCKET = `<svg viewBox="0 0 120 240" aria-hidden="true">
   <defs>
@@ -97,7 +95,7 @@ export function playIntro() {
     return { x: Math.random(), y: Math.random(), z, r: 0.4 + z * 1.6, tw: Math.random() * 6.28, hue: Math.random() < 0.15 ? 200 + Math.random() * 60 : 0 };
   });
   const parts = [];
-  const T_RISE = [0.25, 1.7], T_BOOST = 2.75, T_FADE = 3.55, T_END = 4.1;
+  const T_RISE = [0.35, 2.3], T_BOOST = 3.6, T_FADE = 4.55, T_END = 5.15;
   const easeOut = (x) => 1 - (1 - x) ** 3;
   let start = 0, raf = 0, done = false, lastT = 0;
   let resolveDone;
@@ -122,13 +120,13 @@ export function playIntro() {
     // rocket path: rise into view, hover, then boost off the top
     const rise = easeOut(Math.min(1, Math.max(0, (t - T_RISE[0]) / (T_RISE[1] - T_RISE[0]))));
     let y = (1 - rise) * (H * 0.75);
-    if (t > T_BOOST) y -= ((t - T_BOOST) ** 2) * H * 2.2;
+    if (t > T_BOOST) y -= ((t - T_BOOST) ** 2) * H * 1.6;
     const shake = t < T_BOOST ? Math.sin(t * 47) * 1.2 * (1 - rise * 0.6) : Math.sin(t * 80) * 2;
     const drift = Math.sin(t * 1.7) * 6;
     ship.style.transform = `translate(calc(-50% + ${(shake + drift).toFixed(1)}px), ${y.toFixed(1)}px) rotate(${(Math.sin(t * 1.3) * 1.5).toFixed(2)}deg)`;
 
     // star speed: drifting, climbing, then warp
-    const speed = t < T_RISE[0] ? 20 : t < T_BOOST ? 20 + rise * 140 : 160 + ((t - T_BOOST) ** 2) * 5200;
+    const speed = t < T_RISE[0] ? 18 : t < T_BOOST ? 18 + rise * 110 : 128 + ((t - T_BOOST) ** 2) * 3600;
     const streak = Math.min(240, Math.max(0, speed - 120) * 0.05); // dots while climbing, streaks at warp
     sctx.clearRect(0, 0, W, H);
     for (const s of stars) {
@@ -178,7 +176,7 @@ export function playIntro() {
     fctx.fillStyle = core; fctx.beginPath(); fctx.arc(nx, ny + 6, gw, 0, 6.283); fctx.fill();
     fctx.globalCompositeOperation = 'source-over';
 
-    if (t > 1.35) root.classList.add('titled');
+    if (t > 1.8) root.classList.add('titled');
     if (t > T_BOOST) root.classList.add('boost');
     if (t > T_FADE) root.classList.add('fade');
     if (t > T_END) { end(); return; }

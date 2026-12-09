@@ -20,4 +20,5 @@ pub mod miner;
 pub mod minerpack;
 pub mod price;
 pub mod rpc;
+pub mod schedule;
 pub mod sha256;

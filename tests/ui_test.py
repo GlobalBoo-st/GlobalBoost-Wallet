@@ -68,7 +68,7 @@ with sync_playwright() as p:
     body_px = pg.evaluate("parseFloat(getComputedStyle(document.body).fontSize)")
     check(body_px >= 14.5, f"body font >= 14.5px ({body_px})")
     check(pg.locator("#nav .group").count() == 4, "nav groups")
-    check(pg.locator("#nav a").count() == 14, "14 pages in nav")
+    check(pg.locator("#nav a").count() == 15, "15 pages in nav")
     side = pg.locator("#side-links a").all_inner_texts()
     check(any("boostr.live" in s for s in side) and any("GlobalBoost website" in s for s in side), "sidebar boostr + website")
     check(sum(1 for s in side if "plorer" in s) == 4, "sidebar has 4 explorers")
