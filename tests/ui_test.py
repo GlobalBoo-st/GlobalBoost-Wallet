@@ -315,10 +315,22 @@ with sync_playwright() as p:
     check("savings" in pg.inner_text("#wl-list") and pg.evaluate("window.__gb.store.get().settings.wallet") == "savings", "create wallet")
     pg.screenshot(path=str(OUT / "09-wallets.png"))
 
+    # ── stopped node is described as stopped, with a way to start it ──
+    pg.evaluate("window.__gb.invoke('node_stop')")
+    pg.wait_for_function("document.querySelector('#sb-sync').textContent.includes('Node stopped')", timeout=6000)
+    check("Stopped" in pg.inner_text("#node-label"), "stopped node is labelled Stopped")
+    pg.evaluate("window.__gb.sync.suppress(false)"); pg.wait_for_selector("#sync-screen:not([hidden])")
+    check(pg.locator("#sy-start:not([hidden])").count() == 1 and "not running" in pg.inner_text("#sy-title"), "status screen explains a stopped node and offers Start")
+    pg.screenshot(path=str(OUT / "16-node-stopped.png"))
+    pg.click("#sy-start"); pg.wait_for_function("window.__gb.store.get().node?.online", timeout=8000)
+    pg.wait_for_selector("#sync-screen[hidden]", state="attached", timeout=8000)
+    check(True, "Start node from the status screen")
+    pg.evaluate("window.__gb.sync.suppress(true)")
     # ── node warm-up (-28 "Loading block index…") shows as starting, not offline ──
     pg.evaluate("""async () => { const g = window.__gb; await g.invoke('node_stop'); g.mock.node.warmMs = 4500; await g.invoke('node_start'); g.mock.node.warmMs = 0; }""")
     pg.wait_for_function("document.querySelector('#sb-sync').textContent.includes('Loading block index')", timeout=6000)
-    check("Node starting" in pg.inner_text("#node-label"), "warm-up shows 'Node starting' with the node's message")
+    check("Starting" in pg.inner_text("#node-label") and "Node starting: Loading block index" in pg.inner_text("#sb-sync"), "warm-up shows 'Starting' with the node's own message")
+    check(pg.locator("#sb-progress.indeterminate:not([hidden])").count() == 1, "bottom bar shows activity while starting")
     pg.wait_for_function("window.__gb.store.get().node.online", timeout=10000)
     check(True, "node comes online after warm-up")
 
@@ -362,7 +374,7 @@ with sync_playwright() as p:
     nav("node"); pg.wait_for_function("!document.querySelector('#nd-restart').hidden", timeout=6000)
     pg.wait_for_function("document.querySelector('#nd-s-src').textContent.includes('debug.log')", timeout=6000)
     check("of" in pg.inner_text("#nd-s-blocks") and "%" in pg.inner_text("#nd-sync-t"), "node page shows sync progress read from the node's log")
-    check("Syncing" in pg.inner_text("#sb-sync") and "from node log" in pg.inner_text("#sb-sync"), "status bar shows sync progress from the log")
+    check("can't sign in" in pg.inner_text("#sb-sync") and "synced" in pg.inner_text("#sb-sync") and "from node log" in pg.inner_text("#sb-sync"), "status bar: running without access, with sync progress from the log")
     check(pg.locator("#sb-progress:not([hidden])").count() == 1, "progress bar along the bottom")
     pg.screenshot(path=str(OUT / "15-node-sync-from-log.png"))
     check(pg.locator("#nd-start").is_hidden() and "already running" in pg.inner_text("#nd-msg"), "detects a running node it can't reach; no Start")

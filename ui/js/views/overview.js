@@ -2,9 +2,11 @@
 import { $, esc, bsty, int, ago, short, unitLabel, tip, LINKS, openLink, prefs } from '../util.js';
 import { formatRate } from '../stage.js';
 import { usd } from '../chrome.js';
+import { nodePhase } from '../syncstate.js';
 
 export default {
-  mount(root, { store, invoke }) {
+  mount(root, ctx) {
+    const { store, invoke } = ctx;
     root.innerHTML = `
       <div class="page-head"><div><h1>Overview</h1><div class="sub" id="ov-sub">wallet · node · miner</div></div></div>
       <div class="banner" id="ov-banner"><div class="msg" id="ov-msg"></div></div>
@@ -61,11 +63,13 @@ export default {
     const refresh = async () => {
       const n = store.get().node;
       if (!n?.online) {
-        const busy = n?.starting || n?.managed;
-        el('ov-msg').innerHTML = n?.runningElsewhere ? 'A GlobalBoost node is already running, but the app can\'t sign in to it. <a href="#node" style="color:var(--brand)">Fix it on the Node page →</a>'
-          : n?.starting ? `The node is starting: <b>${esc(n.starting)}</b> This can take a few minutes after an update or an unclean shutdown; the app stays usable meanwhile.`
-          : n?.managed ? 'The node is starting…' : 'The node is not running. <a href="#node" style="color:var(--brand)">Start it on the Node page →</a>';
-        el('ov-banner').dataset.kind = busy ? 'info' : 'warning'; el('ov-banner').classList.add('show');
+        const ph = nodePhase(n);
+        el('ov-msg').innerHTML = `<b>${esc(ph.title)}${esc(ph.since)}.</b> ${esc(ph.detail)} `
+          + (ph.phase === 'stopped' ? '<a href="#node" style="color:var(--brand)">Start it on the Node page →</a>'
+            : ph.phase === 'no_access' ? '<a href="#node" style="color:var(--brand)">Fix it on the Node page →</a>'
+            : '<a href="#" id="ov-status" style="color:var(--brand)">Show progress →</a>');
+        el('ov-banner').dataset.kind = ph.tone === 'busy' ? 'info' : 'warning'; el('ov-banner').classList.add('show');
+        $('#ov-status', root)?.addEventListener('click', (e) => { e.preventDefault(); ctx.sync?.show(); });
         return;
       }
       el('ov-banner').classList.remove('show');

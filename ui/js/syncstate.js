@@ -25,7 +25,7 @@ function track(blocks, progress) {
  *   bps?:number, eta?:number}}
  */
 export function syncInfo(n) {
-  if (!n) return null;
+  if (!n) return { source: 'rpc', active: true, starting: true, pct: null, blocks: null, headers: null, tipTime: null, peers: null, stage: 'Looking for your GlobalBoost node…' };
   if (n.online && n.blockchain) {
     const bc = n.blockchain;
     const pct = Math.max(0, Math.min(100, (bc.verificationprogress || 0) * 100));
@@ -42,7 +42,7 @@ export function syncInfo(n) {
     };
   }
   const lg = n.log;
-  const running = !!(n.runningElsewhere || n.managed || n.starting);
+  const running = !!(n.runningElsewhere || n.managed || n.starting || n.process);
   if (running && lg && !lg.stopped) {
     const pct = lg.progress != null ? Math.max(0, Math.min(100, lg.progress * 100)) : null;
     const behind = lg.headers && lg.height ? lg.headers - lg.height > 2 : false;
@@ -78,3 +78,24 @@ export function fmtTip(i) {
 }
 export const fmtSpeed = (i) => (i.bps > 0 ? `${i.bps >= 10 ? int(Math.round(i.bps)) : i.bps.toFixed(1)} blocks/s` : 'measuring…');
 export const fmtEta = (i) => (i.eta > 0 ? `about ${human(i.eta)}` : 'estimating…');
+
+/**
+ * What the node is doing, in words for people. One source for every screen.
+ * tone: ok | busy | warn | err
+ */
+export function nodePhase(n) {
+  const secs = n?.phaseSecs ?? 0;
+  const p = !n ? 'checking' : n.phase || (n.online ? 'ready' : n.starting ? 'starting' : n.runningElsewhere ? 'no_access' : 'stopped');
+  const since = secs >= 20 ? ` · ${human(secs)}` : '';
+  const M = {
+    checking: { tone: 'busy', label: 'Checking…', title: 'Looking for your GlobalBoost node', detail: 'Checking whether globalboostd is already running…' },
+    launching: { tone: 'busy', label: 'Starting', title: 'Starting the GlobalBoost node', detail: n?.detail || 'Launching globalboostd…' },
+    starting: { tone: 'busy', label: 'Starting', title: 'The node is starting up', detail: n?.detail || 'Starting up…' },
+    syncing: { tone: 'busy', label: 'Syncing', title: 'Syncing the blockchain', detail: n?.detail || 'Downloading and checking blocks' },
+    ready: { tone: 'ok', label: 'Ready', title: 'Node ready', detail: n?.detail || 'Synced and connected' },
+    no_access: { tone: 'warn', label: 'No access', title: "The node is running, but the app can't sign in", detail: 'Its login file (.cookie) is missing or out of date. Restart the node from the Node page to fix it.' },
+    stopped: { tone: 'err', label: 'Stopped', title: 'The node is not running', detail: n?.detail || "globalboostd isn't running." },
+    missing: { tone: 'err', label: 'Not found', title: "globalboostd wasn't found", detail: n?.detail || 'Set its location in Settings → Main.' },
+  };
+  return { phase: p, since, secs, ...(M[p] || M.stopped) };
+}

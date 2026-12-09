@@ -1,13 +1,13 @@
-// Blockchain sync screen: shown over the page area while the node starts or
-// catches up, instead of leaving the user with a spinning cursor. Shows the
-// stage, a progress ring, blocks, how far behind the chain is, speed, ETA and
-// peers. "Continue in background" hides it; the status bar keeps the progress.
-import { $, esc } from './util.js';
-import { syncInfo, fmtPct, fmtBlocks, fmtTip, fmtSpeed, fmtEta } from './syncstate.js';
+// Node status screen: shown over the page area whenever the node isn't ready,
+// so the app never looks broken. It says exactly what is happening (in the
+// node's own words when it has them), how long it has taken, what comes next
+// as a checklist, the sync progress, and what the user can do.
+import { $, esc, human } from './util.js';
+import { syncInfo, nodePhase, fmtPct, fmtBlocks, fmtTip, fmtSpeed, fmtEta } from './syncstate.js';
 
 const R = 74, C = 2 * Math.PI * R;
 
-export function startSyncScreen({ store, toast }) {
+export function startSyncScreen({ store, toast, invoke }) {
   const box = $('#sync-screen');
   box.innerHTML = `
     <div class="sync-card" role="status" aria-live="polite">
@@ -20,49 +20,106 @@ export function startSyncScreen({ store, toast }) {
         <div class="sync-pct"><b id="sy-pct">—</b><span id="sy-pct-l">synced</span></div>
       </div>
       <div class="sync-info">
-        <div class="sync-kicker">GlobalBoost node</div>
-        <h2 id="sy-title">Getting the blockchain ready</h2>
+        <div class="sync-kicker" id="sy-kicker">GlobalBoost node</div>
+        <h2 id="sy-title">Looking for your GlobalBoost node</h2>
         <p id="sy-stage" class="muted"></p>
-        <dl class="sync-kv">
+        <ol class="sync-steps" id="sy-steps"></ol>
+        <dl class="sync-kv" id="sy-kv">
           <dt>Blocks</dt><dd id="sy-blocks">—</dd>
           <dt>Latest block</dt><dd id="sy-date">—</dd>
           <dt>Speed</dt><dd id="sy-speed">—</dd>
           <dt>Time left</dt><dd id="sy-eta">—</dd>
           <dt>Peers</dt><dd id="sy-peers">—</dd>
         </dl>
-        <p class="sync-note" id="sy-src" hidden>The app can't sign in to this node, so this progress is read from its log file (debug.log). <a href="#node" style="color:var(--brand)">Fix access on the Node page →</a></p>
-        <p class="sync-note">Your wallet checks every block itself, so balances and sending are only accurate once it's in sync. You can look around meanwhile; pool mining works now.</p>
-        <div class="row" style="gap:8px;margin-top:4px"><button class="btn" id="sy-hide">Continue in background</button><a class="btn ghost" href="#node" id="sy-node">Node details</a></div>
+        <p class="sync-note" id="sy-note"></p>
+        <div class="row" style="gap:8px;margin-top:4px;flex-wrap:wrap">
+          <button class="btn primary" id="sy-start" hidden>Start node</button>
+          <a class="btn warn" href="#node" id="sy-fix" hidden>Fix on the Node page</a>
+          <button class="btn" id="sy-hide">Continue in background</button>
+          <a class="btn ghost" href="#node" id="sy-node">Node details</a>
+        </div>
       </div>
     </div>`;
   const el = (id) => $('#' + id, box);
-  let dismissed = false, wasShown = false, suppressed = false;
+  let dismissed = false, wasBusy = false, suppressed = false, lastPhase = null;
 
   el('sy-hide').addEventListener('click', () => { dismissed = true; render(store.get()); });
   el('sy-node').addEventListener('click', () => { dismissed = true; render(store.get()); });
+  el('sy-fix').addEventListener('click', () => { dismissed = true; render(store.get()); });
+  el('sy-start').addEventListener('click', async () => {
+    el('sy-start').disabled = true;
+    try { toast(await invoke('node_start'), 'ok'); } catch (e) { toast(String(e), 'error'); }
+    el('sy-start').disabled = false;
+  });
+
+  function steps(n, ph, si) {
+    const peers = n?.network?.connections;
+    const walletOpen = (n?.loadedWallets || []).length > 0;
+    const found = !!(n && (n.process || n.portOpen || n.online));
+    const dbLoaded = !!(n?.online || n?.log?.loaded) && ph.phase !== 'starting';
+    const S = (state, text, sub = '') => `<li class="${state}"><i></i><span>${text}${sub ? ` <em>${sub}</em>` : ''}</span></li>`;
+    const st = (done, active) => (done ? 'done' : active ? 'now' : 'todo');
+    return [
+      S(st(found, ph.phase === 'checking' || ph.phase === 'launching'), 'Find or start globalboostd', found ? (n.managed ? 'started by this app' : 'already running') : ''),
+      S(st(dbLoaded, ph.phase === 'starting'), 'Load the blockchain database', ph.phase === 'starting' ? esc(ph.detail) : ''),
+      S(st(peers > 0 || ph.phase === 'ready', ph.phase === 'syncing' && !(peers > 0)), 'Connect to the GlobalBoost network', peers > 0 ? `${peers} peers` : si?.source === 'log' ? 'not visible without RPC access' : ''),
+      S(st(ph.phase === 'ready', ph.phase === 'syncing'), 'Download and verify new blocks', si?.pct != null && ph.phase !== 'ready' ? fmtPct(si.pct) : ''),
+      S(st(walletOpen, ph.phase === 'ready' && !walletOpen), 'Open your wallet', walletOpen ? esc(n.wallet || 'default') : n?.walletNote ? esc(n.walletNote) : ''),
+    ].join('');
+  }
 
   function render(s) {
     const n = s.node;
-    const i = syncInfo(n);
-    const active = !!i?.active;
-    const show = !dismissed && !suppressed && active;
+    const ph = nodePhase(n);
+    const si = syncInfo(n);
+    const show = !dismissed && !suppressed && ph.phase !== 'ready';
     box.hidden = !show;
     document.body.classList.toggle('syncing', show);
-    if (wasShown && !active && n?.online) { toast('Blockchain synced. Everything is ready.', 'ok'); wasShown = false; dismissed = false; }
-    if (active) wasShown = true;
+    const busy = ['checking', 'launching', 'starting', 'syncing'].includes(ph.phase);
+    if (wasBusy && ph.phase === 'ready') { toast('The node is ready and the blockchain is in sync.', 'ok'); dismissed = false; wasBusy = false; }
+    if (busy) wasBusy = true;
+    // a new problem is worth showing again even if the screen was put away
+    if (lastPhase && lastPhase !== ph.phase && ['stopped', 'no_access', 'missing'].includes(ph.phase)) dismissed = false;
+    lastPhase = ph.phase;
     if (!show) return;
-    el('sy-title').textContent = i.starting ? 'Starting the node' : i.pct > 99.9 ? 'Almost there' : 'Syncing the blockchain';
-    el('sy-stage').textContent = i.stage + (i.source === 'log' && !i.starting ? '' : '');
-    el('sy-pct').textContent = i.pct == null ? '…' : fmtPct(i.pct);
-    el('sy-pct-l').textContent = i.starting && i.pct == null ? 'starting' : 'synced';
-    el('sy-bar').style.strokeDashoffset = String(C * (1 - (i.pct ?? 8) / 100));
-    el('sy-blocks').textContent = fmtBlocks(i);
-    el('sy-date').textContent = fmtTip(i);
-    el('sy-speed').textContent = i.blocks == null ? '—' : fmtSpeed(i);
-    el('sy-eta').textContent = i.blocks == null ? '—' : fmtEta(i);
-    el('sy-peers').innerHTML = i.peers == null ? (i.source === 'log' ? '<span class="muted">not available (no RPC access)</span>' : '—')
-      : i.peers ? esc(String(i.peers)) : '<span style="color:var(--warning)">0 · check your internet connection</span>';
-    el('sy-src').hidden = i.source !== 'log';
+
+    box.dataset.tone = ph.tone;
+    el('sy-kicker').textContent = `GlobalBoost node · ${ph.label}${ph.since}`;
+    el('sy-title').textContent = ph.phase === 'syncing' && si?.pct > 99.9 ? 'Almost there' : ph.title;
+    el('sy-stage').textContent = ph.phase === 'syncing' && si ? si.stage : ph.detail;
+    el('sy-steps').innerHTML = steps(n, ph, si);
+
+    const pctKnown = si?.pct != null && ph.phase !== 'checking';
+    el('sy-pct').textContent = pctKnown ? fmtPct(si.pct) : ph.tone === 'busy' ? '…' : '!';
+    el('sy-pct-l').textContent = pctKnown ? (ph.phase === 'syncing' ? 'synced' : 'last synced') : ph.label.toLowerCase();
+    el('sy-bar').style.strokeDashoffset = String(C * (1 - (pctKnown ? si.pct : 6) / 100));
+    box.classList.toggle('spin', !pctKnown && ph.tone === 'busy');
+
+    const haveBlocks = si?.blocks != null;
+    el('sy-kv').hidden = !haveBlocks;
+    if (haveBlocks) {
+      el('sy-blocks').textContent = fmtBlocks(si);
+      el('sy-date').textContent = fmtTip(si);
+      el('sy-speed').textContent = ph.phase === 'syncing' ? fmtSpeed(si) : '—';
+      el('sy-eta').textContent = ph.phase === 'syncing' ? fmtEta(si) : '—';
+      el('sy-peers').innerHTML = si.peers == null ? '<span class="muted">shown once the app can talk to the node</span>'
+        : si.peers ? esc(String(si.peers)) : '<span style="color:var(--warning)">0 · check your internet connection</span>';
+    }
+
+    const slow = ph.phase === 'starting' && ph.secs > 120;
+    el('sy-note').innerHTML = {
+      checking: 'This takes a second.',
+      launching: 'The node runs in the background (you\'ll see globalboostd in Task Manager). It usually answers within a minute.',
+      starting: `globalboostd is running and getting ready. ${slow ? `It has been ${human(ph.secs)}: after an update or an unclean shutdown, verifying the database can take several minutes. Leave it running.` : 'This normally takes from a few seconds to a few minutes.'} The app connects automatically as soon as it answers.`,
+      syncing: 'Your wallet checks every block itself, so balances and sending are only accurate once it\'s in sync. You can look around meanwhile; pool mining works now.',
+      no_access: 'The node keeps running and syncing; the app just can\'t read it yet. On the Node page, <b>Restart node</b> asks it to stop and starts a fresh one the app can talk to.',
+      stopped: 'Start the node to see balances, send and receive. It runs in the background and stops when you quit the app (you can change that in Settings).',
+      missing: 'Point the app at globalboostd.exe in Settings → Main, or reinstall GlobalBoost Desktop.',
+    }[ph.phase] || '';
+    el('sy-start').hidden = ph.phase !== 'stopped';
+    el('sy-fix').hidden = !['no_access', 'missing'].includes(ph.phase);
+    el('sy-fix').setAttribute('href', ph.phase === 'missing' ? '#settings' : '#node');
+    el('sy-hide').textContent = busy ? 'Continue in background' : 'Close';
   }
   store.sub(render);
   render(store.get());

@@ -1,6 +1,6 @@
 // Node: status/telemetry, start/stop. Node options live in Settings.
 import { $, int, tip, copy, ask, esc } from '../util.js';
-import { syncInfo, fmtPct, fmtBlocks, fmtTip, fmtSpeed, fmtEta } from '../syncstate.js';
+import { syncInfo, nodePhase, fmtPct, fmtBlocks, fmtTip, fmtSpeed, fmtEta } from '../syncstate.js';
 
 export const RUNNING_ELSEWHERE = 'A GlobalBoost node (globalboostd) is already running, but the app can\'t sign in to it. Usually its login file (.cookie) was removed when a second copy tried to start. Press Restart node: the app asks it to stop (or ends it if it won\'t), then starts a fresh node it can talk to.';
 
@@ -45,14 +45,13 @@ export default {
     const banner = (t, k) => { el('nd-msg').textContent = t; el('nd-banner').dataset.kind = k; el('nd-banner').classList.toggle('show', !!t); };
     const render = (s) => {
       const n = s.node; const on = !!n?.online; const bc = n?.blockchain || {}; const net = n?.network || {};
-      el('nd-pill').textContent = on ? (bc.initialblockdownload ? 'SYNCING' : 'ONLINE') : n?.starting || n?.managed ? 'STARTING' : 'OFFLINE';
-      el('nd-pill').dataset.state = on ? (bc.initialblockdownload ? 'dispatch' : 'mining') : n?.starting || n?.managed ? 'starting' : 'error';
+      const ph = nodePhase(n);
+      el('nd-pill').textContent = `${ph.label.toUpperCase()}${ph.phase === 'syncing' && syncInfo(n)?.pct != null ? ` ${fmtPct(syncInfo(n).pct)}` : ''}`;
+      el('nd-pill').dataset.state = { ok: 'mining', busy: 'dispatch', warn: 'paused', err: 'error' }[ph.tone];
       const ext = !on && !!n?.runningElsewhere;
-      el('nd-start').disabled = on || !!n?.managed || ext || !!n?.starting; el('nd-stop').disabled = !on;
+      el('nd-start').disabled = !['stopped'].includes(nodePhase(n).phase); el('nd-stop').disabled = !on;
       el('nd-start').hidden = ext; el('nd-restart').hidden = !ext;
-      if (ext) { el('nd-pill').textContent = 'RUNNING · NO ACCESS'; el('nd-pill').dataset.state = 'paused'; }
-      const sx = syncInfo(n);
-      if (sx?.active && !sx.starting && !on) { el('nd-pill').textContent = `SYNCING ${fmtPct(sx.pct)}`; el('nd-pill').dataset.state = 'dispatch'; }
+
       el('nd-sub').textContent = `${n?.managed ? 'started by this app' : on ? 'external node' : 'globalboostd'} · ${n?.datadir || ''}`;
       const si = syncInfo(n);
       el('nd-bar').style.width = `${si?.pct ?? 0}%`;
@@ -69,9 +68,12 @@ export default {
       el('nd-ver').textContent = net.subversion || '—'; el('nd-chain').textContent = on ? `chain ${bc.chain}` : '—';
       el('nd-disk').textContent = bc.size_on_disk ? `${(bc.size_on_disk / 1e9).toFixed(2)} GB` : '—';
       el('nd-prune').textContent = bc.pruned ? 'pruned' : 'full blockchain';
-      if (ext) banner(RUNNING_ELSEWHERE, 'warning');
-      else if (!on && n?.starting) banner(`The node is starting: ${n.starting}`, 'info');
-      else if (!on && n?.error && !n.managed) banner(n.daemonPath ? 'The node is not running. Press Start node.' : 'globalboostd was not found. Install GlobalBoost Core 25.x or set its path in Settings → Advanced.', 'warning'); else banner('', '');
+      {
+        const ph2 = nodePhase(n);
+        if (ext) banner(RUNNING_ELSEWHERE, 'warning');
+        else if (ph2.phase === 'ready') banner('', '');
+        else banner(`${ph2.title}${ph2.since}. ${ph2.detail}${/[.…!?]$/.test(ph2.detail) ? '' : '.'}${ph2.phase === 'stopped' ? ' Press Start node.' : ph2.phase === 'starting' ? ' The app connects automatically when it answers.' : ''}`, { ok: '', busy: 'info', warn: 'warning', err: 'warning' }[ph2.tone]);
+      }
     };
     const unsub = store.sub(render); render(store.get());
     el('nd-start').addEventListener('click', async () => { el('nd-start').disabled = true; try { toast(await invoke('node_start'), 'ok'); } catch (e) { banner(String(e), 'error'); } });

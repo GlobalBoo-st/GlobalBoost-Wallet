@@ -290,8 +290,18 @@ struct NodeStatus {
     starting: Option<String>,
     /// A globalboostd is running but the app can't reach or log in to it.
     running_elsewhere: bool,
-    /// Sync progress read from the node's debug.log, when RPC isn't available.
+    /// Sync progress read from the node's debug.log (always; the UI uses it when RPC isn't available).
     log: Option<LogSync>,
+    /// missing | stopped | launching | starting | no_access | syncing | ready
+    phase: String,
+    /// One plain sentence for the phase (the node's own words when it has them).
+    detail: String,
+    /// Seconds spent in this phase so far.
+    phase_secs: u64,
+    /// A globalboostd process is running.
+    process: bool,
+    /// The node's RPC port accepts connections.
+    port_open: bool,
 }
 
 #[derive(Serialize)]
@@ -501,6 +511,61 @@ fn ensure_wallet(st: &AppState, ep: &NodeEndpoint) -> Vec<String> {
     loaded
 }
 
+/// Phase of the node, decided in one place so every screen says the same thing.
+/// checking → (missing | stopped | launching | starting | no_access | syncing | ready)
+fn node_phase(
+    bc: &Result<Value, node_rt::RpcError>,
+    port: bool,
+    process: bool,
+    managed: bool,
+    daemon: bool,
+    log: Option<&LogSync>,
+) -> (&'static str, String) {
+    use node_rt::RpcError;
+    let log_msg = log.and_then(|l| if l.loaded { None } else { l.message.clone() });
+    match bc {
+        Ok(v) => {
+            let ibd = v.get("initialblockdownload").and_then(Value::as_bool).unwrap_or(false);
+            let (b, h) = (
+                v.get("blocks").and_then(Value::as_u64).unwrap_or(0),
+                v.get("headers").and_then(Value::as_u64).unwrap_or(0),
+            );
+            if ibd || h > b + 2 {
+                ("syncing", "Downloading and checking blocks".into())
+            } else {
+                ("ready", "Synced and connected".into())
+            }
+        }
+        Err(RpcError::Node { code: -28, message }) => ("starting", message.trim().to_string()),
+        Err(RpcError::Offline(m))
+            if port
+                && (m.starts_with("authentication failed")
+                    || m.starts_with("no cookie")
+                    || m.starts_with("unreadable cookie")) =>
+        {
+            ("no_access", "The node is running, but the app can't sign in to it".into())
+        }
+        Err(_) if port => {
+            ("starting", log_msg.unwrap_or_else(|| "The node is busy starting up and isn't answering yet".into()))
+        }
+        Err(_) if process || managed => (
+            if managed && !process { "launching" } else { "starting" },
+            log_msg.unwrap_or_else(|| "Starting up: reading settings and opening the database".into()),
+        ),
+        Err(_) if !daemon => ("missing", "globalboostd wasn't found. Set its location in Settings → Main.".into()),
+        Err(_) => (
+            "stopped",
+            if log.is_some_and(|l| l.stopped) {
+                "The node was shut down".into()
+            } else {
+                "The node isn't running".into()
+            },
+        ),
+    }
+}
+
+static PHASE: Mutex<Option<(&'static str, std::time::Instant)>> = Mutex::new(None);
+
 #[tauri::command]
 async fn node_status(state: State<'_, AppState>) -> Result<NodeStatus, String> {
     let st = state.inner().clone();
@@ -510,25 +575,43 @@ async fn node_status(state: State<'_, AppState>) -> Result<NodeStatus, String> {
             (n.managed_running(), n.locate_daemon(st.resource_dir.as_deref()))
         };
         let ep = st.endpoint();
-        let bc = ep.call("getblockchaininfo", json!([]), None);
-        let net = ep.call("getnetworkinfo", json!([]), None).unwrap_or(Value::Null);
-        {
-            static LAST: Mutex<Option<String>> = Mutex::new(None);
-            let now = match &bc {
-                Ok(_) => "online".to_string(),
-                Err(e) => e.to_ui(),
-            };
-            let mut last = LAST.lock().unwrap();
-            if last.as_deref() != Some(now.as_str()) {
-                applog::log(format!("node: {now} (managed by app: {managed})"));
-                *last = Some(now);
+        // Cheap checks first, so the answer is quick even when the node is busy.
+        let process = !winproc::find_processes(&format!("globalboostd{}", winproc::EXE)).is_empty();
+        let port = ep.port_open();
+        let quick = Duration::from_secs(5);
+        let bc = if port {
+            ep.call_raw("getblockchaininfo", json!([]), None, quick)
+        } else {
+            Err(node_rt::RpcError::Offline("RPC port closed".into()))
+        };
+        let net = if bc.is_ok() {
+            ep.call_raw("getnetworkinfo", json!([]), None, quick).unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        let log = read_log_sync(&ep);
+        let (phase, detail) = node_phase(&bc, port, process, managed, daemon.is_some(), log.as_ref());
+        let phase_secs = {
+            let mut p = PHASE.lock().unwrap();
+            match *p {
+                Some((ph, t)) if ph == phase => t.elapsed().as_secs(),
+                _ => {
+                    applog::log(format!(
+                        "node phase: {phase} ({detail}); process {process}, port {port}, managed {managed}{}",
+                        bc.as_ref().err().map(|e| format!(", rpc: {}", e.to_ui())).unwrap_or_default()
+                    ));
+                    *p = Some((phase, std::time::Instant::now()));
+                    0
+                }
             }
-        }
+        };
         let loaded_wallets = if bc.is_ok() {
             ensure_wallet(&st, &ep)
         } else {
-            // Node gone: auto-load again the next time it comes up.
-            *AUTOLOAD.lock().unwrap() = AutoLoad { done: false, busy: false, note: None, uptime: 0, created: None };
+            if !matches!(phase, "starting" | "syncing") {
+                // Node gone: auto-load again the next time it comes up.
+                *AUTOLOAD.lock().unwrap() = AutoLoad { done: false, busy: false, note: None, uptime: 0, created: None };
+            }
             Vec::new()
         };
         NodeStatus {
@@ -542,19 +625,14 @@ async fn node_status(state: State<'_, AppState>) -> Result<NodeStatus, String> {
             datadir: ep.datadir.display().to_string(),
             daemon_path: daemon.map(|d| d.display().to_string()),
             error: bc.as_ref().err().map(|e| e.to_ui()),
-            // Only needed when RPC isn't answering (starting up, or no login).
-            log: if bc.is_ok() { None } else { read_log_sync(&ep) },
-            running_elsewhere: match &bc {
-                Err(node_rt::RpcError::Offline(_)) | Err(node_rt::RpcError::Other(_)) if !managed => {
-                    !winproc::find_processes(&format!("globalboostd{}", winproc::EXE)).is_empty() || ep.port_open()
-                }
-                _ => false,
-            },
-            starting: match &bc {
-                // -28 = RPC_IN_WARMUP: "Loading block index…", "Verifying blocks…", "Loading wallet…"
-                Err(node_rt::RpcError::Node { code: -28, message }) => Some(message.clone()),
-                _ => None,
-            },
+            running_elsewhere: phase == "no_access",
+            starting: if matches!(phase, "starting" | "launching") { Some(detail.clone()) } else { None },
+            phase: phase.to_string(),
+            detail,
+            phase_secs,
+            process,
+            port_open: port,
+            log,
             blockchain: bc.unwrap_or(Value::Null),
             network: net,
         }
@@ -568,6 +646,11 @@ async fn node_start(state: State<'_, AppState>) -> Result<String, String> {
     blocking(move || {
         if st.endpoint().call("uptime", json!([]), None).is_ok() {
             return Ok("A node is already running; using it.".to_string());
+        }
+        if st.node.lock().unwrap().running_elsewhere() {
+            return Ok(
+                "The node is already running and still starting up. The app will connect when it's ready.".to_string()
+            );
         }
         let r = st.start_node().map(|p| format!("Started {}", p.display()));
         applog::log(format!("node_start: {}", r.as_ref().map(String::as_str).unwrap_or_else(|e| e.as_str())));
@@ -1432,6 +1515,27 @@ mod tests {
         assert_eq!(https_host("https://evil.com@globalboo.st/"), None);
         assert_eq!(base64_decode("cHNidP8=").unwrap(), b"psbt\xff");
     }
+    #[test]
+    fn phases() {
+        use node_rt::RpcError::{Node, Offline};
+        let ready = Ok(json!({"blocks": 10, "headers": 10, "initialblockdownload": false}));
+        assert_eq!(node_phase(&ready, true, true, false, true, None).0, "ready");
+        let sync = Ok(json!({"blocks": 10, "headers": 900, "initialblockdownload": true}));
+        assert_eq!(node_phase(&sync, true, true, false, true, None).0, "syncing");
+        let warm = Err(Node { code: -28, message: "Loading block index…".into() });
+        assert_eq!(node_phase(&warm, true, true, false, true, None), ("starting", "Loading block index…".to_string()));
+        let auth = Err(Offline("authentication failed (stale cookie?)".into()));
+        assert_eq!(node_phase(&auth, true, true, false, true, None).0, "no_access");
+        let closed = || Err(Offline("RPC port closed".into()));
+        // process up, port not open yet: starting, never "offline"
+        assert_eq!(node_phase(&closed(), false, true, false, true, None).0, "starting");
+        assert_eq!(node_phase(&closed(), false, false, true, true, None).0, "launching");
+        assert_eq!(node_phase(&closed(), false, false, false, true, None).0, "stopped");
+        assert_eq!(node_phase(&closed(), false, false, false, false, None).0, "missing");
+        let busy = Err(Offline("timed out reading response".into()));
+        assert_eq!(node_phase(&busy, true, true, false, true, None).0, "starting");
+    }
+
     #[test]
     fn wallet_choice() {
         let disk = vec!["".to_string(), "cold".to_string(), "main".to_string()];

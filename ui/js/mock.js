@@ -271,6 +271,19 @@ export function createMock() {
     wallet.wallets.push(pick); settings.wallet = pick; auto.note = null;
   }
 
+  // Same decisions as node_phase() in lib.rs.
+  const phaseSince = { p: null, t: 0 };
+  function withPhase(st) {
+    const process = !!(node.online || node.external || node.managed);
+    let phase, detail;
+    if (st.online) { const b = st.blockchain; phase = b.initialblockdownload || b.headers > b.blocks + 2 ? 'syncing' : 'ready'; detail = phase === 'ready' ? 'Synced and connected' : 'Downloading and checking blocks'; }
+    else if (node.external) { phase = 'no_access'; detail = "The node is running, but the app can't sign in to it"; }
+    else if (st.starting) { phase = 'starting'; detail = st.starting; }
+    else if (node.managed) { phase = 'launching'; detail = 'Starting up: reading settings and opening the database'; }
+    else { phase = 'stopped'; detail = "The node isn't running"; }
+    if (phaseSince.p !== phase) { phaseSince.p = phase; phaseSince.t = Date.now(); }
+    return { ...st, phase, detail, phaseSecs: (Date.now() - phaseSince.t) / 1000 | 0, process, portOpen: !!(node.online || node.external), runningElsewhere: phase === 'no_access' };
+  }
   const applog = [];
   const commands = {
     node_force_restart: async () => { await sleep(800); node.external = false; Object.assign(node, { online: true, managed: true, startedAt: Date.now() / 1000 | 0, peers: 4 }); auto.done = false; return 'Previous node stopped; started globalboostd.exe'; },
@@ -292,7 +305,7 @@ export function createMock() {
     app_info: () => ({ version: '0.3.0', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: 'C:\\Program Files\\GlobalBoost\\cpuminer', variants: LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })), autoVariant: 'cpuminer-avx2-sha', presets: PRESETS }),
     settings_get: () => structuredClone(settings),
     settings_set: ({ settings: s }) => { Object.assign(settings, structuredClone(s)); },
-    node_status: () => (node.external ? { log: { height: node.blocks, headers: node.headers, progress: node.blocks / node.headers, tipTime: (Date.now() / 1000 | 0) - (node.headers - node.blocks) * 600 - 60, tipLoggedAt: Date.now() / 1000 | 0, message: null, stopped: false, loaded: true },
+    node_status: () => withPhase(node.external ? { log: { height: node.blocks, headers: node.headers, progress: node.blocks / node.headers, tipTime: (Date.now() / 1000 | 0) - (node.headers - node.blocks) * 600 - 60, tipLoggedAt: Date.now() / 1000 | 0, message: null, stopped: false, loaded: true },
       wallet: settings.wallet, loadedWallets: [], online: false, managed: false, runningElsewhere: true, chain: settings.chain, datadir: 'C:\\Users\\you\\AppData\\Roaming\\GlobalBoost', error: 'offline: no cookie at C:\\Users\\you\\AppData\\Roaming\\GlobalBoost\\.cookie', blockchain: null, network: null }
       : node.online && Date.now() < (node.warmUntil || 0) ? {
       wallet: settings.wallet, loadedWallets: [], online: false, managed: node.managed, chain: settings.chain, datadir: 'C:\\Users\\you\\AppData\\Roaming\\GlobalBoost',

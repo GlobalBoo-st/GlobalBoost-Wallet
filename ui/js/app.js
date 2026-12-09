@@ -6,7 +6,7 @@ import { celebrate, tick, ring } from './celebrate.js';
 import { initWindowControls, startTicker, initPalette } from './chrome.js';
 import { startProgress } from './play.js';
 import { startSyncScreen } from './syncscreen.js';
-import { syncInfo, fmtPct, fmtEta } from './syncstate.js';
+import { syncInfo, fmtPct, fmtEta, nodePhase } from './syncstate.js';
 import overview from './views/overview.js';
 import send from './views/send.js';
 import receive from './views/receive.js';
@@ -109,28 +109,34 @@ function renderChrome(s) {
   const n = s.node;
   const online = !!n?.online;
   const bc = n?.blockchain || {};
-  const syncing = online && bc.initialblockdownload;
-  $('#node-dot').className = `dot ${online ? (syncing ? 'warn' : 'on') : n ? 'err' : ''}`;
-  const starting = !online && !!n?.starting;
-  if (starting) $('#node-dot').className = 'dot warn';
-  $('#node-label').textContent = online ? (syncing ? 'Syncing' : 'Node online') : starting || n?.managed ? 'Node starting' : n?.runningElsewhere ? 'No access' : 'Node offline';
-  if (!online && n?.runningElsewhere) $('#node-dot').className = 'dot warn';
-  const si0 = syncInfo(n);
-  $('#node-height').textContent = `height ${online ? int(bc.blocks) : si0?.blocks != null ? int(si0.blocks) : '—'}`;
+  const ph = nodePhase(n);
+  const si = syncInfo(n);
+  const dotCls = { ok: 'on', busy: 'warn', warn: 'warn', err: 'err' }[ph.tone];
+  $('#node-dot').className = `dot ${dotCls}${ph.tone === 'busy' ? ' pulse' : ''}`;
+  $('#node-label').textContent = ph.phase === 'syncing' && si?.pct != null ? `Syncing ${fmtPct(si.pct)}` : ph.label;
+  $('#side-foot').title = `${ph.title}. ${ph.detail}`;
+  $('#node-height').textContent = `height ${online ? int(bc.blocks) : si?.blocks != null ? int(si.blocks) : '—'}`;
   $('#node-peers').textContent = `peers ${online ? n.network?.connections ?? '—' : '—'}`;
-  const si = si0;
   const bar = $('#sb-progress');
-  bar.hidden = !si?.active;
-  if (si?.active) {
-    bar.classList.toggle('indeterminate', si.pct == null);
-    $('#sb-progress-bar').style.width = `${si.pct ?? 0}%`;
+  const showBar = !!si?.active || ph.tone === 'busy';
+  bar.hidden = !showBar;
+  if (showBar) {
+    bar.classList.toggle('indeterminate', si?.pct == null || ph.phase === 'starting' || ph.phase === 'launching' || ph.phase === 'checking');
+    $('#sb-progress-bar').style.width = `${si?.pct ?? 0}%`;
   }
   const blocksTxt = si?.blocks != null ? ` · ${int(si.blocks)}${si.headers > si.blocks ? `/${int(si.headers)}` : ''}` : '';
-  $('#sb-sync').innerHTML = online && !si?.active ? `<span class="ok">● Synced</span> · block ${int(bc.blocks)} · ${n.network?.connections ?? 0} peers`
-    : si?.active && si.starting ? `<span class="warn">● Node starting: ${esc(si.stage)}</span>${blocksTxt}`
-    : si?.active ? `<span class="warn">Syncing ${fmtPct(si.pct)}${blocksTxt}${si.eta > 0 ? ` · ${esc(fmtEta(si))} left` : ''}</span>${si.source === 'log' ? ' <span class="muted">(from node log)</span>' : ''}`
-    : si && !si.active ? `<span class="ok">● Node synced</span>${blocksTxt} <span class="warn">· the app can't sign in: see Node page</span>`
-    : n?.runningElsewhere ? '<span class="warn">● Node running, but the app can\'t connect: see Node page</span>' : '<span class="err">● Node offline</span>';
+  const fromLog = si?.source === 'log' ? ' <span class="muted">(read from node log)</span>' : '';
+  const html = {
+    checking: `<span class="warn">● ${esc(ph.detail)}</span>`,
+    launching: `<span class="warn">● Starting the node: ${esc(ph.detail)}${ph.since}</span>`,
+    starting: `<span class="warn">● Node starting: ${esc(ph.detail)}${ph.since}</span>${si?.pct != null ? ` · last synced ${fmtPct(si.pct)}${blocksTxt}` : ''}`,
+    syncing: `<span class="warn">Syncing ${fmtPct(si?.pct)}${blocksTxt}${si?.eta > 0 ? ` · ${esc(fmtEta(si))} left` : ''}</span>${fromLog}`,
+    ready: `<span class="ok">● Synced</span> · block ${int(bc.blocks)} · ${n?.network?.connections ?? 0} peers`,
+    no_access: `<span class="warn">● Node running, but the app can't sign in: open the Node page to fix</span>${si?.pct != null ? ` · ${fmtPct(si.pct)} synced${fromLog}` : ''}`,
+    stopped: '<span class="err">● Node stopped</span> · <a href="#node" style="color:var(--brand)">Start it on the Node page</a>',
+    missing: `<span class="err">● ${esc(ph.detail)}</span>`,
+  }[ph.phase];
+  $('#sb-sync').innerHTML = html;
   $('#sb-chain').textContent = (s.settings?.chain || 'main').toUpperCase();
   const loaded = n?.loadedWallets;
   $('#sb-wallet').innerHTML = online && n.walletNote ? `<span class="warn">${n.walletNote.startsWith('Loading') ? esc(n.walletNote) : '⚠ no wallet open'}</span>`
@@ -280,7 +286,7 @@ async function init() {
   ctx.ticker = startTicker({ store, invoke });
   ctx.progress = startProgress({ store, saveSettings, listen });
   initPalette({ icons: ICON, items: paletteItems });
-  const sync = startSyncScreen({ store, toast });
+  const sync = startSyncScreen({ store, toast, invoke });
   ctx.sync = sync;
   $('#sb-sync').addEventListener('click', () => sync.show());
 
