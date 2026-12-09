@@ -75,7 +75,7 @@ export function startSyncScreen({ store, toast, invoke }) {
     const show = !dismissed && !suppressed && ph.phase !== 'ready';
     box.hidden = !show;
     document.body.classList.toggle('syncing', show);
-    const busy = ['checking', 'launching', 'starting', 'syncing'].includes(ph.phase);
+    const busy = ['checking', 'launching', 'starting', 'syncing', 'stopping'].includes(ph.phase);
     if (wasBusy && ph.phase === 'ready') { toast('The node is ready and the blockchain is in sync.', 'ok'); dismissed = false; wasBusy = false; }
     if (busy) wasBusy = true;
     // a new problem is worth showing again even if the screen was put away
@@ -109,6 +109,7 @@ export function startSyncScreen({ store, toast, invoke }) {
     const slow = ph.phase === 'starting' && ph.secs > 120;
     el('sy-note').innerHTML = {
       checking: 'This takes a second.',
+      stopping: 'The node is finishing its work and saving the blockchain database so it starts quickly next time. Please wait for it to finish.',
       launching: 'The node runs in the background (you\'ll see globalboostd in Task Manager). It usually answers within a minute.',
       starting: `globalboostd is running and getting ready. ${slow ? `It has been ${human(ph.secs)}: after an update or an unclean shutdown, verifying the database can take several minutes. Leave it running.` : 'This normally takes from a few seconds to a few minutes.'} The app connects automatically as soon as it answers.`,
       syncing: 'Your wallet checks every block itself, so balances and sending are only accurate once it\'s in sync. You can look around meanwhile; pool mining works now.',

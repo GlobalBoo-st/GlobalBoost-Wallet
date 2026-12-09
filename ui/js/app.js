@@ -121,7 +121,7 @@ function renderChrome(s) {
   const showBar = !!si?.active || ph.tone === 'busy';
   bar.hidden = !showBar;
   if (showBar) {
-    bar.classList.toggle('indeterminate', si?.pct == null || ph.phase === 'starting' || ph.phase === 'launching' || ph.phase === 'checking');
+    bar.classList.toggle('indeterminate', si?.pct == null || ['starting', 'launching', 'checking', 'stopping'].includes(ph.phase));
     $('#sb-progress-bar').style.width = `${si?.pct ?? 0}%`;
   }
   const blocksTxt = si?.blocks != null ? ` · ${int(si.blocks)}${si.headers > si.blocks ? `/${int(si.headers)}` : ''}` : '';
@@ -133,6 +133,7 @@ function renderChrome(s) {
     syncing: `<span class="warn">Syncing ${fmtPct(si?.pct)}${blocksTxt}${si?.eta > 0 ? ` · ${esc(fmtEta(si))} left` : ''}</span>${fromLog}`,
     ready: `<span class="ok">● Synced</span> · block ${int(bc.blocks)} · ${n?.network?.connections ?? 0} peers`,
     no_access: `<span class="warn">● Node running, but the app can't sign in: open the Node page to fix</span>${si?.pct != null ? ` · ${fmtPct(si.pct)} synced${fromLog}` : ''}`,
+    stopping: `<span class="warn">● ${esc(ph.detail)}${ph.since}</span>`,
     stopped: '<span class="err">● Node stopped</span> · <a href="#node" style="color:var(--brand)">Start it on the Node page</a>',
     missing: `<span class="err">● ${esc(ph.detail)}</span>`,
   }[ph.phase];

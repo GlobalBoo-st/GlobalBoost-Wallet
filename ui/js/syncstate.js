@@ -93,6 +93,7 @@ export function nodePhase(n) {
     starting: { tone: 'busy', label: 'Starting', title: 'The node is starting up', detail: n?.detail || 'Starting up…' },
     syncing: { tone: 'busy', label: 'Syncing', title: 'Syncing the blockchain', detail: n?.detail || 'Downloading and checking blocks' },
     ready: { tone: 'ok', label: 'Ready', title: 'Node ready', detail: n?.detail || 'Synced and connected' },
+    stopping: { tone: 'busy', label: 'Stopping', title: 'Stopping the node', detail: n?.detail || 'Shutting down: saving the database…' },
     no_access: { tone: 'warn', label: 'No access', title: "The node is running, but the app can't sign in", detail: 'Its login file (.cookie) is missing or out of date. Restart the node from the Node page to fix it.' },
     stopped: { tone: 'err', label: 'Stopped', title: 'The node is not running', detail: n?.detail || "globalboostd isn't running." },
     missing: { tone: 'err', label: 'Not found', title: "globalboostd wasn't found", detail: n?.detail || 'Set its location in Settings → Main.' },

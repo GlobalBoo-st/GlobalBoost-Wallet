@@ -570,6 +570,33 @@ static PHASE: Mutex<Option<(&'static str, std::time::Instant)>> = Mutex::new(Non
 async fn node_status(state: State<'_, AppState>) -> Result<NodeStatus, String> {
     let st = state.inner().clone();
     blocking(move || {
+        // While the node is being stopped, node_stop holds the node lock: don't wait on it.
+        if STOPPING.load(std::sync::atomic::Ordering::SeqCst) {
+            let s = st.settings.lock().unwrap().clone();
+            let (_, datadir) = chain_and_datadir(&s);
+            return NodeStatus {
+                online: false,
+                managed: true,
+                chain: s.chain.clone(),
+                datadir: datadir.display().to_string(),
+                daemon_path: None,
+                error: None,
+                blockchain: Value::Null,
+                network: Value::Null,
+                wallet: s.wallet.clone(),
+                loaded_wallets: Vec::new(),
+                wallet_note: None,
+                wallet_created: None,
+                starting: None,
+                running_elsewhere: false,
+                log: None,
+                phase: "stopping".into(),
+                detail: "Shutting down: saving the database. This can take up to a minute.".into(),
+                phase_secs: 0,
+                process: true,
+                port_open: false,
+            };
+        }
         let (managed, daemon) = {
             let mut n = st.node.lock().unwrap();
             (n.managed_running(), n.locate_daemon(st.resource_dir.as_deref()))
@@ -614,14 +641,27 @@ async fn node_status(state: State<'_, AppState>) -> Result<NodeStatus, String> {
             }
             Vec::new()
         };
+        // Read shared state in separate statements: a MutexGuard temporary lives
+        // until the end of the whole struct expression, so locking the same
+        // mutex twice inside `NodeStatus { … }` deadlocks this thread while it
+        // holds the lock, which then froze every other caller, including the
+        // window thread ("Not responding", spinning cursor, status never arriving).
+        let (wallet, chain) = {
+            let s = st.settings.lock().unwrap();
+            (s.wallet.clone(), s.chain.clone())
+        };
+        let (wallet_note, wallet_created) = {
+            let a = AUTOLOAD.lock().unwrap();
+            (a.note.clone(), a.created.clone())
+        };
         NodeStatus {
-            wallet: st.settings.lock().unwrap().wallet.clone(),
+            wallet,
             loaded_wallets,
-            wallet_note: AUTOLOAD.lock().unwrap().note.clone(),
-            wallet_created: AUTOLOAD.lock().unwrap().created.clone(),
+            wallet_note,
+            wallet_created,
             online: bc.is_ok(),
             managed,
-            chain: st.settings.lock().unwrap().chain.clone(),
+            chain,
             datadir: ep.datadir.display().to_string(),
             daemon_path: daemon.map(|d| d.display().to_string()),
             error: bc.as_ref().err().map(|e| e.to_ui()),
@@ -667,10 +707,18 @@ async fn node_stop(state: State<'_, AppState>) -> Result<(), String> {
         if st.miner.is_running() && st.settings.lock().unwrap().miner.preset == "solo" {
             st.miner.stop();
         }
-        st.node.lock().unwrap().stop(Duration::from_secs(60))
+        STOPPING.store(true, std::sync::atomic::Ordering::SeqCst);
+        applog::log("node_stop: asking the node to shut down");
+        let r = st.node.lock().unwrap().stop(Duration::from_secs(60));
+        STOPPING.store(false, std::sync::atomic::Ordering::SeqCst);
+        applog::log(format!("node_stop: {r:?}"));
+        r
     })
     .await?
 }
+
+/// Set while node_stop waits for the node to exit (it holds the node lock).
+static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Generic, allow-listed RPC for the UI.
 #[tauri::command]
@@ -1438,7 +1486,8 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             let Some(st) = window.app_handle().try_state::<AppState>() else { return };
-            let opts = st.settings.lock().unwrap().window.clone();
+            // This runs on the window thread: never wait for a lock here.
+            let Ok(opts) = st.settings.try_lock().map(|s| s.window.clone()) else { return };
             match event {
                 // Qt: "Minimize instead of exit when the window is closed"
                 tauri::WindowEvent::CloseRequested { api, .. } if opts.minimize_on_close => {
