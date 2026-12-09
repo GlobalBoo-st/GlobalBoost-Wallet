@@ -71,6 +71,7 @@ export function createMock() {
   const WALLET_RPC = new Set(['getbalances', 'listtransactions', 'getwalletinfo', 'getnewaddress', 'listreceivedbyaddress', 'listunspent', 'gettransaction', 'listlabels', 'getaddressesbylabel', 'send', 'sendtoaddress']);
   function rpc(method, params) {
     if (!node.online) throw new Error('offline: could not connect to the node (is it running?)');
+    if (Date.now() < (node.warmUntil || 0)) throw new Error('node error -28: Loading block index…');
     if (WALLET_RPC.has(method) && !wallet.wallets.length) throw new Error('node error -18: No wallet is loaded. Load a wallet using loadwallet or create a new one with createwallet. (Note: A default wallet is no longer automatically created)');
     switch (method) {
       case 'getblockchaininfo': return { chain: 'main', blocks: node.blocks, headers: node.headers, verificationprogress: node.blocks / node.headers, difficulty: 0.01234, initialblockdownload: node.blocks < node.headers, size_on_disk: 1.9e9, time: Date.now() / 1000 - 120 | 0, pruned: settings.node.pruneMb > 0 };
@@ -287,13 +288,16 @@ export function createMock() {
     app_info: () => ({ version: '0.3.0', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: 'C:\\Program Files\\GlobalBoost\\cpuminer', variants: LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })), autoVariant: 'cpuminer-avx2-sha', presets: PRESETS }),
     settings_get: () => structuredClone(settings),
     settings_set: ({ settings: s }) => { Object.assign(settings, structuredClone(s)); },
-    node_status: () => (autoload(), {
+    node_status: () => (node.online && Date.now() < (node.warmUntil || 0) ? {
+      wallet: settings.wallet, loadedWallets: [], online: false, managed: node.managed, chain: settings.chain, datadir: 'C:\\Users\\you\\AppData\\Roaming\\GlobalBoost',
+      error: 'node error -28: Loading block index…', starting: 'Loading block index…', blockchain: null, network: null,
+    } : (autoload(), {
       wallet: settings.wallet, loadedWallets: node.online ? wallet.wallets.slice() : [], walletNote: auto.note, walletCreated: auto.created,
       online: node.online, managed: node.managed, chain: settings.chain, datadir: 'C:\\Users\\you\\AppData\\Roaming\\GlobalBoost',
       daemonPath: 'C:\\Program Files\\GlobalBoost\\daemon\\globalboostd.exe', error: node.online ? null : 'offline: could not connect to the node',
       blockchain: node.online ? rpc('getblockchaininfo') : null, network: node.online ? rpc('getnetworkinfo') : null,
-    }),
-    node_start: async () => { if (node.online) return 'A node is already running; using it.'; await sleep(600 / speed); Object.assign(node, { online: true, managed: true, startedAt: Date.now() / 1000 | 0, peers: 4 }); return 'Started globalboostd.exe'; },
+    })),
+    node_start: async () => { if (node.online) return 'A node is already running; using it.'; await sleep(600 / speed); Object.assign(node, { online: true, managed: true, warmUntil: Date.now() + (node.warmMs || 0), startedAt: Date.now() / 1000 | 0, peers: 4 }); return 'Started globalboostd.exe'; },
     node_stop: async () => { if (m.running && m.cfg?.preset === 'solo') halt('stopped', '-- stopped --'); await sleep(500 / speed); Object.assign(node, { online: false, managed: false, peers: 0 }); auto.done = false; auto.up = 0; },
     rpc: ({ method, params }) => rpc(method, params || []),
     wallet_send: async ({ request: r }) => {

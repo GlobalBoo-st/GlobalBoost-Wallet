@@ -61,8 +61,10 @@ export default {
     const refresh = async () => {
       const n = store.get().node;
       if (!n?.online) {
-        el('ov-msg').innerHTML = n?.managed ? 'The node is starting…' : 'The node is not running. <a href="#node" style="color:var(--brand)">Start it on the Node page →</a>';
-        el('ov-banner').dataset.kind = n?.managed ? 'info' : 'warning'; el('ov-banner').classList.add('show');
+        const busy = n?.starting || n?.managed;
+        el('ov-msg').innerHTML = n?.starting ? `The node is starting: <b>${esc(n.starting)}</b> This can take a few minutes after an update or an unclean shutdown; the app stays usable meanwhile.`
+          : n?.managed ? 'The node is starting…' : 'The node is not running. <a href="#node" style="color:var(--brand)">Start it on the Node page →</a>';
+        el('ov-banner').dataset.kind = busy ? 'info' : 'warning'; el('ov-banner').classList.add('show');
         return;
       }
       el('ov-banner').classList.remove('show');

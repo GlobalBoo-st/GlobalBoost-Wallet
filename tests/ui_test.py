@@ -297,6 +297,13 @@ with sync_playwright() as p:
     check("savings" in pg.inner_text("#wl-list") and pg.evaluate("window.__gb.store.get().settings.wallet") == "savings", "create wallet")
     pg.screenshot(path=str(OUT / "09-wallets.png"))
 
+    # ── node warm-up (-28 "Loading block index…") shows as starting, not offline ──
+    pg.evaluate("""async () => { const g = window.__gb; await g.invoke('node_stop'); g.mock.node.warmMs = 4500; await g.invoke('node_start'); g.mock.node.warmMs = 0; }""")
+    pg.wait_for_function("document.querySelector('#sb-sync').textContent.includes('Loading block index')", timeout=6000)
+    check("Node starting" in pg.inner_text("#node-label"), "warm-up shows 'Node starting' with the node's message")
+    pg.wait_for_function("window.__gb.store.get().node.online", timeout=10000)
+    check(True, "node comes online after warm-up")
+
     # ── wallet auto-load: last used → default → first on disk ─────────────
     pg.evaluate("""async () => { const g = window.__gb; await g.invoke('node_stop'); g.mock.wallet.wallets = []; g.mock.settings.wallet = 'cold'; await g.invoke('node_start'); }""")
     pg.wait_for_function("window.__gb.store.get().settings.wallet === 'cold'", timeout=8000)

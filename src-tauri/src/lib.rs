@@ -113,7 +113,12 @@ struct AppInfo {
 }
 
 #[tauri::command]
-fn app_info(app: tauri::AppHandle, state: State<'_, AppState>) -> AppInfo {
+async fn app_info(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<AppInfo, String> {
+    let state = state.inner().clone();
+    blocking(move || app_info_now(&app, &state)).await
+}
+
+fn app_info_now(app: &tauri::AppHandle, state: &AppState) -> AppInfo {
     let bundle = miner_rt::find_bundle(state.resource_dir.as_deref());
     let stems = bundle.as_ref().map(|b| b.1.clone()).unwrap_or_default();
     AppInfo {
@@ -146,12 +151,17 @@ fn app_info(app: tauri::AppHandle, state: State<'_, AppState>) -> AppInfo {
 }
 
 #[tauri::command]
-fn settings_get(state: State<'_, AppState>) -> Settings {
-    state.settings.lock().unwrap().clone()
+async fn settings_get(state: State<'_, AppState>) -> Result<Settings, String> {
+    Ok(state.settings.lock().unwrap().clone())
 }
 
 #[tauri::command]
-fn settings_set(state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+async fn settings_set(state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+    let state = state.inner().clone();
+    blocking(move || settings_set_now(&state, settings)).await?
+}
+
+fn settings_set_now(state: &AppState, settings: Settings) -> Result<(), String> {
     settings.save(&state.settings_path).map_err(|e| format!("Could not save settings: {e}"))?;
     let (chain, datadir) = chain_and_datadir(&settings);
     {
@@ -168,7 +178,12 @@ fn settings_set(state: State<'_, AppState>, settings: Settings) -> Result<(), St
 
 /// Qt: Options → Reset Options.
 #[tauri::command]
-fn settings_reset(state: State<'_, AppState>) -> Result<Settings, String> {
+async fn settings_reset(state: State<'_, AppState>) -> Result<Settings, String> {
+    let state = state.inner().clone();
+    blocking(move || settings_reset_now(&state)).await?
+}
+
+fn settings_reset_now(state: &AppState) -> Result<Settings, String> {
     let (keep_wallet, keep_progress) = {
         let s = state.settings.lock().unwrap();
         (s.wallet.clone(), s.progress.clone())
@@ -182,21 +197,24 @@ fn settings_reset(state: State<'_, AppState>) -> Result<Settings, String> {
 
 /// Qt: Options → "Start GlobalBoost on system login".
 #[tauri::command]
-fn set_autostart(app: tauri::AppHandle, enable: bool) -> Result<bool, String> {
-    use tauri_plugin_autostart::ManagerExt;
-    let al = app.autolaunch();
-    if enable {
-        al.enable().map_err(|e| e.to_string())?;
-    } else {
-        al.disable().map_err(|e| e.to_string())?;
-    }
-    al.is_enabled().map_err(|e| e.to_string())
+async fn set_autostart(app: tauri::AppHandle, enable: bool) -> Result<bool, String> {
+    blocking(move || {
+        use tauri_plugin_autostart::ManagerExt;
+        let al = app.autolaunch();
+        if enable {
+            al.enable().map_err(|e| e.to_string())?;
+        } else {
+            al.disable().map_err(|e| e.to_string())?;
+        }
+        al.is_enabled().map_err(|e| e.to_string())
+    })
+    .await?
 }
 
 /// Open a web link in the default browser, only for GlobalBoost hosts and the
 /// user's configured explorer URL hosts (https only).
 #[tauri::command]
-fn open_link(app: tauri::AppHandle, state: State<'_, AppState>, url: String) -> Result<(), String> {
+async fn open_link(app: tauri::AppHandle, state: State<'_, AppState>, url: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let host = https_host(&url).ok_or("Only https:// links can be opened.")?;
     const ALLOWED: [&str; 8] = [
@@ -267,6 +285,8 @@ struct NodeStatus {
     wallet_note: Option<String>,
     /// Set when this app just created a wallet automatically (UI offers encrypt + backup).
     wallet_created: Option<String>,
+    /// The node is running but still starting up; its own progress message.
+    starting: Option<String>,
 }
 
 // ───────────────────────────────────────────── wallet auto-load
@@ -353,8 +373,17 @@ fn ensure_wallet(st: &AppState, ep: &NodeEndpoint) -> Vec<String> {
     let st2 = st.clone();
     let ep2 = ep.clone();
     std::thread::spawn(move || {
-        let on_disk =
-            ep2.call("listwalletdir", json!([]), None).map(|v| names(&v, Some("wallets"))).unwrap_or_default();
+        let on_disk = match ep2.call("listwalletdir", json!([]), None) {
+            Ok(v) => names(&v, Some("wallets")),
+            Err(e) => {
+                // Can't see the wallets folder yet: try again on a later poll rather
+                // than creating a wallet the user may already have.
+                let mut a = AUTOLOAD.lock().unwrap();
+                a.busy = false;
+                a.note = Some(format!("Waiting for the node to list wallets ({})", e.to_ui()));
+                return;
+            }
+        };
         let (auto_create, new_name) = {
             let s = st2.settings.lock().unwrap();
             (s.wallet_opts.auto_create, s.wallet_opts.default_name.trim().to_string())
@@ -433,6 +462,11 @@ async fn node_status(state: State<'_, AppState>) -> Result<NodeStatus, String> {
             datadir: ep.datadir.display().to_string(),
             daemon_path: daemon.map(|d| d.display().to_string()),
             error: bc.as_ref().err().map(|e| e.to_ui()),
+            starting: match &bc {
+                // -28 = RPC_IN_WARMUP: "Loading block index…", "Verifying blocks…", "Loading wallet…"
+                Err(node_rt::RpcError::Node { code: -28, message }) => Some(message.clone()),
+                _ => None,
+            },
             blockchain: bc.unwrap_or(Value::Null),
             network: net,
         }
@@ -849,9 +883,13 @@ async fn miner_validate(state: State<'_, AppState>, form: MinerForm) -> Result<V
 }
 
 #[tauri::command]
-fn miner_snapshot(state: State<'_, AppState>) -> Snapshot {
-    let (stats, log) = state.miner.snapshot();
-    Snapshot { stats, log }
+async fn miner_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let (stats, log) = st.miner.snapshot();
+        Snapshot { stats, log }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -882,16 +920,19 @@ async fn miner_start(state: State<'_, AppState>, form: MinerForm) -> Result<(), 
 }
 
 #[tauri::command]
-fn miner_pause(state: State<'_, AppState>) {
-    state.miner.pause();
+async fn miner_pause(state: State<'_, AppState>) -> Result<(), String> {
+    let st = state.inner().clone();
+    blocking(move || st.miner.pause()).await
 }
 #[tauri::command]
-fn miner_resume(state: State<'_, AppState>) -> Result<(), String> {
-    state.miner.resume()
+async fn miner_resume(state: State<'_, AppState>) -> Result<(), String> {
+    let st = state.inner().clone();
+    blocking(move || st.miner.resume()).await?
 }
 #[tauri::command]
-fn miner_stop(state: State<'_, AppState>) {
-    state.miner.stop();
+async fn miner_stop(state: State<'_, AppState>) -> Result<(), String> {
+    let st = state.inner().clone();
+    blocking(move || st.miner.stop()).await
 }
 
 // ───────────────────────────────────────────── window / tray
@@ -1077,7 +1118,8 @@ pub fn run() {
             if auto_start {
                 let st = state.clone();
                 std::thread::spawn(move || {
-                    if st.endpoint().call("uptime", json!([]), None).is_err() {
+                    // Any answer, even -28 "Loading block index…", means a node is already up.
+                    if matches!(st.endpoint().call("uptime", json!([]), None), Err(node_rt::RpcError::Offline(_))) {
                         let _ = st.start_node();
                     }
                 });
@@ -1146,9 +1188,11 @@ pub fn run() {
                 if let Some(st) = app.try_state::<AppState>() {
                     st.miner.shutdown();
                     let stop_node = st.settings.lock().unwrap().stop_node_on_exit;
-                    let mut n = st.node.lock().unwrap();
-                    if stop_node && n.managed_running() {
-                        let _ = n.stop(Duration::from_secs(30));
+                    // Ask the node to shut down and return at once: it finishes flushing
+                    // by itself. Waiting here froze the window ("Not responding").
+                    let owned = st.node.try_lock().map(|mut n| n.managed_running()).unwrap_or(false);
+                    if stop_node && owned {
+                        let _ = st.endpoint().call_raw("stop", json!([]), None, Duration::from_secs(3));
                     }
                 }
             }

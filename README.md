@@ -91,7 +91,7 @@ Not carried over: the Qt *Options → Reset to defaults* window layout (there's 
 ## Develop
 ```
 python -m http.server -d ui 8765        # UI in any browser, with the built-in simulator
-python tests/ui_test.py                 # 105 end-to-end UI checks + screenshots
+python tests/ui_test.py                 # 107 end-to-end UI checks + screenshots
 node tests/qr_smoke.mjs                 # vendored QR encoder
 cd crates/gbcore && cargo test          # parser / state machine / validation / addresses
 npx tauri dev                           # the real app (needs vendor/ filled: scripts/fetch-vendor.ps1)
@@ -99,7 +99,7 @@ npx tauri dev                           # the real app (needs vendor/ filled: sc
 
 ## Verification status
 * ✅ `gbcore` passes all unit tests and clippy with `-D warnings`.
-* ✅ The UI passes 105/105 browser tests (stable over repeated runs): the title bar, ticker, palette, icon rail and Markets page, plus every page, multi-recipient send with passphrase, QR payment requests, coin control, the PSBT flow, the guarded console, peers, wallets, settings, links, the privacy mask, celebrations with the chime, and the full mining cycle.
+* ✅ The UI passes 107/107 browser tests (stable over repeated runs): the title bar, ticker, palette, icon rail and Markets page, plus every page, multi-recipient send with passphrase, QR payment requests, coin control, the PSBT flow, the guarded console, peers, wallets, settings, links, the privacy mask, celebrations with the chime, and the full mining cycle.
 * ✅ The Tauri shell is built by CI on Windows; see the Actions tab for the latest run.
 * ⚠️ Not yet tried by hand on a real Windows PC against a synced node.
 

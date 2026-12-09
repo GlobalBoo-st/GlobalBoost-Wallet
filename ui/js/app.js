@@ -121,13 +121,15 @@ function renderChrome(s) {
   const bc = n?.blockchain || {};
   const syncing = online && bc.initialblockdownload;
   $('#node-dot').className = `dot ${online ? (syncing ? 'warn' : 'on') : n ? 'err' : ''}`;
-  $('#node-label').textContent = online ? (syncing ? 'Syncing' : 'Node online') : n?.managed ? 'Node starting' : 'Node offline';
+  const starting = !online && !!n?.starting;
+  if (starting) $('#node-dot').className = 'dot warn';
+  $('#node-label').textContent = online ? (syncing ? 'Syncing' : 'Node online') : starting || n?.managed ? 'Node starting' : 'Node offline';
   $('#node-height').textContent = `height ${online ? int(bc.blocks) : '—'}`;
   $('#node-peers').textContent = `peers ${online ? n.network?.connections ?? '—' : '—'}`;
   const pct = online && bc.verificationprogress != null ? Math.min(100, bc.verificationprogress * 100) : null;
   $('#sb-sync').innerHTML = online
     ? (syncing ? `<span class="warn">Syncing ${(Math.floor(pct * 100) / 100).toFixed(2)}% · ${int(bc.blocks)}/${int(bc.headers)}${esc(syncEta(bc))}</span>` : `<span class="ok">● Synced</span> · block ${int(bc.blocks)} · ${n.network?.connections ?? 0} peers`)
-    : `<span class="err">● Node offline</span>`;
+    : starting ? `<span class="warn">● Node starting: ${esc(n.starting)}</span>` : `<span class="err">● Node offline</span>`;
   $('#sb-chain').textContent = (s.settings?.chain || 'main').toUpperCase();
   const loaded = n?.loadedWallets;
   $('#sb-wallet').innerHTML = online && n.walletNote ? `<span class="warn">${n.walletNote.startsWith('Loading') ? esc(n.walletNote) : '⚠ no wallet open'}</span>`
@@ -165,7 +167,13 @@ async function protectNewWallet(name) {
   if (go === 'protect') { if (location.hash === '#wallets') route(); else location.hash = 'wallets'; }
 }
 
+let polling = false;
 async function pollNode() {
+  if (polling) return; // never stack calls while a slow node is answering
+  polling = true;
+  try { await pollNodeOnce(); } finally { polling = false; }
+}
+async function pollNodeOnce() {
   try { store.set({ node: await invoke('node_status') }); } catch (e) { store.set({ node: { online: false, error: String(e) } }); }
   if (n0()?.walletCreated && !sessionStorage.getItem(`gb-created-${n0().walletCreated}`)) protectNewWallet(n0().walletCreated);
   // The backend may have auto-loaded a wallet and switched to it: pick that up.
@@ -182,9 +190,13 @@ async function pollNode() {
 
 // ── reward detection: block solved event, new mined tx, pool payout ──
 const seen = new Set();
-let primed = false;
+let primed = false, watching = false;
 async function watchRewards() {
-  if (!store.get().node?.online) return;
+  if (!store.get().node?.online || watching) return;
+  watching = true;
+  try { await watchRewardsOnce(); } finally { watching = false; }
+}
+async function watchRewardsOnce() {
   let list;
   try { list = await invoke('rpc', { method: 'listtransactions', params: ['*', 30, 0] }); } catch { return; }
   const payout = store.get().settings?.miner?.payoutAddress;
