@@ -6,6 +6,7 @@ import { celebrate, tick, ring } from './celebrate.js';
 import { initWindowControls, startTicker, initPalette } from './chrome.js';
 import { startProgress } from './play.js';
 import { startSyncScreen } from './syncscreen.js';
+import { openPeers } from './peers.js';
 import { syncInfo, fmtPct, fmtEta, nodePhase } from './syncstate.js';
 import overview from './views/overview.js';
 import send from './views/send.js';
@@ -320,6 +321,14 @@ async function init() {
   const sync = startSyncScreen({ store, toast, invoke });
   ctx.sync = sync;
   $('#sb-sync').addEventListener('click', () => sync.show());
+  // Peers window: title-bar network pill, status-bar dot, and any [data-peers] element
+  ctx.openPeers = () => openPeers({ invoke, store });
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest('#tb-net, #sb-net, [data-peers]');
+    if (!t) return;
+    e.preventDefault();
+    ctx.openPeers();
+  });
 
   listen('miner:stats', (st) => store.set({ miner: st }));
   listen('miner:state', ({ state }) => store.set({ miner: { ...store.get().miner, state } }));

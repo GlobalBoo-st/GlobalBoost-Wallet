@@ -651,3 +651,28 @@ html.short .balance-hero { min-height: 140px; padding: 16px 20px; }
 .sb-net[data-state=on] i { background: var(--positive); box-shadow: 0 0 0 3px var(--positive-soft); }
 .sb-net[data-state=try] i { background: var(--warning); animation: dotpulse 1.2s ease-in-out infinite; }
 @media (max-width: 1180px) { .tb-net span { display: none; } }
+
+/* peers window */
+.clickable-tile { cursor: pointer; transition: border-color .15s, background-color .15s; }
+.clickable-tile:hover { border-color: var(--brand); background: var(--panel-hover); }
+.peers-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.peers-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.chip { font-size: 12.5px; color: var(--muted); border: 1px solid var(--border); border-radius: 14px; padding: 3px 10px; background: var(--window); }
+.chip b { color: var(--text); font-family: var(--mono); }
+.peers-map { position: relative; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: radial-gradient(800px 300px at 50% 40%, #0d1a2c, #070b12); }
+.peers-map svg { display: block; width: 100%; height: auto; max-height: 360px; }
+.peers-map .land { fill: #16263d; stroke: #2a4366; stroke-width: .35; stroke-linejoin: round; }
+.peers-map .dot { cursor: pointer; }
+.peers-map .dot .core { fill: #7dd3fc; stroke: #e0f2fe; stroke-width: .5; filter: drop-shadow(0 0 2px #38BDF8); }
+.peers-map .dot .halo { animation: peerpulse 2.6s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+.peers-map .dot:nth-child(3n+1) .halo { animation-delay: .9s; } .peers-map .dot:nth-child(3n+2) .halo { animation-delay: 1.7s; }
+.peers-map .dot:hover .core { fill: #fff; }
+.peers-map .dot .n { font: 700 3.2px var(--mono); fill: #04101c; text-anchor: middle; pointer-events: none; }
+@keyframes peerpulse { 0%, 100% { opacity: .35; transform: scale(.7); } 50% { opacity: .9; transform: scale(1.1); } }
+.peers-tip { position: absolute; z-index: 2; background: #0e1726; border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; line-height: 1.45; pointer-events: none; box-shadow: 0 10px 30px rgba(0,0,0,.5); max-width: 260px; }
+.peers-table td { white-space: nowrap; }
+.cc { display: inline-block; min-width: 30px; text-align: center; font: 700 10.5px var(--mono); padding: 2px 5px; border-radius: 5px; margin-right: 8px; background: var(--brand-soft); color: var(--brand); }
+.cc.tor, .cc.i2p, .cc.cjdns { background: var(--share-soft); color: var(--share); }
+.cc.local, .cc.unknown { background: rgba(148,163,184,.12); color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .peers-map .dot .halo { animation: none; } }
+.peers-table th { background: #0e1522; }

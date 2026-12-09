@@ -20,7 +20,7 @@
       <button class="tb-search" id="tb-search" title="Search pages and actions (Ctrl+K)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span>Search…</span><span class="kbd">Ctrl K</span></button>
       <div class="ticker" id="ticker" data-tauri-drag-region aria-live="off"></div>
       <div class="tb-right">
-        <a class="tb-net" id="tb-net" href="#node" data-state="off" title="Network">
+        <a class="tb-net" id="tb-net" href="#peers" data-state="off" title="Network">
           <svg viewBox="0 0 20 16" aria-hidden="true"><rect class="b1" x="1" y="11" width="3" height="4" rx="1"/><rect class="b2" x="6" y="8" width="3" height="7" rx="1"/><rect class="b3" x="11" y="5" width="3" height="10" rx="1"/><rect class="b4" x="16" y="1" width="3" height="14" rx="1"/></svg>
           <span id="tb-net-t">offline</span>
         </a>
@@ -47,7 +47,7 @@
     <main id="main" tabindex="-1"></main>
     <section class="sync-screen" id="sync-screen" hidden></section>
     <footer class="statusbar" id="statusbar"><div class="sb-progress" id="sb-progress" hidden><i id="sb-progress-bar"></i></div>
-      <span id="sb-sync">—</span><span class="grow"></span><a id="sb-net" class="sb-net" href="#node" data-state="off"><i></i><span></span></a><span id="sb-miner" class="clickable"></span><span id="sb-lock" class="clickable"></span><span id="sb-wallet" class="clickable"></span><span id="sb-chain">MAIN</span>
+      <span id="sb-sync">—</span><span class="grow"></span><a id="sb-net" class="sb-net" href="#peers" data-state="off"><i></i><span></span></a><span id="sb-miner" class="clickable"></span><span id="sb-lock" class="clickable"></span><span id="sb-wallet" class="clickable"></span><span id="sb-chain">MAIN</span>
     </footer>
   </div>
   <svg class="spark-frame" id="spark-frame" aria-hidden="true">

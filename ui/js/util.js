@@ -85,7 +85,7 @@ export function modal(html, { onMount, wide = false } = {}) {
   const back = $('#modal-back');
   const box = document.createElement('div');
   box.className = 'modal'; box.id = 'modal';
-  if (wide) box.style.width = '760px';
+  if (wide === 'xl') { box.style.width = 'min(1080px, calc(100vw / var(--zoom, 1) - 60px))'; box.style.maxWidth = 'none'; box.style.maxHeight = 'calc(100vh / var(--zoom, 1) - 50px)'; box.style.overflow = 'auto'; } else if (wide) box.style.width = '760px';
   box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
   box.innerHTML = html;
   back.replaceChildren(box);

@@ -24,7 +24,7 @@ export default {
       </div>
       <div class="grid g4">
         <div class="card tile" data-accent="brand"><div class="cap">Blocks</div><div class="val" id="nd-blocks">—</div><div class="foot" id="nd-headers">—</div></div>
-        <div class="card tile"><div class="cap">Peers${tip('Other GlobalBoost nodes yours is talking to. 8 or more is healthy.')}</div><div class="val" id="nd-peers">—</div><div class="foot" id="nd-inout">—</div></div>
+        <div class="card tile clickable-tile" data-peers title="Show peers on a map"><div class="cap">Peers${tip('Other GlobalBoost nodes yours is talking to. 8 or more is healthy.')}</div><div class="val" id="nd-peers">—</div><div class="foot" id="nd-inout">—</div></div>
         <div class="card tile"><div class="cap">Version</div><div class="val" id="nd-ver" style="font-size:17px">—</div><div class="foot" id="nd-chain">—</div></div>
         <div class="card tile"><div class="cap">Disk</div><div class="val" id="nd-disk">—</div><div class="foot" id="nd-prune">—</div></div>
       </div>

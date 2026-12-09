@@ -68,6 +68,8 @@ export function createMock() {
   const PSBT_UNSIGNED = 'cHNidP8BAHECAAAAAUZhayB1bnNpZ25lZCBwc2J0IGZvciBVSSB0ZXN0cw==';
   const PSBT_SIGNED = 'cHNidP8BAHECAAAAAVNpZ25lZCBmYWtlIHBzYnQgZm9yIFVJIHRlc3Rz';
 
+  // Real-world addresses (public DNS / hosting ranges) so the peers map has something to show.
+  const MOCK_PEERS = ['8.8.8.8:8226', '1.1.1.1:8226', '81.2.69.160:8226', '95.216.10.20:8226', '139.162.5.6:8226', '[2a01:4f8:c17:1::2]:8226', '177.0.10.10:8226', '51.15.20.30:8226', 'vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion:8226', '192.168.1.20:8226', '185.0.3.4:8226', '8.8.4.4:8226'];
   const WALLET_RPC = new Set(['getbalances', 'listtransactions', 'getwalletinfo', 'getnewaddress', 'listreceivedbyaddress', 'listunspent', 'gettransaction', 'listlabels', 'getaddressesbylabel', 'send', 'sendtoaddress']);
   function rpc(method, params) {
     if (!node.online) throw new Error('offline: could not connect to the node (is it running?)');
@@ -83,7 +85,7 @@ export function createMock() {
       case 'uptime': return (Date.now() / 1000 | 0) - node.startedAt;
       case 'getnettotals': net.recv += 3000 + Math.random() * 9000; net.sent += 800 + Math.random() * 3000; return { totalbytesrecv: net.recv | 0, totalbytessent: net.sent | 0 };
       case 'setnetworkactive': node.netOff = !params[0]; return params[0];
-      case 'getpeerinfo': return Array.from({ length: node.peers }, (_, i) => ({ id: i + 1, addr: `203.0.113.${10 + i}:8226`, inbound: i === 0, connection_type: i === 0 ? 'inbound' : 'outbound-full-relay', subver: '/GlobalBoost:25.0.0/', pingtime: 0.04 + i * 0.01, bytessent: 1e5 * (i + 1), bytesrecv: 3e5 * (i + 1) }));
+      case 'getpeerinfo': return Array.from({ length: node.peers }, (_, i) => ({ id: i + 1, addr: MOCK_PEERS[i % MOCK_PEERS.length], network: /onion/.test(MOCK_PEERS[i % MOCK_PEERS.length]) ? 'onion' : MOCK_PEERS[i % MOCK_PEERS.length].startsWith('[') ? 'ipv6' : 'ipv4', inbound: i === 0, connection_type: i === 0 ? 'inbound' : 'outbound-full-relay', subver: '/GlobalBoost:25.0.0/', pingtime: 0.04 + i * 0.01, conntime: (Date.now() / 1000 | 0) - (i + 1) * 977, bytessent: 1e5 * (i + 1), bytesrecv: 3e5 * (i + 1) }));
       case 'disconnectnode': node.peers = Math.max(0, node.peers - 1); return null;
       case 'listbanned': return wallet.banned;
       case 'setban': wallet.banned.push({ address: params[0] + '/32', banned_until: (Date.now() / 1000 | 0) + (params[2] || 86400) }); return null;

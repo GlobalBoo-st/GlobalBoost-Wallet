@@ -27,7 +27,7 @@ export default {
       </div>
       <div class="grid g4" style="margin-bottom:12px">
         <div class="card tile" data-accent="brand"><div class="cap">Block height</div><div class="val" id="ov-h">—</div><div class="foot" id="ov-h-f">—</div></div>
-        <div class="card tile"><div class="cap">Peers</div><div class="val" id="ov-peers">—</div><div class="foot" id="ov-ver">—</div></div>
+        <div class="card tile clickable-tile" data-peers title="Show peers on a map"><div class="cap">Peers</div><div class="val" id="ov-peers">—</div><div class="foot" id="ov-ver">—</div></div>
         <div class="card tile"><div class="cap">Difficulty</div><div class="val" id="ov-diff">—</div><div class="foot">yescrypt · 10 min target</div></div>
         <div class="card tile"><div class="cap">Network hashrate</div><div class="val" id="ov-nh">—</div><div class="foot">estimated</div></div>
       </div>
