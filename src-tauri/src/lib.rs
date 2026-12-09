@@ -8,6 +8,7 @@
 
 mod applog;
 mod miner_rt;
+mod minerpack;
 mod node_rt;
 mod price;
 mod settings;
@@ -149,6 +150,93 @@ fn app_info_now(app: &tauri::AppHandle, state: &AppState) -> AppInfo {
             .collect(),
         settings_path: state.settings_path.display().to_string(),
     }
+}
+
+// ───────────────────────────────────────────── optional miner package
+
+#[tauri::command]
+async fn minerpack_status() -> Result<minerpack::Status, String> {
+    blocking(minerpack::status).await
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct PackProgress {
+    stage: &'static str,
+    done: u64,
+    total: Option<u64>,
+}
+
+/// Download the official cpuminer-opt package, verify it and install it.
+#[tauri::command]
+async fn minerpack_download(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<minerpack::Status, String> {
+    if state.miner.is_running() {
+        return Err("Stop mining first.".into());
+    }
+    blocking(move || {
+        use tauri::Emitter;
+        let a = app.clone();
+        let bytes = minerpack::download(move |done, total| {
+            let _ = a.emit("minerpack:progress", PackProgress { stage: "download", done, total });
+        })?;
+        let _ = app.emit("minerpack:progress", PackProgress { stage: "install", done: 0, total: None });
+        minerpack::install(&bytes)
+    })
+    .await?
+}
+
+/// Install from a zip the user downloaded themselves (must be the official file).
+#[tauri::command]
+async fn minerpack_install_file(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<minerpack::Status>, String> {
+    if state.miner.is_running() {
+        return Err("Stop mining first.".into());
+    }
+    blocking(move || {
+        let Some(fp) = app
+            .dialog()
+            .file()
+            .set_title("Choose cpuminer-opt-26.1-windows.zip")
+            .add_filter("Zip archive", &["zip"])
+            .blocking_pick_file()
+        else {
+            return Ok(None); // cancelled
+        };
+        let p = fp.into_path().map_err(|e| e.to_string())?;
+        let meta = std::fs::metadata(&p).map_err(|e| format!("Can't read {}: {e}", p.display()))?;
+        if meta.len() > gbcore::minerpack::MAX_BYTES as u64 {
+            return Err("That file is far too large to be the miner package.".into());
+        }
+        let bytes = std::fs::read(&p).map_err(|e| format!("Can't read {}: {e}", p.display()))?;
+        minerpack::install(&bytes).map(Some)
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn minerpack_remove(state: State<'_, AppState>) -> Result<minerpack::Status, String> {
+    if state.miner.is_running() {
+        return Err("Stop mining first.".into());
+    }
+    blocking(minerpack::remove).await?
+}
+
+/// Show the miner folder in Explorer (to add an antivirus exclusion for it).
+#[tauri::command]
+fn minerpack_open_folder(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let d = minerpack::dir().ok_or("No miner folder.")?;
+    std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    app.opener().open_path(d.display().to_string(), None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Open Windows Security's protection history, where a quarantined file can be allowed.
+#[tauri::command]
+fn open_windows_security(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener().open_url("windowsdefender://threat/", None::<&str>).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1247,7 +1335,13 @@ async fn miner_pause(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 async fn miner_resume(state: State<'_, AppState>) -> Result<(), String> {
     let st = state.inner().clone();
-    blocking(move || st.miner.resume()).await?
+    blocking(move || {
+        // Solo mining logs in with the node's cookie, which changes when the node
+        // restarts: pick up the current one before resuming.
+        let creds = st.endpoint().solo_credentials();
+        st.miner.resume_with(creds)
+    })
+    .await?
 }
 #[tauri::command]
 async fn miner_stop(state: State<'_, AppState>) -> Result<(), String> {
@@ -1633,6 +1727,10 @@ pub fn run() {
                 cpu: Arc::new(gbcore::cpu::detect()),
                 resource_dir: app.path().resource_dir().ok(),
             };
+            // The optional miner package lives in the per-user app data folder.
+            if let Ok(d) = app.path().app_local_data_dir() {
+                minerpack::init(d.join("miner"));
+            }
             if auto_start {
                 let st = state.clone();
                 std::thread::spawn(move || {
@@ -1700,6 +1798,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
+            minerpack_status,
+            minerpack_download,
+            minerpack_install_file,
+            minerpack_remove,
+            minerpack_open_folder,
+            open_windows_security,
             settings_get,
             settings_set,
             settings_reset,

@@ -64,7 +64,8 @@ Not carried over: the Qt *Options → Reset to defaults* window layout (there's 
 **Explorer note:** XXplorer was still syncing when this was written, so its transaction/address URL paths are unverified. Default links use eIquidus first; edit them in Settings → Display.
 
 ## Mining
-* **Build selection:** **Auto** picks the fastest bundled cpuminer build the CPU and OS support: `avx512-sha-vaes → avx512 → avx2-sha-vaes → avx2-sha → avx2 → avx → aes-sse42 → sse2`. Builds the CPU can't run are greyed out, and **Browse…** lets you pick a custom build.
+* **Miner package (separate download):** the wallet installer contains no miner, so antivirus tools have nothing to flag in it. The Mining page offers **Download the miner**, which fetches the official cpuminer-opt 26.1 zip from its GitHub release, checks its SHA-256 and unpacks only the miner builds and DLLs into `%LOCALAPPDATA%\st.globalboo.desktop\miner`. **Install from a zip** does the same with a file you downloaded (the CI also publishes it as the `GlobalBoost-miner-package` artifact). The page explains antivirus false positives and links to Windows Security's protection history.
+* **Build selection:** **Auto** picks the fastest installed cpuminer build the CPU and OS support: `avx512-sha-vaes → avx512 → avx2-sha-vaes → avx2-sha → avx2 → avx → aes-sse42 → sse2`. Builds the CPU can't run are greyed out, and **Browse…** lets you pick a custom build.
 * **Parsing:** cpuminer-opt 26.1's exact output formats are parsed: shares (`Accepted/Stale/Rejected/BLOCK SOLVED`), hashrate (`TTF @`, summary, `Total:`), work (`New Block/New Work`), connection and errors.
 * **States:**
   ```
@@ -84,7 +85,7 @@ Not carried over: the Qt *Options → Reset to defaults* window layout (there's 
 
 ## Build the Windows installer
 
-**A. GitHub Actions (nothing to install).** Push this folder to a GitHub repo and run the **build** workflow from the Actions tab. It runs the core and UI tests, downloads cpuminer 26.1 and the Core 25.x installer, checks both SHA-256 hashes, pulls `globalboostd.exe` out of the installer, and builds the NSIS and MSI installers. They appear as the `GlobalBoost-windows-x64` artifact. If the Core installer URL differs from the default, enter it when you run the workflow; the hash check catches a wrong file.
+**A. GitHub Actions (nothing to install).** Push this folder to a GitHub repo and run the **build** workflow from the Actions tab. It runs the core and UI tests, downloads cpuminer 26.1 and the Core 25.x installer, checks both SHA-256 hashes, pulls `globalboostd.exe` out of the installer, and builds the NSIS and MSI installers without the miner. They appear as the `GlobalBoost-windows-x64` artifact; the verified miner zip is the separate `GlobalBoost-miner-package` artifact. If the Core installer URL differs from the default, enter it when you run the workflow; the hash check catches a wrong file.
 
 **B. Local.** Install Rust (rustup, MSVC), Visual Studio 2022 Build Tools with *Desktop development with C++*, Node.js LTS and 7-Zip. Then run `scripts\build-windows.bat`. It uses `cpuminer-opt-26.1-windows.zip` and `globalboost-25.0.0-win64-setup.exe` from the parent folder if they're there, and logs to `build-desktop.log`.
 

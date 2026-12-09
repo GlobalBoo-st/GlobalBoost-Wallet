@@ -1,0 +1,30 @@
+GlobalBoost miner package
+=========================
+
+This is the official cpuminer-opt 26.1 Windows build by JayDDee
+(https://github.com/JayDDee/cpuminer-opt), unchanged.
+SHA-256 of cpuminer-opt-26.1-windows.zip:
+caf59deb12831e40475c5245a76bf42f9ba2ff620065be5386b80ec55c998e9c
+
+The GlobalBoost wallet does not include a miner. To mine BSTY, either:
+  * open the wallet's Mining page and press "Download the miner", or
+  * press "Install from a zip I downloaded" there and choose this zip.
+The wallet checks the SHA-256 above and refuses any other file.
+
+Why does my antivirus complain?
+-------------------------------
+Antivirus products flag almost every cryptocurrency miner, usually with names
+like "CoinMiner", "BitCoinMiner" or "PUA/PUP: potentially unwanted application".
+That label means "this program mines cryptocurrency", because criminals hide
+miners inside other software. It is not a virus here: you are installing the
+miner on purpose, it only runs when you press Start mining, and it stops when
+you press Stop or close the wallet.
+
+If Windows Security removes it:
+  1. Open Windows Security > Virus & threat protection > Protection history.
+  2. Find the cpuminer item, choose Actions > Allow on device.
+  3. Optionally add an exclusion for the miner folder (the wallet shows it on
+     the Mining page: %LOCALAPPDATA%\st.globalboo.desktop\miner).
+  4. Install the miner again from the Mining page.
+Only allow it if you got it from the wallet's download button or from the
+official release above, and the SHA-256 matches.

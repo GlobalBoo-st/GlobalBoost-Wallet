@@ -25,6 +25,8 @@ serde_json = "1"
 ureq = { version = "2", default-features = false, features = ["json", "tls"] }
 getrandom = "0.2"
 url = "2"
+# Unpacks the optional miner package (official cpuminer-opt zip).
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

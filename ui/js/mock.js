@@ -29,7 +29,7 @@ export function createMock() {
     animations: true, consoleVisible: false, consoleEnabled: false, firstRunDone: true,
     node: { pruneMb: 0, dbcacheMb: 450, par: 0, listen: true, upnp: false, natpmp: false, proxy: '', onion: '', maxConnections: 125, spendZeroConfChange: true, walletRbf: true, signer: '' },
     window: { minimizeToTray: false, minimizeOnClose: false, startOnLogin: false, startMinimized: false },
-    display: { unit: 'BSTY', textScale: 1.12, hideBalances: false, txUrls: 'https://bstyexplorer.globalboost.info/tx/%s\nhttps://xxplorer.globalboo.st/tx/%s', animations: true, soundOnReward: true, soundOnShare: false, volume: 0.7, showTicker: true, sidebarCollapsed: false, borderSpark: true },
+    display: { unit: 'BSTY', textScale: 1.12, hideBalances: false, txUrls: 'https://bstyexplorer.globalboost.info/tx/%s\nhttps://xxplorer.globalboo.st/tx/%s', animations: true, soundOnReward: true, soundOnShare: false, volume: 0.7, showTicker: true, sidebarCollapsed: false, borderSpark: true, intro: true },
     walletOpts: { coinControl: false, psbtControls: false, unlockSeconds: 60, confTarget: 6, autoCreate: true, defaultName: 'BSTY_Wallet' },
     requests: [],
     progress: { shares: 0, blocks: 0, miningSeconds: 0, hashes: 0, achievements: {} },
@@ -287,7 +287,23 @@ export function createMock() {
     return { ...st, phase, detail, phaseSecs: (Date.now() - phaseSince.t) / 1000 | 0, process, portOpen: !!(node.online || node.external), runningElsewhere: phase === 'no_access' };
   }
   const applog = [];
+  // Optional miner package (installed unless a test removes it).
+  const pack = { installed: true, quarantine: false, version: 'cpuminer-opt 26.1' };
+  const packStatus = () => ({ installed: pack.installed, version: pack.installed ? pack.version : null, dir: 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner', missing: [], officialVersion: 'cpuminer-opt 26.1', downloadUrl: 'https://github.com/JayDDee/cpuminer-opt/releases/download/v26.1/cpuminer-opt-26.1-windows.zip', sha256: 'caf59deb12831e40475c5245a76bf42f9ba2ff620065be5386b80ec55c998e9c' });
   const commands = {
+    minerpack_status: () => packStatus(),
+    minerpack_download: async () => {
+      if (m.running) throw new Error('Stop mining first.');
+      const total = 13_400_000;
+      for (let d = 0; d <= total; d += 1_340_000) { emit('minerpack:progress', { stage: 'download', done: d, total }); await sleep(60); }
+      emit('minerpack:progress', { stage: 'install', done: 0, total: null }); await sleep(200);
+      if (pack.quarantine) throw new Error('QUARANTINED:Your antivirus removed part of the miner (cpuminer-avx2.exe). See the note below to allow it.');
+      pack.installed = true; return packStatus();
+    },
+    minerpack_install_file: async () => { await sleep(200); pack.installed = true; return packStatus(); },
+    minerpack_remove: () => { if (m.running) throw new Error('Stop mining first.'); pack.installed = false; return packStatus(); },
+    minerpack_open_folder: () => { (window.__gbOpened ||= []).push('miner-folder'); },
+    open_windows_security: () => { (window.__gbOpened ||= []).push('windowsdefender://threat/'); },
     node_force_restart: async () => { await sleep(800); node.external = false; Object.assign(node, { online: true, managed: true, startedAt: Date.now() / 1000 | 0, peers: 4 }); auto.done = false; return 'Previous node stopped; started globalboostd.exe'; },
     app_log: ({ msg }) => { applog.push(msg); },
     diagnostics: () => `GlobalBoost Desktop 0.3.0 (simulator)\ndatadir C:\\Users\\you\\AppData\\Roaming\\GlobalBoost\nactive wallet ${JSON.stringify(settings.wallet)}\n\n${applog.join('\n')}`,
@@ -304,7 +320,7 @@ export function createMock() {
       return to;
     },
     price_ticker: async () => { if (!settings.display.showTicker) throw new Error('The price ticker is turned off in Settings → Display.'); await sleep(150); return priceTicker(); },
-    app_info: () => ({ version: '0.3.0', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: 'C:\\Program Files\\GlobalBoost\\cpuminer', variants: LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })), autoVariant: 'cpuminer-avx2-sha', presets: PRESETS }),
+    app_info: () => ({ version: '0.4.0', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: pack.installed ? 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner' : null, variants: pack.installed ? LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })) : [], autoVariant: pack.installed ? 'cpuminer-avx2-sha' : null, presets: PRESETS }),
     settings_get: () => structuredClone(settings),
     settings_set: ({ settings: s }) => { Object.assign(settings, structuredClone(s)); },
     node_status: () => withPhase(node.external ? { log: { height: node.blocks, headers: node.headers, progress: node.blocks / node.headers, tipTime: (Date.now() / 1000 | 0) - (node.headers - node.blocks) * 600 - 60, tipLoggedAt: Date.now() / 1000 | 0, message: null, stopped: false, loaded: true },
@@ -358,6 +374,7 @@ export function createMock() {
     miner_validate: ({ form }) => validate(form),
     miner_snapshot: () => ({ stats: dto(), log: m.history.slice() }),
     miner_start: async ({ form }) => {
+      if (!pack.installed && !/[\\/]/.test(form.binary || '')) throw new Error('The miner isn\u2019t installed yet. Use \u201cDownload the miner\u201d on the Mining page.');
       const e = validate(form);
       if (e.length) throw new Error(e[0].message);
       if (m.running) throw new Error('The miner is already running.');
@@ -388,6 +405,7 @@ export function createMock() {
     addMined(amount = 25) { txs.unshift({ address: addrs[0], category: 'immature', amount, confirmations: 1, txid: hex(64), time: Date.now() / 1000 | 0, label: 'Mining payout' }); },
     solveBlock() { if (m.running) share('block'); },
     wallet,
+    pack,
     setSpeed(x) { speed = x; },
     forceShare(kind = 'acc') { if (m.running) share(kind); },
     crash() { if (m.running) { log(`${ts()} SW_ERR: simulated crash`); clearTimers(); m.uptimeCarry += Date.now() - m.runStart; m.running = false; m.stats.lastError = 'SW_ERR: simulated crash'; log('-- miner exited (code 3) --'); setState('error'); emit('miner:message', { text: m.stats.lastError, error: true }); statsOut(); } },

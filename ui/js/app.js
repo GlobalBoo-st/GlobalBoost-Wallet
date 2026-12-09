@@ -112,6 +112,7 @@ export function applyPrefs(s) {
   $('#app').classList.toggle('rail', !!d.sidebarCollapsed);
   document.documentElement.classList.toggle('spark', d.borderSpark !== false);
   document.documentElement.classList.toggle('no-anim', d.animations === false);
+  try { localStorage.setItem('gb-intro', d.intro === false || d.animations === false ? 'off' : 'on'); } catch { /* storage unavailable */ }
   $('#rail-toggle').setAttribute('aria-pressed', String(!!d.sidebarCollapsed));
   $('#rail-toggle').title = d.sidebarCollapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)';
 }

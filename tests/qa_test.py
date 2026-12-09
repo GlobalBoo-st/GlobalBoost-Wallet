@@ -128,6 +128,31 @@ with sync_playwright() as p:
     pg.keyboard.press("Tab"); pg.keyboard.press("Escape"); pg.wait_for_timeout(150)
     check(pg.locator(".palette").count() == 0, "palette: Esc works after Tab")
 
+    # ── rocket intro ──────────────────────────────────────────────────
+    check(pg.locator(".intro").count() == 0, "intro is skipped under automation")
+    pg2 = b.new_page(viewport={"width": 1100, "height": 720})
+    pg2.goto(URL + ("&" if "?" in URL else "?") + "intro=1"); pg2.wait_for_timeout(1200)
+    check(pg2.locator(".intro .coin3d .face").count() == 2 and pg2.locator(".intro-rocket svg").count() == 1, "intro shows the G coin on the rocket")
+    pg2.keyboard.press("Space"); pg2.wait_for_timeout(600)
+    check(pg2.locator(".intro").count() == 0, "any key skips the intro")
+    pg2.close()
+
+    # ── miner package ─────────────────────────────────────────────────
+    pg.evaluate("window.__gb.mock.pack.installed = false; window.__gb.mock.pack.quarantine = true")
+    go("overview"); go("mining"); pg.wait_for_timeout(300)
+    check(pg.locator("#mpk").is_visible() and pg.locator("#start").is_disabled(), "no miner: install card shown, Start disabled")
+    pg.click("#mpk-dl"); pg.wait_for_timeout(1600)
+    check("antivirus removed" in pg.inner_text("#mpk-ptext") and pg.evaluate("document.querySelector('#mpk-av').open"), "quarantine explained with antivirus help open")
+    pg.click("#mpk-sec"); pg.wait_for_timeout(100)
+    check("windowsdefender://threat/" in pg.evaluate("window.__gbOpened || []"), "opens Windows Security")
+    pg.evaluate("window.__gb.mock.pack.quarantine = false")
+    pg.click("#mpk-dl"); pg.wait_for_timeout(1600)
+    check(pg.locator("#mpk").is_hidden() and pg.locator("#mpk-ok").is_visible() and not pg.locator("#start").is_disabled(), "after install: card hidden, Start enabled")
+    check(pg.locator("#binary option").count() > 2, "installed builds listed")
+    pg.click("#mpk-rm"); pg.wait_for_selector("#modal h2:has-text('Remove the miner')"); pg.click("#modal [data-x='1']"); pg.wait_for_timeout(400)
+    check(pg.locator("#mpk").is_visible(), "remove brings the install card back")
+    pg.evaluate("window.__gb.mock.pack.installed = true")
+
     check(not errors, f"no page errors: {errors[:3]}")
     b.close()
 

@@ -239,12 +239,23 @@ impl MinerRt {
         Ok(())
     }
 
-    pub fn resume(&self) -> Result<(), String> {
+    /// Resume; for solo mining, `solo_creds` replaces the saved node login (the
+    /// node's cookie changes whenever it restarts).
+    pub fn resume_with(&self, solo_creds: Option<(String, String)>) -> Result<(), String> {
         let mut out = Outbox::default();
         {
             let mut i = self.inner.lock().unwrap();
             if i.session.state() != State::Paused || i.cfg.is_none() {
                 return Err("Nothing to resume.".into());
+            }
+            if let Some(cfg) = i.cfg.as_mut() {
+                if cfg.source == miner::Source::SoloRpc {
+                    let (u, p) = solo_creds.ok_or(
+                        "Solo mining needs this app's node running (no RPC cookie found). Start the node on the Node page.",
+                    )?;
+                    cfg.login = u;
+                    cfg.password = p;
+                }
             }
             let prev = i.session.state();
             let up = i.session.resume(self.now());
@@ -464,6 +475,10 @@ pub fn bundle_dirs(resource_dir: Option<&Path>) -> Vec<PathBuf> {
     if let Ok(d) = std::env::var("GLOBALBOOST_MINER_DIR") {
         v.push(PathBuf::from(d));
     }
+    // the optional miner package (downloaded from the Mining page)
+    if let Some(d) = crate::minerpack::dir() {
+        v.push(d.to_path_buf());
+    }
     if let Some(r) = resource_dir {
         v.push(r.join("cpuminer"));
     }
@@ -506,7 +521,7 @@ pub fn resolve_binary(
     let bundle = find_bundle(resource_dir);
     if choice.is_empty() {
         let (dir, stems) =
-            bundle.ok_or("No cpuminer build was found next to the app. Reinstall, or choose a build with Browse…")?;
+            bundle.ok_or("The miner isn't installed yet. Use “Download the miner” on the Mining page.")?;
         let pick = gbcore::cpu::select(cpu, &stems).ok_or("None of the bundled cpuminer builds runs on this CPU.")?;
         return Ok(dir.join(format!("{pick}{}", winproc::EXE)));
     }

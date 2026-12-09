@@ -13,10 +13,11 @@
 
 pub mod addr;
 pub mod cpu;
+pub mod debuglog;
 pub mod fmt;
 pub mod log;
 pub mod miner;
+pub mod minerpack;
 pub mod price;
-pub mod debuglog;
 pub mod rpc;
-mod sha256;
+pub mod sha256;

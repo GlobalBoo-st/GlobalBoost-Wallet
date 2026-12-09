@@ -1,7 +1,7 @@
 // Mining view: header + state pill + controls, animated stage, telemetry tiles,
 // validated configuration, toggleable raw miner log.
 import { Stage, formatRate } from '../stage.js';
-import { $, $$, esc, int, uptime, debounce, copy, tip, human, LINKS, openLink } from '../util.js';
+import { $, $$, esc, int, uptime, debounce, copy, tip, human, LINKS, openLink, ask } from '../util.js';
 import { ring } from '../celebrate.js';
 import { pickFile } from '../backend.js';
 import { HashLab, hashLabFoot, chainFeed, factsWidget, renderAchievements } from '../play.js';
@@ -49,6 +49,39 @@ export default {
         <button class="btn primary" id="start" style="min-width:128px">Start mining</button>
       </div>
       <div class="banner" id="banner"><div class="msg" id="banner-msg"></div><button class="btn ghost small" id="banner-x" aria-label="Dismiss">✕</button></div>
+      <section class="card minerpack" id="mpk" hidden aria-labelledby="mpk-h">
+        <div class="mpk-main">
+          <div class="mpk-icon" aria-hidden="true">⛏</div>
+          <div class="mpk-body">
+            <h2 id="mpk-h">Install the miner to start mining</h2>
+            <p>The wallet doesn't include a miner, so the wallet itself stays free of antivirus alerts. The miner is a separate, optional download: the official open-source <b>cpuminer-opt 26.1</b> (about 13 MB). The app checks its fingerprint (SHA-256) and installs only the miner files, just for your Windows account.</p>
+            <div class="mpk-actions">
+              <button class="btn primary" id="mpk-dl">Download the miner</button>
+              <button class="btn" id="mpk-file">Install from a zip I downloaded…</button>
+            </div>
+            <div class="mpk-prog" id="mpk-prog" hidden><div class="mpk-bar"><i id="mpk-bar"></i></div><span id="mpk-ptext" role="status" aria-live="polite"></span></div>
+          </div>
+        </div>
+        <details class="mpk-av" id="mpk-av">
+          <summary><b>Antivirus says it's a virus? It's a false positive.</b> Here's why, and what to do.</summary>
+          <div class="mpk-av-body">
+            <p>Antivirus products flag almost every cryptocurrency miner, with names like <i>CoinMiner</i>, <i>BitCoinMiner</i> or <i>PUA: potentially unwanted application</i>. The label means “this program mines cryptocurrency”, because criminals hide miners inside other software. Here you install it on purpose, it only runs when you press <b>Start mining</b>, and it stops when you press Stop or close the wallet.</p>
+            <ol>
+              <li>Open <b>Windows Security → Virus &amp; threat protection → Protection history</b>.</li>
+              <li>Find the <i>cpuminer</i> item and choose <b>Actions → Allow on device</b>.</li>
+              <li>Optionally add an exclusion for the miner folder, so updates aren't removed again.</li>
+              <li>Come back here and press <b>Download the miner</b> again.</li>
+            </ol>
+            <p class="muted">Only allow it when it came from this button (or the official release below) and the fingerprint matches. Other antivirus products have a similar “restore” or “exclusions” page.</p>
+            <div class="mpk-actions">
+              <button class="btn small" id="mpk-sec">Open Windows Security</button>
+              <button class="btn small" id="mpk-folder">Open miner folder</button>
+              <button class="btn ghost small" id="mpk-copy">Copy folder path</button>
+            </div>
+            <div class="mpk-src mono" id="mpk-src"></div>
+          </div>
+        </details>
+      </section>
       <div class="steps" id="steps">
         <div class="step" data-s="1"><span class="n">1</span><div><b>Choose a pool</b>A pool combines many miners so you're paid regularly.</div></div>
         <div class="step" data-s="2"><span class="n">2</span><div><b>Payout address</b>Where your BSTY goes. Click <i>From wallet</i>.</div></div>
@@ -114,12 +147,13 @@ export default {
         </div>
       </div>
       <div class="card pad" style="margin-top:12px"><div class="section-label">Achievements<span class="grow"></span><span class="hint" id="ach-count"></span></div><div class="ach-grid" id="ach"></div></div>
+      <div class="mpk-ok" id="mpk-ok" hidden><span>Miner package: <b id="mpk-ver"></b></span><button class="btn ghost small" id="mpk-ok-folder">Open folder</button><button class="btn ghost small" id="mpk-ok-av">Antivirus help</button><button class="btn ghost small" id="mpk-rm">Remove miner</button></div>
       <details class="learn" id="learn"><summary>How mining works (2-minute read)</summary><div class="body">
         <div><b>What is mining?</b><br>Miners bundle new transactions into blocks and compete to find a special number (a “hash”) that makes the block valid. The first one to find it earns the block reward. That's how new BSTY is created and how the network stays secure.</div>
         <div><b>Pool vs solo</b><br>Solo: you keep the whole reward, but with a single PC it can take months or years to find a block. Pool: many miners share the work and the rewards, so you get small, regular payouts. Most people should use a pool.</div>
         <div><b>Shares</b><br>A share is a “nearly good enough” answer. It proves to the pool that you are working, and the pool pays according to your shares. Shares are not coins yet.</div>
         <div><b>When do I get paid?</b><br>Pools pay when your balance reaches their payout threshold. Mined block rewards must mature for 100 blocks (about 17 hours) before you can spend them.</div>
-        <div><b>Is it safe for my PC?</b><br>Mining keeps your CPU busy, so it runs warmer and uses more power. Lower the thread count if your PC feels slow. Antivirus may flag cpuminer; it's the official open-source build.</div>
+        <div><b>Is it safe for my PC?</b><br>Mining keeps your CPU busy, so it runs warmer and uses more power. Lower the thread count if your PC feels slow. Antivirus may flag cpuminer as a “coin miner”; that's a false positive for the official open-source build you installed on purpose (see Antivirus help above).</div>
         <div><b>Learn more</b><br><a href="#" id="guide-link" style="color:var(--brand)">GlobalBoost mining guide ↗</a></div>
       </div></details>`;
 
@@ -131,8 +165,9 @@ export default {
     // ── binary options
     const bin = el('binary');
     const fillBinaries = () => {
-      const opts = [`<option value="">Auto — ${esc(info.autoVariant || 'no bundled build found')}</option>`];
-      for (const v of info.variants) opts.push(`<option value="${esc(v.stem)}" ${v.supported ? '' : 'disabled'}>${esc(v.stem)}${v.supported ? '' : '  (unsupported CPU)'}</option>`);
+      const inf = store.get().info;
+      const opts = [`<option value="">Auto — ${esc(inf.autoVariant || 'miner not installed')}</option>`];
+      for (const v of inf.variants) opts.push(`<option value="${esc(v.stem)}" ${v.supported ? '' : 'disabled'}>${esc(v.stem)}${v.supported ? '' : '  (unsupported CPU)'}</option>`);
       if (form.binary && /[\\/]/.test(form.binary)) opts.push(`<option value="${esc(form.binary)}">${esc(form.binary)}</option>`);
       opts.push('<option value="__browse__">Browse…</option>');
       bin.innerHTML = opts.join('');
@@ -315,7 +350,7 @@ export default {
 
       const paused = m.state === 'paused';
       if (lastState === 'error' && m.state !== 'error') el('banner').classList.remove('show'); // recovered
-      el('start').disabled = pending || m.running || paused;
+      el('start').disabled = pending || m.running || paused || !minerReady();
       el('start').textContent = m.state === 'error' && !m.running ? 'Retry' : 'Start mining';
       el('pause').disabled = pending || !(m.running || paused);
       el('pause').textContent = paused ? 'Resume' : 'Pause';
@@ -397,6 +432,64 @@ export default {
     const unsubOnline = store.sub((st) => { const on = !!st.node?.online; if (on && !wasOnline) loadOdds(); wasOnline = on; });
     put();
     const unsub = store.sub(render);
+    // ── optional miner package
+    let pack = null, packBusy = false;
+    const custom = () => /[\\/]/.test(form.binary || '');
+    const minerReady = () => !pack || pack.installed || custom(); // until known, don't block
+    const showPack = (st) => {
+      pack = st; if (!alive) return;
+      el('mpk').hidden = st.installed || custom();
+      el('mpk-ok').hidden = !st.installed;
+      el('mpk-ver').textContent = st.version || st.officialVersion;
+      el('mpk-src').innerHTML = `Source: ${esc(st.downloadUrl)}<br>SHA-256: ${esc(st.sha256)}${st.dir ? `<br>Folder: ${esc(st.dir)}` : ''}`;
+      el('mpk-dl').textContent = st.missing?.length ? 'Download the miner again' : 'Download the miner';
+      if (st.missing?.length) { el('mpk-ptext').textContent = `Missing: ${st.missing.join(', ')}. Your antivirus may have removed it.`; el('mpk-prog').hidden = false; el('mpk-av').open = true; }
+      render(store.get());
+    };
+    const loadPack = () => invoke('minerpack_status').then(showPack).catch(() => {});
+    const afterInstall = async (st) => {
+      try { store.set({ info: await invoke('app_info') }); } catch { /* keep old */ }
+      fillBinaries(); showPack(st); validate();
+      el('mpk-prog').hidden = true;
+      toast(`${st.version || 'Miner'} installed`, 'ok');
+    };
+    const packFail = (e) => {
+      const msg = String(e);
+      const q = msg.startsWith('QUARANTINED:');
+      el('mpk-prog').hidden = false;
+      el('mpk-bar').style.width = '0%';
+      el('mpk-ptext').textContent = q ? msg.slice(12) : msg;
+      el('mpk-ptext').classList.add('err');
+      if (q) el('mpk-av').open = true;
+      loadPack();
+    };
+    const packAction = async (btn, fn) => {
+      if (packBusy) return; packBusy = true;
+      for (const b of ['mpk-dl', 'mpk-file']) el(b).disabled = true;
+      el('mpk-ptext').classList.remove('err');
+      try { const st = await fn(); if (st) await afterInstall(st); else el('mpk-prog').hidden = true; } catch (e) { packFail(e); } finally {
+        packBusy = false; if (alive) for (const b of ['mpk-dl', 'mpk-file']) el(b).disabled = false;
+      }
+    };
+    el('mpk-dl').addEventListener('click', (e) => packAction(e.currentTarget, () => {
+      el('mpk-prog').hidden = false; el('mpk-bar').style.width = '0%'; el('mpk-ptext').textContent = 'Connecting to github.com…';
+      return invoke('minerpack_download');
+    }));
+    el('mpk-file').addEventListener('click', (e) => packAction(e.currentTarget, () => {
+      el('mpk-prog').hidden = false; el('mpk-bar').style.width = '0%'; el('mpk-ptext').textContent = 'Choose the cpuminer-opt-26.1-windows.zip file…';
+      return invoke('minerpack_install_file');
+    }));
+    el('mpk-sec').addEventListener('click', () => invoke('open_windows_security').catch((e) => toast(String(e), 'error')));
+    for (const id of ['mpk-folder', 'mpk-ok-folder']) el(id).addEventListener('click', () => invoke('minerpack_open_folder').catch((e) => toast(String(e), 'error')));
+    el('mpk-copy').addEventListener('click', () => pack?.dir && copy(pack.dir, 'Folder path copied'));
+    el('mpk-ok-av').addEventListener('click', () => { el('mpk').hidden = false; el('mpk-av').open = true; el('mpk').scrollIntoView({ block: 'start', behavior: 'smooth' }); });
+    el('mpk-rm').addEventListener('click', async () => {
+      const ok = await ask({ title: 'Remove the miner?', body: 'This deletes the miner files from your computer. Your wallet, settings and mining totals are kept. You can download it again at any time.', ok: 'Remove miner', danger: true });
+      if (!ok) return;
+      try { const st = await invoke('minerpack_remove'); store.set({ info: await invoke('app_info') }); fillBinaries(); showPack(st); toast('Miner removed', 'ok'); } catch (e) { toast(String(e), 'error'); }
+    });
+    loadPack();
+
     render(store.get());
     validate();
 
@@ -407,6 +500,14 @@ export default {
       const keep = (u) => (alive ? offs.push(u) : u());
       listen('miner:share', ({ blockSolved }) => { if (!alive) return; stage.pulseShare(blockSolved); lab.share(blockSolved); if (blockSolved) feed.markMine(); }).then(keep);
       listen('miner:work', () => alive && stage.pulseWork()).then(keep);
+      listen('minerpack:progress', ({ stage: st, done, total }) => {
+        if (!alive) return;
+        el('mpk-prog').hidden = false;
+        if (st === 'install') { el('mpk-bar').style.width = '100%'; el('mpk-ptext').textContent = 'Checking the fingerprint and installing…'; return; }
+        const pct = total ? Math.min(100, (done / total) * 100) : 0;
+        el('mpk-bar').style.width = `${pct.toFixed(0)}%`;
+        el('mpk-ptext').textContent = `Downloading ${(done / 1e6).toFixed(1)}${total ? ` of ${(total / 1e6).toFixed(1)}` : ''} MB…`;
+      }).then(keep);
     });
 
     this._cleanup = () => { if (dirty) saveNow(); alive = false; unsub(); unsubPlay(); clearInterval(oddsTimer); unsubOnline(); document.removeEventListener('fullscreenchange', fsLabel); stage.destroy(); lab.destroy(); feed.destroy(); stopFacts(); offs.forEach((u) => u()); };

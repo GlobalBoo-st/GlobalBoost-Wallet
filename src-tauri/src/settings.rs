@@ -187,6 +187,8 @@ pub struct DisplayOptions {
     pub sidebar_collapsed: bool,
     /// Neon spark that travels around the window edge.
     pub border_spark: bool,
+    /// Rocket intro when the app starts.
+    pub intro: bool,
 }
 
 impl Default for DisplayOptions {
@@ -203,6 +205,7 @@ impl Default for DisplayOptions {
             show_ticker: true,
             sidebar_collapsed: false,
             border_spark: true,
+            intro: true,
         }
     }
 }

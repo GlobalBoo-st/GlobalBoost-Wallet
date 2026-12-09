@@ -696,3 +696,70 @@ table.data tr[tabindex]:focus-visible { outline: 2px solid var(--brand); outline
 html.no-anim *, html.no-anim *::before, html.no-anim *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
 /* Disabled buttons look disabled. */
 .btn[disabled] { opacity: .55; cursor: not-allowed; }
+
+/* ── Miner package (separate download) ───────────────────── */
+.minerpack { margin-bottom: 12px; padding: 0; overflow: hidden; border: 1px solid color-mix(in srgb, var(--brand) 45%, transparent); background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 14%, var(--panel)) 0%, var(--panel) 60%); }
+.minerpack .mpk-main { display: flex; gap: 16px; padding: 18px 20px 14px; align-items: flex-start; }
+.minerpack .mpk-icon { font-size: 34px; line-height: 1; width: 56px; height: 56px; display: grid; place-items: center; border-radius: 14px; background: color-mix(in srgb, var(--brand) 22%, transparent); flex: none; }
+.minerpack h2 { margin: 0 0 6px; font-size: 17px; }
+.minerpack p { margin: 0 0 10px; color: var(--muted); line-height: 1.5; max-width: 78ch; }
+.minerpack .mpk-body { min-width: 0; flex: 1; }
+.mpk-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.mpk-prog { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+.mpk-bar { flex: 1 1 240px; max-width: 420px; height: 8px; border-radius: 99px; background: color-mix(in srgb, var(--text) 10%, transparent); overflow: hidden; }
+.mpk-bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--brand), #7ee0ff); border-radius: inherit; transition: width .2s; }
+#mpk-ptext { color: var(--muted); font-size: 12.5px; }
+#mpk-ptext.err { color: var(--danger); }
+.mpk-av { border-top: 1px solid var(--border); padding: 10px 20px 12px; background: color-mix(in srgb, var(--warning) 6%, transparent); }
+.mpk-av summary { cursor: pointer; color: var(--text); }
+.mpk-av summary b { color: var(--warning); }
+.mpk-av-body { padding-top: 8px; line-height: 1.55; }
+.mpk-av-body ol { margin: 6px 0 8px; padding-left: 20px; }
+.mpk-av-body p { margin: 6px 0; max-width: 84ch; }
+.mpk-src { margin-top: 10px; font-size: 11px; color: var(--dim); overflow-wrap: anywhere; }
+.mpk-ok { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0 0; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border); color: var(--muted); font-size: 12.5px; }
+.mpk-ok span { margin-right: auto; }
+
+/* ── Startup intro: G coin on a rocket ───────────────────── */
+.intro { position: fixed; inset: 0; z-index: 10000; overflow: hidden; cursor: pointer; zoom: calc(1 / var(--zoom, 1));
+  background: radial-gradient(ellipse at 50% 120%, #1b2d63 0%, #0a1230 38%, #03050f 75%, #000 100%); transition: opacity .38s ease; }
+.intro.fade, .intro.out { opacity: 0; }
+.intro canvas { position: absolute; inset: 0; pointer-events: none; }
+.intro-nebula { position: absolute; inset: -20%; pointer-events: none; opacity: .75; mix-blend-mode: screen;
+  background: radial-gradient(closest-side at 22% 30%, rgba(124, 58, 237, .38), transparent),
+              radial-gradient(closest-side at 78% 22%, rgba(56, 189, 248, .30), transparent),
+              radial-gradient(closest-side at 65% 78%, rgba(236, 72, 153, .20), transparent);
+  animation: intro-nebula 6s ease-in-out infinite alternate; }
+@keyframes intro-nebula { to { transform: translateY(6%) scale(1.06) rotate(2deg); } }
+.intro-planet { position: absolute; width: 34vmin; height: 34vmin; left: -8vmin; bottom: -10vmin; border-radius: 50%;
+  background: radial-gradient(circle at 70% 30%, #6fb4ff 0%, #2955b8 35%, #0d1c4a 70%, #050a1c 100%);
+  box-shadow: 0 0 60px 8px rgba(56, 140, 248, .35), inset -20px -30px 60px rgba(0, 0, 0, .6);
+  animation: intro-planet 4.2s cubic-bezier(.5, 0, .9, .4) forwards; }
+.intro-planet::after { content: ""; position: absolute; left: -22%; right: -22%; top: 44%; height: 14%; border-radius: 50%;
+  border: 3px solid rgba(190, 220, 255, .45); transform: rotate(-16deg); }
+@keyframes intro-planet { to { transform: translateY(70vh); } }
+.intro-ship { position: absolute; left: 50%; top: 14vh; width: min(150px, 18vh); display: flex; flex-direction: column; align-items: center; will-change: transform; }
+.intro-rocket { width: 100%; filter: drop-shadow(0 0 18px rgba(56, 189, 248, .25)); }
+.intro-rocket svg { display: block; width: 100%; height: auto; }
+.intro-coin { width: 76%; aspect-ratio: 1; perspective: 600px; margin-bottom: -4%; position: relative; z-index: 2; }
+.coin3d { position: relative; width: 100%; height: 100%; transform-style: preserve-3d; animation: coin-spin 1.5s linear infinite; }
+.intro.boost .coin3d { animation-duration: .45s; }
+.coin3d .face, .coin3d .edge { position: absolute; inset: 0; border-radius: 50%; }
+.coin3d .face { backface-visibility: hidden; }
+.coin3d .face svg { width: 100%; height: 100%; display: block; }
+.coin3d .front { transform: translateZ(4.6px); }
+.coin3d .back { transform: rotateY(180deg) translateZ(4.6px); }
+.coin3d .edge { background: radial-gradient(circle, #6b7484 0%, #8b95a5 60%, #b9c1cc 100%); }
+@keyframes coin-spin { to { transform: rotateY(360deg); } }
+.intro-halo { position: absolute; top: -10%; left: 50%; width: 120%; aspect-ratio: 1; transform: translateX(-50%); border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, rgba(255, 215, 120, .35) 0%, rgba(56, 189, 248, .18) 40%, transparent 70%); animation: intro-halo 1.2s ease-in-out infinite alternate; }
+@keyframes intro-halo { to { opacity: .55; transform: translateX(-50%) scale(1.12); } }
+.intro-title { position: absolute; left: 0; right: 0; bottom: 13vh; text-align: center; color: #fff; opacity: 0; transform: translateY(12px); transition: opacity .6s, transform .6s; pointer-events: none; }
+.intro.titled .intro-title { opacity: 1; transform: none; }
+.intro-title b { display: block; font-size: clamp(30px, 6vh, 56px); letter-spacing: .04em; font-weight: 800;
+  background: linear-gradient(90deg, #ffffff, #9fdcff 40%, #ff8a8f 80%); -webkit-background-clip: text; background-clip: text; color: transparent;
+  text-shadow: 0 0 30px rgba(56, 189, 248, .25); }
+.intro-title span { display: block; margin-top: 6px; font-size: 12px; letter-spacing: .38em; text-transform: uppercase; color: #9fb3d1; }
+.intro-skip { position: absolute; right: 22px; bottom: 20px; background: rgba(255, 255, 255, .08); color: #cfe3ff; border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: 99px; padding: 6px 14px; font: inherit; font-size: 12px; cursor: pointer; }
+.intro-skip:hover { background: rgba(255, 255, 255, .16); }

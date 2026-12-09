@@ -80,6 +80,7 @@ export default {
         ${chk('o-ticker', 'Price ticker in the title bar (FreiExchange + Biconomy, once a minute)', d.showTicker !== false)}
         ${chk('o-rail', 'Compact icon-only sidebar (Ctrl+B)', !!d.sidebarCollapsed)}
         ${chk('o-spark', 'Neon spark travelling around the window edge', d.borderSpark !== false)}
+        ${chk('o-intro', 'Rocket intro when the app starts', d.intro !== false)}
         <div class="field full"><label for="o-txurls">Third-party transaction URLs (one per line, %s = transaction ID)${tip('Shown as Explorer links in transaction details.')}</label><textarea id="o-txurls" class="mono" rows="4">${esc(d.txUrls)}</textarea></div>
         ${chk('o-snd', 'Ring a chime when a mining reward arrives', d.soundOnReward)}
         ${chk('o-sndshare', 'Soft tick for each accepted share', d.soundOnShare)}
@@ -105,7 +106,7 @@ export default {
       if (has('o-cc')) { s.walletOpts.coinControl = v('o-cc').checked; s.node.spendZeroConfChange = v('o-zeroconf').checked; s.walletOpts.psbtControls = v('o-psbt').checked; s.node.walletRbf = v('o-rbf').checked; s.walletOpts.confTarget = +v('o-target').value; s.walletOpts.unlockSeconds = num('o-unlock', 60); s.walletOpts.autoCreate = v('o-autocreate').checked; s.walletOpts.defaultName = v('o-defname').value.trim(); s.node.signer = v('o-signer').value.trim(); }
       if (has('o-upnp')) { s.node.upnp = v('o-upnp').checked; s.node.natpmp = v('o-natpmp').checked; s.node.listen = v('o-listen').checked; s.node.proxy = v('o-proxy').value.trim(); s.node.onion = v('o-onion').value.trim(); s.node.maxConnections = num('o-maxconn', 125); }
       if (has('o-tray')) { s.window.minimizeToTray = v('o-tray').checked; s.window.minimizeOnClose = v('o-closemin').checked; s.window.startMinimized = v('o-startmin').checked; }
-      if (has('o-scale')) { s.display.textScale = +v('o-scale').value; s.display.unit = v('o-unit').value; s.display.hideBalances = v('o-mask').checked; s.display.animations = v('o-anim').checked; s.display.txUrls = v('o-txurls').value; s.display.soundOnReward = v('o-snd').checked; s.display.soundOnShare = v('o-sndshare').checked; s.display.volume = +v('o-vol').value; s.display.showTicker = v('o-ticker').checked; s.display.sidebarCollapsed = v('o-rail').checked; s.display.borderSpark = v('o-spark').checked; }
+      if (has('o-scale')) { s.display.textScale = +v('o-scale').value; s.display.unit = v('o-unit').value; s.display.hideBalances = v('o-mask').checked; s.display.animations = v('o-anim').checked; s.display.txUrls = v('o-txurls').value; s.display.soundOnReward = v('o-snd').checked; s.display.soundOnShare = v('o-sndshare').checked; s.display.volume = +v('o-vol').value; s.display.showTicker = v('o-ticker').checked; s.display.sidebarCollapsed = v('o-rail').checked; s.display.borderSpark = v('o-spark').checked; s.display.intro = v('o-intro').checked; }
       if (has('o-chain')) { s.chain = v('o-chain').value; s.datadir = v('o-datadir').value.trim(); s.daemonPath = v('o-daemon').value.trim(); s.consoleEnabled = v('o-console').checked; }
     }
     function validate() {
