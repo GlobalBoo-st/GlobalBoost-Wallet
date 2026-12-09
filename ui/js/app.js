@@ -89,6 +89,8 @@ export function applyPrefs(s) {
   prefs.txUrls = (d.txUrls || '').split(/\r?\n/).map((x) => x.trim()).filter((x) => x.startsWith('https://'));
   $('#privacy').setAttribute('aria-pressed', String(prefs.hide));
   $('#app').classList.toggle('rail', !!d.sidebarCollapsed);
+  document.documentElement.classList.toggle('spark', d.borderSpark !== false);
+  document.documentElement.classList.toggle('no-anim', d.animations === false);
   $('#rail-toggle').setAttribute('aria-pressed', String(!!d.sidebarCollapsed));
   $('#rail-toggle').title = d.sidebarCollapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)';
 }

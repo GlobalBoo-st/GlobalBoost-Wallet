@@ -1360,6 +1360,78 @@ async fn node_force_restart(state: State<'_, AppState>) -> Result<String, String
     .await?
 }
 
+// ───────────────────────────────────────────── window size & place
+
+/// Latest normal (not minimized/maximized) geometry, kept in memory by window
+/// events and written to settings on exit, so the window thread never waits.
+static GEOM: Mutex<Option<settings::WinGeom>> = Mutex::new(None);
+
+/// A sensible first size: 1440×920 logical pixels, but never more than ~90 % of
+/// the screen it opens on, centred.
+fn fit_to_screen(w: &tauri::WebviewWindow) {
+    let Some(m) = w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten()) else { return };
+    let (sz, pos, scale) = (m.size(), m.position(), m.scale_factor());
+    let want_w = ((1440.0 * scale) as u32).min((sz.width as f64 * 0.9) as u32);
+    let want_h = ((920.0 * scale) as u32).min((sz.height as f64 * 0.88) as u32);
+    let min_w = (1000.0 * scale) as u32;
+    let min_h = (680.0 * scale) as u32;
+    let (ww, hh) = (want_w.max(min_w.min(sz.width)), want_h.max(min_h.min(sz.height)));
+    let _ = w.set_size(tauri::PhysicalSize::new(ww, hh));
+    let x = pos.x + (sz.width as i32 - ww as i32) / 2;
+    let y = pos.y + (sz.height as i32 - hh as i32) / 2;
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y.max(pos.y)));
+}
+
+/// Restore the saved geometry if its title bar is still on one of the screens;
+/// otherwise fit to the current screen.
+fn restore_geometry(w: &tauri::WebviewWindow, g: Option<settings::WinGeom>) {
+    let monitors = w.available_monitors().unwrap_or_default();
+    let visible = g.filter(|g| g.width >= 600 && g.height >= 400).filter(|g| {
+        monitors.iter().any(|m| {
+            let (p, s) = (m.position(), m.size());
+            // the top-left 200×40 px (title bar) must be on this screen
+            g.x + 200 > p.x && g.x < p.x + s.width as i32 && g.y + 40 > p.y && g.y < p.y + s.height as i32
+        })
+    });
+    match visible {
+        Some(g) => {
+            // never larger than the screen it's on
+            let m = monitors.iter().find(|m| {
+                let (p, s) = (m.position(), m.size());
+                g.x >= p.x - 50 && g.x < p.x + s.width as i32 && g.y >= p.y - 50 && g.y < p.y + s.height as i32
+            });
+            let (mw, mh) = m.map(|m| (m.size().width, m.size().height)).unwrap_or((g.width, g.height));
+            let _ = w.set_size(tauri::PhysicalSize::new(g.width.min(mw), g.height.min(mh)));
+            let _ = w.set_position(tauri::PhysicalPosition::new(g.x, g.y));
+            *GEOM.lock().unwrap() = Some(settings::WinGeom { maximized: false, ..g });
+            if g.maximized {
+                let _ = w.maximize();
+            }
+        }
+        None => fit_to_screen(w),
+    }
+}
+
+/// Window moved/resized: remember the normal geometry (never blocks).
+fn track_geometry(window: &tauri::Window) {
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let maximized = window.is_maximized().unwrap_or(false);
+    let Ok(mut g) = GEOM.try_lock() else { return };
+    if maximized {
+        if let Some(prev) = g.as_mut() {
+            prev.maximized = true;
+        }
+        return;
+    }
+    if let (Ok(p), Ok(s)) = (window.outer_position(), window.outer_size()) {
+        if p.x > -10_000 && p.y > -10_000 {
+            *g = Some(settings::WinGeom { x: p.x, y: p.y, width: s.width, height: s.height, maximized: false });
+        }
+    }
+}
+
 // ───────────────────────────────────────────── diagnostics
 
 /// UI errors (window.onerror) go to app.log.
@@ -1448,6 +1520,7 @@ pub fn run() {
                 settings.wallet
             ));
             let start_hidden = settings.window.start_minimized || std::env::args().any(|a| a == "--minimized");
+            let geometry = settings.window.geometry;
             let state = AppState {
                 miner: MinerRt::new(app.handle().clone()),
                 node: Arc::new(Mutex::new(NodeRuntime::new(chain, datadir, daemon, app_auth))),
@@ -1477,14 +1550,20 @@ pub fn run() {
             if let Err(e) = build_tray(app) {
                 eprintln!("tray unavailable: {e}");
             }
-            if start_hidden {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.hide();
+            if let Some(w) = app.get_webview_window("main") {
+                // Size and place the window for this screen before showing it.
+                restore_geometry(&w, geometry);
+                if !start_hidden {
+                    let _ = w.show();
+                    let _ = w.set_focus();
                 }
             }
             Ok(())
         })
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)) {
+                track_geometry(window);
+            }
             let Some(st) = window.app_handle().try_state::<AppState>() else { return };
             // This runs on the window thread: never wait for a lock here.
             let Ok(opts) = st.settings.try_lock().map(|s| s.window.clone()) else { return };
@@ -1540,6 +1619,11 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 applog::log("exit");
                 if let Some(st) = app.try_state::<AppState>() {
+                    // remember where the window was
+                    if let (Some(g), Ok(mut s)) = (*GEOM.lock().unwrap(), st.settings.try_lock()) {
+                        s.window.geometry = Some(g);
+                        let _ = s.save(&st.settings_path);
+                    }
                     st.miner.shutdown();
                     let stop_node = st.settings.lock().unwrap().stop_node_on_exit;
                     // Ask the node to shut down and return at once: it finishes flushing

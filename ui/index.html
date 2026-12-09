@@ -44,6 +44,13 @@
       <span id="sb-sync">—</span><span class="grow"></span><span id="sb-miner" class="clickable"></span><span id="sb-lock" class="clickable"></span><span id="sb-wallet" class="clickable"></span><span id="sb-chain">MAIN</span>
     </footer>
   </div>
+  <svg class="spark-frame" id="spark-frame" aria-hidden="true">
+    <defs><filter id="spark-glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+    <rect class="edge" pathLength="1000"/>
+    <rect class="tail" pathLength="1000"/>
+    <rect class="head" pathLength="1000" filter="url(#spark-glow)"/>
+  </svg>
+  <div class="rz" aria-hidden="true"><i data-rz="North"></i><i data-rz="South"></i><i data-rz="West"></i><i data-rz="East"></i><i data-rz="NorthWest"></i><i data-rz="NorthEast"></i><i data-rz="SouthWest"></i><i data-rz="SouthEast"></i></div>
   <div class="toasts" id="toasts" aria-live="polite"></div>
   <div class="modal-back" id="modal-back"></div>
 </body>

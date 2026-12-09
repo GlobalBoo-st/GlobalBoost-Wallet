@@ -29,7 +29,7 @@ export function createMock() {
     animations: true, consoleVisible: false, consoleEnabled: false, firstRunDone: true,
     node: { pruneMb: 0, dbcacheMb: 450, par: 0, listen: true, upnp: false, natpmp: false, proxy: '', onion: '', maxConnections: 125, spendZeroConfChange: true, walletRbf: true, signer: '' },
     window: { minimizeToTray: false, minimizeOnClose: false, startOnLogin: false, startMinimized: false },
-    display: { unit: 'BSTY', textScale: 1.12, hideBalances: false, txUrls: 'https://bstyexplorer.globalboost.info/tx/%s\nhttps://xxplorer.globalboo.st/tx/%s', animations: true, soundOnReward: true, soundOnShare: false, volume: 0.7, showTicker: true, sidebarCollapsed: false },
+    display: { unit: 'BSTY', textScale: 1.12, hideBalances: false, txUrls: 'https://bstyexplorer.globalboost.info/tx/%s\nhttps://xxplorer.globalboo.st/tx/%s', animations: true, soundOnReward: true, soundOnShare: false, volume: 0.7, showTicker: true, sidebarCollapsed: false, borderSpark: true },
     walletOpts: { coinControl: false, psbtControls: false, unlockSeconds: 60, confTarget: 6, autoCreate: true, defaultName: 'BSTY_Wallet' },
     requests: [],
     progress: { shares: 0, blocks: 0, miningSeconds: 0, hashes: 0, achievements: {} },

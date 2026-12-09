@@ -5,9 +5,28 @@ import { $, esc, toast } from './util.js';
 // ── window buttons (frameless window) ───────────────────────
 export function initWindowControls(isMock) {
   const app = $('#app');
-  if (isMock) { app.classList.add('browser'); return; }
+  const root = document.documentElement;
+  root.classList.add('framed');
+  // Narrow window → icon rail; short window → compact heights. Re-checked on every resize.
+  const fit = () => {
+    root.classList.toggle('short', innerHeight < 760);
+    app.classList.toggle('auto-rail', innerWidth < 1150);
+  };
+  addEventListener('resize', fit); fit();
+  document.addEventListener('fullscreenchange', () => root.classList.toggle('fullscreen', !!document.fullscreenElement));
+  if (isMock) { app.classList.add('browser'); root.classList.add('browser'); return; }
   const win = window.__TAURI__?.window?.getCurrentWindow?.();
-  if (!win) { app.classList.add('browser'); return; }
+  if (!win) { app.classList.add('browser'); root.classList.add('browser'); return; }
+  const syncMax = async () => { try { root.classList.toggle('maximized', await win.isMaximized()); } catch { /* ignore */ } };
+  syncMax();
+  win.onResized?.(() => syncMax());
+  // Frameless window: drag the edges and corners to resize.
+  document.querySelectorAll('.rz [data-rz]').forEach((h) => h.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    win.startResizeDragging(h.dataset.rz).catch(() => {});
+  }));
+
   $('#win-ctl').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-win]'); if (!b) return;
     try {

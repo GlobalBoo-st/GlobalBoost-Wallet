@@ -13,14 +13,16 @@
         "label": "main",
         "title": "GlobalBoost",
         "width": 1320,
-        "height": 880,
-        "minWidth": 1000,
-        "minHeight": 720,
-        "backgroundColor": "#080B10",
+        "height": 860,
+        "minWidth": 960,
+        "minHeight": 640,
         "dragDropEnabled": false,
         "center": true,
         "decorations": false,
-        "shadow": true
+        "shadow": false,
+        "transparent": true,
+        "visible": false,
+        "resizable": true
       }
     ],
     "security": {

@@ -140,6 +140,18 @@ pub struct WindowOptions {
     pub minimize_on_close: bool,
     pub start_on_login: bool,
     pub start_minimized: bool,
+    /// Last window size and place (physical pixels), restored if still on a screen.
+    pub geometry: Option<WinGeom>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WinGeom {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
 }
 
 impl Default for WindowOptions {
@@ -149,6 +161,7 @@ impl Default for WindowOptions {
             minimize_on_close: false,
             start_on_login: false,
             start_minimized: false,
+            geometry: None,
         }
     }
 }
@@ -172,6 +185,8 @@ pub struct DisplayOptions {
     pub show_ticker: bool,
     /// Sidebar shrunk to an icon rail.
     pub sidebar_collapsed: bool,
+    /// Neon spark that travels around the window edge.
+    pub border_spark: bool,
 }
 
 impl Default for DisplayOptions {
@@ -187,6 +202,7 @@ impl Default for DisplayOptions {
             volume: 0.7,
             show_ticker: true,
             sidebar_collapsed: false,
+            border_spark: true,
         }
     }
 }
