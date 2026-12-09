@@ -130,9 +130,23 @@ with sync_playwright() as p:
 
     # ── rocket intro ──────────────────────────────────────────────────
     check(pg.locator(".intro").count() == 0, "intro is skipped under automation")
+    # run the intro under the app's real Content-Security-Policy (as in the Tauri build)
+    import json as _json, pathlib as _pl
+    csp = _json.loads((_pl.Path(__file__).resolve().parent.parent / "src-tauri/tauri.conf.json").read_text())["app"]["security"]["csp"]
     pg2 = b.new_page(viewport={"width": 1100, "height": 720})
-    pg2.goto(URL + ("&" if "?" in URL else "?") + "intro=1"); pg2.wait_for_timeout(1200)
+    csp_errors = []
+    pg2.on("console", lambda m: ("Content Security Policy" in m.text or "Refused to" in m.text) and csp_errors.append(m.text))
+    pg2.on("requestfailed", lambda r: csp_errors.append("failed " + r.url))
+    pg2.on("response", lambda r: r.status >= 400 and csp_errors.append(f"{r.status} {r.url}"))
+    def _with_csp(route):
+        resp = route.fetch()
+        route.fulfill(response=resp, headers={**resp.headers, "content-security-policy": csp})
+    pg2.route("**/index.html*", _with_csp)
+    pg2.goto(URL + ("&" if "?" in URL else "?") + "intro=1"); pg2.wait_for_timeout(1500)
     check(pg2.locator(".intro .coin3d .face").count() == 2 and pg2.locator(".intro-rocket svg").count() == 1, "intro shows the G coin on the rocket")
+    imgs = pg2.evaluate("[...document.querySelectorAll('.intro .coin-logo')].map(i => [i.complete, i.naturalWidth])")
+    check(len(imgs) == 2 and all(c and w > 0 for c, w in imgs), f"coin logo image loads under the app CSP ({imgs})")
+    check(not [e for e in csp_errors if "intro" in e or "logo" in e or "Refused" in e], f"no CSP or missing-file errors in the intro ({csp_errors[:3]})")
     pg2.keyboard.press("Space"); pg2.wait_for_timeout(600)
     check(pg2.locator(".intro").count() == 0, "any key skips the intro")
     pg2.close()
