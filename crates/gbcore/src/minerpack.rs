@@ -7,8 +7,9 @@
 use crate::sha256::sha256;
 
 pub const VERSION: &str = "cpuminer-opt 26.1";
-/// Official release asset (public GitHub, no sign-in needed).
-pub const URL: &str = "https://github.com/JayDDee/cpuminer-opt/releases/download/v26.1/cpuminer-opt-26.1-windows.zip";
+/// Official JayDDee release zip, mirrored unchanged on GlobalBoo-st/CPU_Miner_JayDee
+/// (public GitHub, no sign-in needed). The SHA-256 below is the official one.
+pub const URL: &str = "https://github.com/GlobalBoo-st/CPU_Miner_JayDee/releases/download/v26.1/cpuminer-opt-26.1-windows.zip";
 pub const SHA256: &str = "caf59deb12831e40475c5245a76bf42f9ba2ff620065be5386b80ec55c998e9c";
 /// The archive is about 13 MB; anything far larger isn't it.
 pub const MAX_BYTES: usize = 100 * 1024 * 1024;
