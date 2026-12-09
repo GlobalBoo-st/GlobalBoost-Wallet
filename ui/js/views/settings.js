@@ -1,6 +1,6 @@
 // Settings (Qt Options dialog parity: Main, Wallet, Network, Window, Display)
 // plus Sound and Advanced. Node options apply when the node next starts.
-import { $, esc, tip, ask } from '../util.js';
+import { $, esc, tip, ask, validWalletName } from '../util.js';
 import { ring } from '../celebrate.js';
 import { isMock } from '../backend.js';
 
@@ -39,6 +39,8 @@ export default {
         ${chk('o-rbf', 'Allow fee bumping by default (Replace-By-Fee)', n.walletRbf)}
         <div class="field"><label for="o-target">Default confirmation target</label><select id="o-target">${[2, 6, 12, 24, 144, 1008].map((b) => `<option value="${b}" ${wo.confTarget === b ? 'selected' : ''}>${b} blocks</option>`).join('')}</select></div>
         <div class="field"><label for="o-unlock">Unlock duration for one-off actions (seconds)</label><input id="o-unlock" class="mono" type="number" min="10" max="600" value="${wo.unlockSeconds}"></div>
+        ${chk('o-autocreate', 'Create a wallet automatically if none exists', wo.autoCreate !== false, 'When the node starts and there is no wallet at all, one is created and opened for you.')}
+        ${fld('o-defname', 'Name for new wallets', wo.defaultName ?? 'BSTY_Wallet', 'Used for the automatic wallet and suggested in Create wallet. Rename existing wallets on the Wallets page.', 'maxlength="64"')}
         ${fld('o-signer', 'External signer script (HWI)', n.signer, 'Full path to hwi.exe to use a hardware wallet. Restart the node after changing.', 'class="mono" placeholder="C:\\\\tools\\\\hwi.exe"')}
         </div>`;
       if (tab === 'network') f.innerHTML = `<div class="settings-grid">
@@ -82,7 +84,7 @@ export default {
       const f = el('st-form'); const v = (id) => $('#' + id, f); const s = draft;
       const has = (id) => !!v(id);
       if (has('o-login')) { s.window.startOnLogin = v('o-login').checked; s.autoStartNode = v('o-autonode').checked; s.stopNodeOnExit = v('o-stopexit').checked; s.node.pruneMb = Math.round((+v('o-prune').value || 0) * 1000); s.node.dbcacheMb = +v('o-dbcache').value || 450; s.node.par = +v('o-par').value || 0; }
-      if (has('o-cc')) { s.walletOpts.coinControl = v('o-cc').checked; s.node.spendZeroConfChange = v('o-zeroconf').checked; s.walletOpts.psbtControls = v('o-psbt').checked; s.node.walletRbf = v('o-rbf').checked; s.walletOpts.confTarget = +v('o-target').value; s.walletOpts.unlockSeconds = +v('o-unlock').value || 60; s.node.signer = v('o-signer').value.trim(); }
+      if (has('o-cc')) { s.walletOpts.coinControl = v('o-cc').checked; s.node.spendZeroConfChange = v('o-zeroconf').checked; s.walletOpts.psbtControls = v('o-psbt').checked; s.node.walletRbf = v('o-rbf').checked; s.walletOpts.confTarget = +v('o-target').value; s.walletOpts.unlockSeconds = +v('o-unlock').value || 60; s.walletOpts.autoCreate = v('o-autocreate').checked; s.walletOpts.defaultName = v('o-defname').value.trim(); s.node.signer = v('o-signer').value.trim(); }
       if (has('o-upnp')) { s.node.upnp = v('o-upnp').checked; s.node.natpmp = v('o-natpmp').checked; s.node.listen = v('o-listen').checked; s.node.proxy = v('o-proxy').value.trim(); s.node.onion = v('o-onion').value.trim(); s.node.maxConnections = +v('o-maxconn').value || 125; }
       if (has('o-tray')) { s.window.minimizeToTray = v('o-tray').checked; s.window.minimizeOnClose = v('o-closemin').checked; s.window.startMinimized = v('o-startmin').checked; }
       if (has('o-scale')) { s.display.textScale = +v('o-scale').value; s.display.unit = v('o-unit').value; s.display.hideBalances = v('o-mask').checked; s.display.animations = v('o-anim').checked; s.display.txUrls = v('o-txurls').value; s.display.soundOnReward = v('o-snd').checked; s.display.soundOnShare = v('o-sndshare').checked; s.display.volume = +v('o-vol').value; s.display.showTicker = v('o-ticker').checked; s.display.sidebarCollapsed = v('o-rail').checked; }
@@ -97,6 +99,7 @@ export default {
       if (n.onion && !hp.test(n.onion)) errs.push('Tor proxy must look like host:port.');
       if (n.signer && !/^([A-Za-z]:\\|\/)/.test(n.signer)) errs.push('External signer must be a full path.');
       if (draft.display.txUrls.split(/\r?\n/).some((u) => u.trim() && (!u.trim().startsWith('https://') || !u.includes('%s')))) errs.push('Each transaction URL must start with https:// and contain %s.');
+      if (draft.walletOpts.defaultName != null && !validWalletName(draft.walletOpts.defaultName)) errs.push('Wallet name: use 1–64 letters, digits, spaces, _ - or . (no leading or trailing dot/space).');
       return errs;
     }
     root.querySelector('.tabs').addEventListener('click', (e) => {

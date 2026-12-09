@@ -192,3 +192,8 @@ export async function passphraseIfNeeded(rpc, purpose = 'continue') {
   const r = await ask({ title: 'Wallet passphrase', body: `Your wallet is encrypted. Enter the passphrase to ${esc(purpose)}. It unlocks the wallet for this action only and is never stored.`, ok: 'Unlock', input: { label: 'Passphrase', type: 'password' } });
   return r ? r.value : null;
 }
+
+/** Same rule as gbcore::rpc::valid_wallet_name: safe as a folder name everywhere. */
+export function validWalletName(n) {
+  return typeof n === 'string' && /^[A-Za-z0-9 _.-]{1,64}$/.test(n) && !/^[. ]|[. ]$|\.\./.test(n) && !/^(con|prn|aux|nul|com1|lpt1)$/i.test(n);
+}

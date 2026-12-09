@@ -202,11 +202,22 @@ pub struct WalletOptions {
     pub unlock_seconds: u32,
     /// Default confirmation target for fee estimation.
     pub conf_target: u32,
+    /// Create a wallet automatically when the node has none at all.
+    pub auto_create: bool,
+    /// Name for that wallet (and the default in "Create wallet").
+    pub default_name: String,
 }
 
 impl Default for WalletOptions {
     fn default() -> Self {
-        WalletOptions { coin_control: false, psbt_controls: false, unlock_seconds: 60, conf_target: 6 }
+        WalletOptions {
+            coin_control: false,
+            psbt_controls: false,
+            unlock_seconds: 60,
+            conf_target: 6,
+            auto_create: true,
+            default_name: "BSTY_Wallet".into(),
+        }
     }
 }
 

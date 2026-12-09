@@ -5,7 +5,7 @@
 //                     → static poster frame when animations are off,
 //                       prefers-reduced-motion is set, or the page is hidden.
 // State changes cross-fade over 420 ms; static mode hard-cuts.
-// The rAF loop runs only while visible; 30 fps when live, 12 fps when calm.
+// The rAF loop runs only while visible; 60 fps when live, 20 fps when calm.
 
 const VISUAL = { idle: 'idle', starting: 'dispatch', dispatch: 'dispatch', mining: 'active', accepted: 'accepted', paused: 'paused', stopped: 'stopped', error: 'error' };
 const LABEL = { idle: 'IDLE', dispatch: 'WORK DISPATCHED', active: 'ACTIVE MINING', accepted: 'SHARE ACCEPTED', paused: 'PAUSED', stopped: 'STOPPED', error: 'ERROR' };
@@ -115,7 +115,7 @@ export class Stage {
     this.raf = 0;
     if (!this.canvas.isConnected) return;
     const calm = ['idle', 'stopped', 'paused'].includes(this.cur) && ts - this.fadeStart > FADE_MS;
-    if (ts - this.lastFrame >= (calm ? 1000 / 12 : 1000 / 30) - 2) { this.lastFrame = ts; this.draw(ts); }
+    if (ts - this.lastFrame >= (calm ? 1000 / 20 : 1000 / 60) - 2) { this.lastFrame = ts; this.draw(ts); }
     this.schedule();
   }
   destroy() {
@@ -133,8 +133,6 @@ export class Stage {
     if (!w) return;
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = t.console; ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = rgba(t.muted, 0.07);
-    for (let y = 14; y < h; y += 18) for (let x = 14; x < w; x += 18) { ctx.beginPath(); ctx.arc(x, y, 0.9, 0, 7); ctx.fill(); }
 
     const live = this.animated;
     const sc = live
@@ -144,6 +142,10 @@ export class Stage {
     const ease = 1 - Math.pow(1 - blend, 3);
     if (ease < 1) this.paintVisual(this.prev, sc, 1 - ease);
     this.paintVisual(this.cur, sc, ease);
+    const dt = live ? Math.min(0.1, Math.max(0, (ts - (this._lastDraw || ts)) / 1000)) : 0;
+    this._lastDraw = ts;
+    if (live) this.stepParticles(dt); else this.parts = [];
+    if (this._readout) { ctx.save(); ctx.globalAlpha = ease; this._readout(); ctx.restore(); this._readout = null; }
     this.paintChrome(ts);
   }
 
@@ -160,43 +162,149 @@ export class Stage {
     ctx.restore();
   }
 
-  paintProcedural(v, sc) {
-    const { ctx, t } = this;
-    const ac = this.accent(v);
+  // ── particles (bursts on shares / blocks), stepped once per frame ──
+  burst(x, y, color, n, speed, life, gravity = 40) {
+    if (!this.animated) return;
+    this.parts ||= [];
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, sp = speed * (0.35 + Math.random() * 0.75);
+      this.parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life, age: 0, color, g: gravity, r: 1 + Math.random() * 1.8 });
+    }
+    if (this.parts.length > 700) this.parts.splice(0, this.parts.length - 700);
+  }
+  stepParticles(dt) {
+    const ctx = this.ctx;
+    if (!this.parts?.length) return;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    this.parts = this.parts.filter((p) => {
+      p.age += dt; if (p.age >= p.life) return false;
+      p.vx *= 0.985; p.vy = p.vy * 0.985 + p.g * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+      const k = 1 - p.age / p.life;
+      ctx.fillStyle = rgba(p.color, k);
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r * (0.6 + k), 0, 7); ctx.fill();
+      ctx.strokeStyle = rgba(p.color, k * 0.5); ctx.lineWidth = p.r * 0.8;
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.05, p.y - p.vy * 0.05); ctx.stroke();
+      return true;
+    });
+    ctx.restore();
+  }
+
+  geometry() {
     const r = { l: 16, t: 34, w: this.w - 32, h: this.h - 64 };
     const R = Math.max(22, Math.min(r.w * 0.62, r.h) * 0.24);
     const cx = r.l + r.w / 2 + R * 0.55, cy = r.t + r.h / 2;
-    const pool = { x: r.l + Math.max(28, (cx - r.l) * 0.18), y: cy };
-    const ringR = R * 1.55;
+    return { r, R, cx, cy, ringR: R * 1.55, pool: { x: r.l + Math.max(28, (cx - r.l) * 0.18), y: cy } };
+  }
+
+  // Stars and hash-rain columns are generated once per size so frames stay cheap.
+  scenery() {
+    const key = `${this.w}x${this.h}`;
+    if (this._sceneKey === key) return this._scene;
+    let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const stars = Array.from({ length: Math.round(this.w * this.h / 2600) }, () => ({ x: rnd() * this.w, y: rnd() * this.h, z: 0.2 + rnd() * 0.8, tw: rnd() * 6.28 }));
+    const cols = Array.from({ length: Math.ceil(this.w / 16) }, (_, i) => ({ x: 8 + i * 16, off: rnd() * 400, sp: 0.6 + rnd() * 0.9, chars: Array.from({ length: 24 }, () => '0123456789abcdef'[(rnd() * 16) | 0]) }));
+    this._sceneKey = key; this._scene = { stars, cols };
+    return this._scene;
+  }
+
+  paintBackdrop(v, sc, ac) {
+    const { ctx, t, w, h } = this;
+    const { cx, cy, R } = this.geometry();
+    const moving = v === 'active' || v === 'accepted' || v === 'dispatch';
+    const speed = moving ? 1 + Math.log10(1 + this.hashrate / 500) : 0.15;
+    const { stars, cols } = this.scenery();
+    // accent nebula behind the core
+    const neb = ctx.createRadialGradient(cx, cy, R * 0.2, cx, cy, Math.max(w, h) * 0.75);
+    neb.addColorStop(0, rgba(ac, v === 'idle' || v === 'stopped' ? 0.10 : 0.22)); neb.addColorStop(0.45, rgba(ac, 0.05)); neb.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = neb; ctx.fillRect(0, 0, w, h);
+    // drifting starfield (parallax by depth, faster with hashrate)
+    for (const s of stars) {
+      const x = ((s.x - sc.t * 14 * speed * s.z) % w + w) % w;
+      const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(sc.t * 2 + s.tw));
+      ctx.fillStyle = rgba(s.z > 0.75 ? t.brand : t.text, 0.12 + 0.45 * s.z * tw);
+      ctx.fillRect(x, s.y, s.z * 1.6, s.z * 1.6);
+      if (moving && s.z > 0.85) { ctx.fillStyle = rgba(t.brand, 0.12 * s.z); ctx.fillRect(x, s.y + 0.4, 10 * speed * s.z, 0.8); }
+    }
+    // hash rain while mining
+    if (v === 'active' || v === 'accepted') {
+      ctx.font = `10px ${t.mono}`; ctx.textAlign = 'center';
+      for (const c of cols) {
+        const head = (c.off + sc.t * 42 * c.sp * speed) % (h + 240) - 120;
+        for (let k = 0; k < 9; k++) {
+          const y = head - k * 12; if (y < 30 || y > h - 26) continue;
+          const dx = c.x - cx, dy = y - cy; if (dx * dx + dy * dy < (R * 2.2) ** 2) continue;
+          ctx.fillStyle = rgba(k === 0 ? t.text : ac, k === 0 ? 0.35 : 0.16 * (1 - k / 9));
+          ctx.fillText(c.chars[(k + Math.floor(sc.t * 6 * c.sp)) % 24], c.x, y);
+        }
+      }
+    }
+    // perspective grid floor
+    const hz = h * 0.72, vp = cx;
+    ctx.save(); ctx.beginPath(); ctx.rect(0, hz, w, h - hz); ctx.clip();
+    const fl = ctx.createLinearGradient(0, hz, 0, h); fl.addColorStop(0, rgba(ac, 0)); fl.addColorStop(1, rgba(ac, 0.08));
+    ctx.fillStyle = fl; ctx.fillRect(0, hz, w, h - hz);
+    ctx.strokeStyle = rgba(ac, 0.16); ctx.lineWidth = 1;
+    for (let i = -14; i <= 14; i++) { ctx.beginPath(); ctx.moveTo(vp + i * 8, hz); ctx.lineTo(vp + i * 90, h); ctx.stroke(); }
+    const ph = (sc.t * 0.6 * speed) % 1;
+    for (let k = 0; k < 8; k++) {
+      const z = (k + ph) / 8; const y = hz + (h - hz) * z * z;
+      ctx.strokeStyle = rgba(ac, 0.05 + 0.18 * z); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  paintProcedural(v, sc) {
+    const { ctx, t } = this;
+    const ac = this.accent(v);
+    const { R, cx, cy, ringR, pool } = this.geometry();
     const n = Math.max(4, Math.min(32, this.threads));
     const tt = sc.t;
     const moving = v === 'dispatch' || v === 'active' || v === 'accepted';
     const calm = v === 'idle' || v === 'stopped';
+    const gold = '#FACC15';
+    const solved = v === 'accepted' && this.blockSolved;
+    const core = solved ? gold : ac;
 
-    // link pool/node -> block
+    this.paintBackdrop(v, sc, core);
+
+    // fiber link pool/node -> block: a gentle arc with travelling light packets
     const a = { x: pool.x + 12, y: cy }, b = { x: cx - ringR - 6, y: cy };
-    ctx.lineWidth = 1.4; ctx.strokeStyle = rgba(ac, calm ? 0.25 : 0.55);
+    const mid = { x: (a.x + b.x) / 2, y: cy - Math.min(40, (b.x - a.x) * 0.18) };
+    const at = (p) => ({ x: (1 - p) ** 2 * a.x + 2 * (1 - p) * p * mid.x + p * p * b.x, y: (1 - p) ** 2 * a.y + 2 * (1 - p) * p * mid.y + p * p * b.y });
+    ctx.lineWidth = 1.4; ctx.strokeStyle = rgba(ac, calm ? 0.25 : 0.5);
     ctx.setLineDash(v === 'dispatch' || v === 'error' || v === 'idle' ? [5, 4] : []);
     ctx.lineDashOffset = v === 'dispatch' && this.animated ? -tt * 14 : 0;
-    ctx.beginPath();
     if (v === 'error') {
-      const mx = (a.x + b.x) / 2;
-      ctx.moveTo(a.x, a.y); ctx.lineTo(mx - 10, cy); ctx.moveTo(mx + 10, cy); ctx.lineTo(b.x, b.y); ctx.stroke();
-      ctx.setLineDash([]); ctx.strokeStyle = ac; ctx.lineWidth = 1.6; ctx.beginPath();
-      ctx.moveTo(mx - 5, cy - 5); ctx.lineTo(mx + 5, cy + 5); ctx.moveTo(mx - 5, cy + 5); ctx.lineTo(mx + 5, cy - 5);
-    } else { ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); }
-    ctx.stroke(); ctx.setLineDash([]);
+      // severed link, sparking at the break
+      const p1 = at(0.42), p2 = at(0.58);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo((a.x + p1.x) / 2, p1.y, p1.x, p1.y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(p2.x, p2.y); ctx.quadraticCurveTo((p2.x + b.x) / 2, p2.y, b.x, b.y); ctx.stroke();
+      ctx.setLineDash([]); ctx.strokeStyle = ac; ctx.lineWidth = 1.6; const m = at(0.5);
+      ctx.beginPath(); ctx.moveTo(m.x - 5, m.y - 5); ctx.lineTo(m.x + 5, m.y + 5); ctx.moveTo(m.x - 5, m.y + 5); ctx.lineTo(m.x + 5, m.y - 5); ctx.stroke();
+      if (this.animated && Math.random() < 0.25) this.burst(m.x, m.y, t.danger, 2, 60, 0.4, 120);
+    } else {
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(mid.x, mid.y, b.x, b.y); ctx.stroke();
+    }
+    ctx.setLineDash([]);
     if (moving) {
-      const k = v === 'dispatch' ? 3 : 2;
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      const k = v === 'dispatch' ? 4 : 3;
       for (let i = 0; i < k; i++) {
-        const ph = ((tt * (v === 'dispatch' ? 0.9 : 0.5) + i / k) % 1 + 1) % 1;
-        ctx.fillStyle = rgba(ac, 0.9 * Math.sin(ph * Math.PI));
-        ctx.fillRect(a.x + (b.x - a.x) * ph - 3, cy - 2, 6, 4);
+        const ph = ((tt * (v === 'dispatch' ? 0.9 : 0.55) + i / k) % 1 + 1) % 1;
+        for (let tr = 0; tr < 6; tr++) {
+          const q = Math.max(0, ph - tr * 0.018), p = at(q);
+          ctx.fillStyle = rgba(ac, (0.9 - tr * 0.14) * Math.sin(ph * Math.PI));
+          ctx.beginPath(); ctx.arc(p.x, p.y, 3 - tr * 0.35, 0, 7); ctx.fill();
+        }
       }
-      if (sc.work >= 0 && sc.work < 0.9) {
-        const ph = sc.work / 0.9; ctx.fillStyle = rgba(t.brand, 1 - ph);
-        ctx.beginPath(); ctx.arc(a.x + (b.x - a.x) * ph, cy, 4, 0, 7); ctx.fill();
+      if (sc.work >= 0 && sc.work < 0.9) { // new work: a bright comet
+        const ph = sc.work / 0.9;
+        for (let tr = 0; tr < 10; tr++) {
+          const p = at(Math.max(0, ph - tr * 0.025));
+          ctx.fillStyle = rgba(t.brand, (1 - ph) * (1 - tr / 10)); ctx.beginPath(); ctx.arc(p.x, p.y, 6 - tr * 0.5, 0, 7); ctx.fill();
+        }
       }
+      ctx.restore();
     }
     // pool node
     ctx.fillStyle = t.panel; ctx.strokeStyle = rgba(ac, 0.8); ctx.lineWidth = 1.2;
@@ -206,9 +314,21 @@ export class Stage {
     ctx.font = `9px ${t.mono}`; ctx.fillStyle = t.muted; ctx.textAlign = 'center';
     ctx.fillText(this.endpoint, pool.x, cy + 27);
 
-    // thread ring
+    // god rays when a block is solved
+    if (solved) {
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.translate(cx, cy); ctx.rotate(tt * 0.4);
+      for (let i = 0; i < 12; i++) {
+        ctx.rotate(Math.PI / 6);
+        const g = ctx.createLinearGradient(0, 0, 0, -R * 4.5); g.addColorStop(0, rgba(gold, 0.28)); g.addColorStop(1, rgba(gold, 0));
+        ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(-R * 0.12, 0); ctx.lineTo(R * 0.12, 0); ctx.lineTo(R * 0.5, -R * 4.5); ctx.lineTo(-R * 0.5, -R * 4.5); ctx.closePath(); ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // thread ring: one glowing segment per CPU thread + an equaliser spike showing its effort
     const rot = v === 'active' || v === 'accepted' ? tt * (18 + 30 * Math.log10(1 + this.hashrate / 1000)) : 0;
     const step = 360 / n, span = step * 0.68, sweep = Math.floor(tt * 9) % n;
+    ctx.save(); if (!calm) ctx.globalCompositeOperation = 'lighter';
     for (let i = 0; i < n; i++) {
       let lvl;
       if (v === 'dispatch') lvl = Math.max(0.12, 1 - (((i - sweep) % n + n) % n) / (n * 0.4));
@@ -220,57 +340,112 @@ export class Stage {
       const s0 = (i * step + rot - span / 2 - 90) * Math.PI / 180;
       ctx.beginPath(); ctx.arc(cx, cy, ringR, s0, s0 + span * Math.PI / 180);
       if (v === 'paused' || v === 'stopped') { ctx.strokeStyle = rgba(ac, 0.45); ctx.lineWidth = 1.2; ctx.lineCap = 'butt'; }
-      else { ctx.strokeStyle = rgba(ac, lvl); ctx.lineWidth = Math.max(3, R * 0.12); ctx.lineCap = 'butt'; }
+      else { ctx.strokeStyle = rgba(core, lvl); ctx.lineWidth = Math.max(3, R * 0.12); ctx.lineCap = 'round'; }
       ctx.stroke();
-    }
-    ctx.strokeStyle = t.border; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.arc(cx, cy, ringR + R * 0.16, 0, 7); ctx.stroke();
-
-    // nonce particles
-    if (v === 'active' || v === 'accepted') {
-      for (let i = 0; i < 22; i++) {
-        const ph = ((tt * 0.32 + i / 22) % 1 + 1) % 1;
-        const ang = i * 2.399963 + tt * (0.5 + (i % 3) * 0.2);
-        const rr = ringR * 1.05 - ph * (ringR - R * 0.95);
-        ctx.fillStyle = rgba(ac, 0.75 * Math.sin(ph * Math.PI));
-        ctx.beginPath(); ctx.arc(cx + rr * Math.cos(ang), cy + rr * Math.sin(ang), 1.6, 0, 7); ctx.fill();
+      if (v === 'active' || v === 'accepted') {
+        const mid2 = s0 + span * Math.PI / 360;
+        const e = 0.5 + 0.5 * Math.sin(tt * 7.3 + i * 1.9) * Math.sin(tt * 3.1 + i * 0.6);
+        const len = R * (0.12 + 0.42 * e);
+        const r0 = ringR + R * 0.14;
+        ctx.strokeStyle = rgba(core, 0.25 + 0.5 * e); ctx.lineWidth = Math.max(2, R * 0.05);
+        ctx.beginPath(); ctx.moveTo(cx + r0 * Math.cos(mid2), cy + r0 * Math.sin(mid2)); ctx.lineTo(cx + (r0 + len) * Math.cos(mid2), cy + (r0 + len) * Math.sin(mid2)); ctx.stroke();
       }
     }
+    ctx.restore();
+    ctx.strokeStyle = rgba(ac, 0.18); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(cx, cy, ringR + R * 0.1, 0, 7); ctx.stroke();
+
+    // orbiting nonce electrons on tilted orbits, with trails
+    if (v === 'active' || v === 'accepted' || v === 'dispatch') {
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      const orbits = 3, per = Math.min(6, Math.ceil(n / 3));
+      const spd = 0.8 + Math.log10(1 + this.hashrate / 1000);
+      for (let o = 0; o < orbits; o++) {
+        const tilt = o * Math.PI / 3 + tt * 0.08, rx = R * 1.25, ry = R * 0.42;
+        ctx.strokeStyle = rgba(core, 0.12); ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, tilt, 0, 7); ctx.stroke();
+        for (let e = 0; e < per; e++) {
+          for (let tr = 0; tr < 7; tr++) {
+            const ang = tt * spd * (1 + o * 0.25) + (e / per) * Math.PI * 2 - tr * 0.07;
+            const x0 = rx * Math.cos(ang), y0 = ry * Math.sin(ang);
+            const x = cx + x0 * Math.cos(tilt) - y0 * Math.sin(tilt), y = cy + x0 * Math.sin(tilt) + y0 * Math.cos(tilt);
+            ctx.fillStyle = rgba(tr ? core : t.text, (tr ? 0.5 : 0.95) * (1 - tr / 7));
+            ctx.beginPath(); ctx.arc(x, y, (tr ? 2.2 : 2.6) - tr * 0.25, 0, 7); ctx.fill();
+          }
+        }
+      }
+      ctx.restore();
+    }
+
     // accepted shockwaves
     if (v === 'accepted') {
-      for (let k = 0; k < 3; k++) {
-        const ph = sc.pulse * 1.15 - k * 0.17;
+      for (let k = 0; k < (solved ? 5 : 3); k++) {
+        const ph = sc.pulse * (solved ? 0.8 : 1.15) - k * 0.17;
         if (ph <= 0 || ph >= 1) continue;
-        ctx.strokeStyle = rgba(t.share, (1 - ph) * 0.85); ctx.lineWidth = 2 - ph;
-        hexPath(ctx, cx, cy, R * (1 + ph * 2)); ctx.stroke();
+        ctx.strokeStyle = rgba(core, (1 - ph) * 0.85); ctx.lineWidth = (solved ? 3.5 : 2) * (1 - ph) + 0.5;
+        hexPath(ctx, cx, cy, R * (1 + ph * (solved ? 3.4 : 2)), 30 + ph * 40); ctx.stroke();
       }
     }
-    // block
+
+    // the block: a faceted crystal that turns while mining
+    const spin = moving ? tt * (0.6 + 0.4 * Math.log10(1 + this.hashrate / 1000)) : 0;
+    const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 1.6);
+    const gi = calm ? 0.12 : v === 'accepted' ? 0.55 * Math.max(0.35, 1 - sc.pulse) : 0.28 + (this.animated ? 0.08 * Math.sin(tt * 2.2) : 0);
+    glow.addColorStop(0, rgba(core, gi)); glow.addColorStop(1, rgba(core, 0));
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(cx, cy, R * 1.6, 0, 7); ctx.fill();
     let fill = 0.06;
     if (v === 'active') fill = 0.1 + (this.animated ? 0.05 * Math.sin(tt * 2.2) : 0);
     if (v === 'accepted') fill = 0.18 + 0.22 * Math.max(0, 1 - sc.pulse * 1.4);
     if (v === 'dispatch') fill = 0.08;
-    ctx.fillStyle = rgba(ac, fill); ctx.strokeStyle = rgba(ac, calm ? 0.55 : 0.95); ctx.lineWidth = 1.6;
+    const pop = v === 'accepted' ? 1 + 0.12 * Math.max(0, 1 - sc.pulse * 2.5) * Math.sin(sc.pulse * 20) : 1;
+    const RR = R * pop;
+    ctx.fillStyle = rgba(core, fill); ctx.strokeStyle = rgba(core, calm ? 0.55 : 0.95); ctx.lineWidth = 1.8;
     if (v === 'error') ctx.setLineDash([5, 4]);
-    hexPath(ctx, cx, cy, R); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
-    ctx.strokeStyle = rgba(ac, 0.3); ctx.lineWidth = 1; hexPath(ctx, cx, cy, R * 0.72); ctx.stroke();
+    const rotDeg = 30 + spin * 57.3 * 0.25;
+    hexPath(ctx, cx, cy, RR, rotDeg); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+    // inner facets: lines from centre to alternate vertices give a 3D cube look
+    ctx.strokeStyle = rgba(core, calm ? 0.18 : 0.38); ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i < 3; i++) { const an = (rotDeg + 90 + 120 * i) * Math.PI / 180; ctx.moveTo(cx, cy); ctx.lineTo(cx + RR * Math.cos(an), cy + RR * Math.sin(an)); }
+    ctx.stroke();
+    ctx.strokeStyle = rgba(core, 0.3); hexPath(ctx, cx, cy, RR * 0.72, -rotDeg * 0.6); ctx.stroke();
 
-    // readout
-    const big = { idle: 'IDLE', dispatch: 'DISPATCH', active: formatRate(this.hashrate), accepted: this.blockSolved ? 'BLOCK!' : '+1 SHARE', paused: '', stopped: 'STOPPED', error: '!' }[v];
-    const small = { idle: 'ready', dispatch: 'waiting for hashrate', active: 'YESCRYPT', accepted: formatRate(this.hashrate) }[v] || '';
-    if (v === 'paused') {
-      ctx.fillStyle = ac; const bw = R * 0.16, bh = R * 0.62;
-      ctx.beginPath(); ctx.roundRect(cx - bw * 1.6, cy - bh / 2, bw, bh, 2); ctx.roundRect(cx + bw * 0.6, cy - bh / 2, bw, bh, 2); ctx.fill();
-    } else {
-      const size = Math.max(10, Math.min(40, R * (v === 'error' ? 0.75 : big.length > 8 ? 0.26 : 0.32)));
-      ctx.font = `700 ${size}px ${t.mono}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillStyle = calm ? t.muted : t.text; ctx.fillText(big, cx, cy - R * 0.12);
-      if (small) {
-        ctx.font = `${Math.max(8, Math.min(13, R * 0.14))}px ${t.mono}`; ctx.fillStyle = rgba(ac, 0.95);
-        ctx.letterSpacing = '1.2px'; ctx.fillText(small, cx, cy + R * 0.3); ctx.letterSpacing = '0px';
-      }
-      ctx.textBaseline = 'alphabetic';
+    // bursts are spawned when a new share/block pulse starts
+    if (this.animated && v === 'accepted' && this._burstFor !== this.pulseAt) {
+      this._burstFor = this.pulseAt;
+      if (solved) { for (let k = 0; k < 5; k++) setTimeout(() => this.burst(cx + (Math.random() - 0.5) * R * 5, cy + (Math.random() - 0.7) * R * 2.2, [gold, t.share, t.brand, t.positive, '#F472B6'][k], 70, 220, 1.6, 70), k * 220); }
+      else this.burst(cx, cy, t.share, 46, 170, 1.0, 30);
     }
+
+    // glitch slices on error
+    if (v === 'error' && this.animated && Math.random() < 0.18) {
+      const y = cy - R * 1.6 + Math.random() * R * 3.2, hh = 3 + Math.random() * 10;
+      try { const img = ctx.getImageData(0, y * (this.canvas.width / this.w), this.canvas.width, hh * (this.canvas.width / this.w)); ctx.putImageData(img, (Math.random() - 0.5) * 24 * (this.canvas.width / this.w), y * (this.canvas.width / this.w)); } catch { /* tainted canvas: skip */ }
+      ctx.fillStyle = rgba(t.danger, 0.08); ctx.fillRect(0, y, this.w, hh);
+    }
+
+    // readout: drawn after the particles so it stays readable through fireworks
+    const readout = () => {
+      if (solved) { ctx.fillStyle = 'rgba(6,9,14,.72)'; ctx.beginPath(); ctx.roundRect(cx - R * 0.95, cy - R * 0.42, R * 1.9, R * 0.95, 10); ctx.fill(); }
+      const big = { idle: 'IDLE', dispatch: 'DISPATCH', active: formatRate(this.hashrate), accepted: solved ? 'BLOCK!' : '+1 SHARE', paused: '', stopped: 'STOPPED', error: '!' }[v];
+      const small = { idle: 'ready', dispatch: 'waiting for hashrate', active: 'YESCRYPT', accepted: solved ? 'YOU FOUND A BLOCK' : formatRate(this.hashrate) }[v] || '';
+      if (v === 'paused') {
+        ctx.fillStyle = ac; const bw = R * 0.16, bh = R * 0.62;
+        ctx.beginPath(); ctx.roundRect(cx - bw * 1.6, cy - bh / 2, bw, bh, 2); ctx.roundRect(cx + bw * 0.6, cy - bh / 2, bw, bh, 2); ctx.fill();
+      } else {
+        const size = Math.max(10, Math.min(40, R * (v === 'error' ? 0.75 : big.length > 8 ? 0.26 : 0.32) * pop));
+        ctx.font = `700 ${size}px ${t.mono}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.shadowColor = calm ? 'transparent' : rgba(core, 0.8); ctx.shadowBlur = calm ? 0 : 12;
+        ctx.fillStyle = calm ? t.muted : t.text; ctx.fillText(big, cx, cy - R * 0.12);
+        ctx.shadowBlur = 0; ctx.shadowColor = 'transparent';
+        if (small) {
+          ctx.font = `${Math.max(8, Math.min(13, R * 0.14))}px ${t.mono}`; ctx.fillStyle = rgba(core, 0.95);
+          ctx.letterSpacing = '1.2px'; ctx.fillText(small, cx, cy + R * 0.3); ctx.letterSpacing = '0px';
+        }
+        ctx.textBaseline = 'alphabetic';
+      }
+    };
+    if (v === this.cur) this._readout = readout; else readout();
   }
 
   paintChrome(ts) {

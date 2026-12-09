@@ -265,6 +265,8 @@ struct NodeStatus {
     loaded_wallets: Vec<String>,
     /// "loading <name>" while auto-load runs, or a note when there is nothing to load.
     wallet_note: Option<String>,
+    /// Set when this app just created a wallet automatically (UI offers encrypt + backup).
+    wallet_created: Option<String>,
 }
 
 // ───────────────────────────────────────────── wallet auto-load
@@ -274,7 +276,8 @@ struct NodeStatus {
 // directory, else the first wallet found there. Runs once per node session,
 // so a wallet the user closes on purpose stays closed until the next start.
 
-static AUTOLOAD: Mutex<AutoLoad> = Mutex::new(AutoLoad { done: false, busy: false, note: None, uptime: 0 });
+static AUTOLOAD: Mutex<AutoLoad> =
+    Mutex::new(AutoLoad { done: false, busy: false, note: None, uptime: 0, created: None });
 
 struct AutoLoad {
     done: bool,
@@ -282,6 +285,7 @@ struct AutoLoad {
     note: Option<String>,
     /// Node uptime at the last check: if it goes down, the node restarted.
     uptime: u64,
+    created: Option<String>,
 }
 
 fn names(v: &Value, key: Option<&str>) -> Vec<String> {
@@ -351,7 +355,28 @@ fn ensure_wallet(st: &AppState, ep: &NodeEndpoint) -> Vec<String> {
     std::thread::spawn(move || {
         let on_disk =
             ep2.call("listwalletdir", json!([]), None).map(|v| names(&v, Some("wallets"))).unwrap_or_default();
+        let (auto_create, new_name) = {
+            let s = st2.settings.lock().unwrap();
+            (s.wallet_opts.auto_create, s.wallet_opts.default_name.trim().to_string())
+        };
         let note = match pick_wallet(&last, &on_disk) {
+            None if auto_create && gbcore::rpc::valid_wallet_name(&new_name) => {
+                AUTOLOAD.lock().unwrap().note = Some(format!("Creating wallet “{new_name}”…"));
+                // createwallet name disable_private_keys blank passphrase avoid_reuse descriptors load_on_startup
+                match ep2.call_raw(
+                    "createwallet",
+                    json!([new_name, false, false, "", false, true, true]),
+                    None,
+                    Duration::from_secs(120),
+                ) {
+                    Ok(_) => {
+                        set_active_wallet(&st2, &new_name);
+                        AUTOLOAD.lock().unwrap().created = Some(new_name.clone());
+                        None
+                    }
+                    Err(e) => Some(format!("Couldn't create wallet “{new_name}”: {}", e.to_ui())),
+                }
+            }
             None => Some("No wallet found in the data directory.".to_string()),
             Some(name) => {
                 AUTOLOAD.lock().unwrap().note =
@@ -394,13 +419,14 @@ async fn node_status(state: State<'_, AppState>) -> Result<NodeStatus, String> {
             ensure_wallet(&st, &ep)
         } else {
             // Node gone: auto-load again the next time it comes up.
-            *AUTOLOAD.lock().unwrap() = AutoLoad { done: false, busy: false, note: None, uptime: 0 };
+            *AUTOLOAD.lock().unwrap() = AutoLoad { done: false, busy: false, note: None, uptime: 0, created: None };
             Vec::new()
         };
         NodeStatus {
             wallet: st.settings.lock().unwrap().wallet.clone(),
             loaded_wallets,
             wallet_note: AUTOLOAD.lock().unwrap().note.clone(),
+            wallet_created: AUTOLOAD.lock().unwrap().created.clone(),
             online: bc.is_ok(),
             managed,
             chain: st.settings.lock().unwrap().chain.clone(),
@@ -429,7 +455,7 @@ async fn node_start(state: State<'_, AppState>) -> Result<String, String> {
 #[tauri::command]
 async fn node_stop(state: State<'_, AppState>) -> Result<(), String> {
     let st = state.inner().clone();
-    *AUTOLOAD.lock().unwrap() = AutoLoad { done: false, busy: false, note: None, uptime: 0 };
+    *AUTOLOAD.lock().unwrap() = AutoLoad { done: false, busy: false, note: None, uptime: 0, created: None };
     blocking(move || {
         if st.miner.is_running() && st.settings.lock().unwrap().miner.preset == "solo" {
             st.miner.stop();
@@ -910,6 +936,94 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+// ───────────────────────────────────────────── wallet rename
+//
+// Bitcoin-derived nodes have no rename RPC, so: unload the wallet, rename its
+// folder in the wallets directory, load it under the new name. If loading
+// fails, the folder is renamed back and the old wallet reloaded.
+
+fn wallets_dir(ep: &NodeEndpoint) -> PathBuf {
+    let chain_dir = gbcore::rpc::cookie_path(&ep.datadir, ep.chain).parent().map(PathBuf::from).unwrap_or_default();
+    let w = chain_dir.join("wallets");
+    if w.is_dir() {
+        w
+    } else {
+        chain_dir
+    }
+}
+
+#[tauri::command]
+async fn wallet_rename(state: State<'_, AppState>, from: String, to: String) -> Result<String, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let to = to.trim().to_string();
+        if from.is_empty() {
+            return Err("The default wallet (wallet.dat in the data folder) can't be renamed. Create a new named wallet instead.".into());
+        }
+        if !gbcore::rpc::valid_wallet_name(&to) {
+            return Err("Use 1–64 letters, digits, spaces, _ - or . for the name.".into());
+        }
+        if from == to {
+            return Ok(to);
+        }
+        let ep = st.endpoint();
+        let on_disk = ep.call("listwalletdir", json!([]), None).map(|v| names(&v, Some("wallets"))).map_err(|e| e.to_ui())?;
+        if !on_disk.contains(&from) {
+            return Err(format!("Wallet “{from}” wasn't found in the wallets folder."));
+        }
+        if on_disk.iter().any(|w| w.eq_ignore_ascii_case(&to)) {
+            return Err(format!("A wallet called “{to}” already exists."));
+        }
+        let dir = wallets_dir(&ep);
+        let (src, dst) = (dir.join(&from), dir.join(&to));
+        if !src.is_dir() {
+            return Err(format!(
+                "Couldn't find the folder for “{from}” at {}. Wallets kept elsewhere (-walletdir) must be renamed by hand.",
+                src.display()
+            ));
+        }
+        if dst.exists() {
+            return Err(format!("{} already exists.", dst.display()));
+        }
+        let was_loaded = ep.call("listwallets", json!([]), None).map(|v| names(&v, None)).unwrap_or_default().contains(&from);
+        if was_loaded {
+            ep.call("unloadwallet", json!([from, false]), None).map_err(|e| e.to_ui())?;
+        }
+        // The node may hold the files for a moment after unloading (Windows).
+        let mut moved = Err(std::io::Error::other("not tried"));
+        for _ in 0..20 {
+            moved = std::fs::rename(&src, &dst);
+            if moved.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        if let Err(e) = moved {
+            if was_loaded {
+                let _ = ep.call_raw("loadwallet", json!([from, true]), None, Duration::from_secs(600));
+            }
+            return Err(format!("Couldn't rename the wallet folder: {e}"));
+        }
+        if let Err(e) = ep.call_raw("loadwallet", json!([to, true]), None, Duration::from_secs(600)) {
+            let _ = std::fs::rename(&dst, &src);
+            let _ = ep.call_raw("loadwallet", json!([from, true]), None, Duration::from_secs(600));
+            return Err(format!("The renamed wallet didn't open, so the old name was restored: {}", e.to_ui()));
+        }
+        {
+            let mut s = st.settings.lock().unwrap();
+            if s.wallet == from {
+                s.wallet = to.clone();
+            }
+            for r in s.requests.iter_mut().filter(|r| r.wallet == from) {
+                r.wallet = to.clone();
+            }
+            let _ = s.save(&st.settings_path);
+        }
+        Ok(to)
+    })
+    .await?
+}
+
 // ───────────────────────────────────────────── price ticker
 
 static PRICE_CACHE: Mutex<Option<(std::time::Instant, price::Ticker)>> = Mutex::new(None);
@@ -1023,6 +1137,7 @@ pub fn run() {
             miner_resume,
             miner_stop,
             price_ticker,
+            wallet_rename,
         ])
         .build(tauri::generate_context!())
         .expect("error while building GlobalBoost")

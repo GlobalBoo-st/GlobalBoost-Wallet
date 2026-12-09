@@ -305,12 +305,31 @@ with sync_playwright() as p:
     pg.evaluate("""async () => { const g = window.__gb; await g.invoke('node_stop'); g.mock.wallet.wallets = []; g.mock.settings.wallet = 'gone'; await g.invoke('node_start'); }""")
     pg.wait_for_function("window.__gb.store.get().settings.wallet === 'main'", timeout=8000)
     check(pg.evaluate("window.__gb.mock.wallet.wallets") == ["main"], "falls back to the first wallet on disk")
+    # no wallet at all → BSTY_Wallet is created, opened, and the user is offered encryption + backup
     pg.evaluate("""async () => { const g = window.__gb; await g.invoke('node_stop'); g.mock.wallet.wallets = []; g.mock.wallet.dir = []; await g.invoke('node_start'); }""")
+    pg.wait_for_function("window.__gb.store.get().settings.wallet === 'BSTY_Wallet'", timeout=8000)
+    check(pg.evaluate("window.__gb.mock.wallet.dir") == ["BSTY_Wallet"], "creates BSTY_Wallet when none exists")
+    pg.wait_for_selector("#modal-back.show", timeout=5000)
+    check("BSTY_Wallet" in pg.inner_text("#modal-back") and "back up" in pg.inner_text("#modal-back").lower(), "new-wallet prompt offers encrypt + backup")
+    pg.screenshot(path=str(OUT / "13-wallet-created.png"))
+    pg.click("[data-x=protect]"); pg.wait_for_timeout(400)
+    check(pg.evaluate("location.hash") == "#wallets", "prompt opens the Wallets page")
+    # rename it
+    pg.wait_for_selector("[data-rename='BSTY_Wallet']"); pg.click("[data-rename='BSTY_Wallet']")
+    pg.wait_for_selector("#ask-in"); pg.fill("#ask-in", "My BSTY"); pg.wait_for_timeout(450); pg.click("[data-x='1']")
+    pg.wait_for_function("window.__gb.store.get().settings.wallet === 'My BSTY'", timeout=5000)
+    pg.wait_for_timeout(300)
+    check("My BSTY" in pg.inner_text("#wl-list") and "BSTY_Wallet" not in pg.inner_text("#wl-list"), "rename wallet")
+    pg.click("#wl-create"); pg.wait_for_selector("#cw-name")
+    check(pg.input_value("#cw-name") == "BSTY_Wallet", "create wallet suggests the default name")
+    pg.click("[data-x='0']"); pg.wait_for_timeout(200)
+    # auto-create off → just a clear message
+    pg.evaluate("""async () => { const g = window.__gb; await g.invoke('node_stop'); g.mock.wallet.wallets = []; g.mock.wallet.dir = []; g.mock.settings.walletOpts.autoCreate = false; await g.invoke('node_start'); }""")
     pg.wait_for_function("document.querySelector('#sb-wallet').textContent.includes('no wallet open')", timeout=8000)
     nav("overview"); pg.wait_for_function("document.querySelector('#ov-banner.show') && document.querySelector('#ov-msg').textContent.includes('No wallet found')", timeout=8000)
     check(pg.locator("#ov-msg a[href='#wallets']").count() == 1, "no-wallet banner links to the Wallets page")
     pg.screenshot(path=str(OUT / "12-no-wallet.png"))
-    pg.evaluate("""async () => { const g = window.__gb; g.mock.wallet.dir = ['main', 'cold']; await g.invoke('node_stop'); g.mock.settings.wallet = 'main'; await g.invoke('node_start'); }""")
+    pg.evaluate("""async () => { const g = window.__gb; g.mock.wallet.dir = ['main', 'cold']; g.mock.settings.walletOpts.autoCreate = true; await g.invoke('node_stop'); g.mock.settings.wallet = 'main'; await g.invoke('node_start'); }""")
     pg.wait_for_function("window.__gb.mock.wallet.wallets.includes('main')", timeout=8000)
 
     # ── links page ───────────────────────────────────────────────────────

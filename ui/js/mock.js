@@ -30,7 +30,7 @@ export function createMock() {
     node: { pruneMb: 0, dbcacheMb: 450, par: 0, listen: true, upnp: false, natpmp: false, proxy: '', onion: '', maxConnections: 125, spendZeroConfChange: true, walletRbf: true, signer: '' },
     window: { minimizeToTray: false, minimizeOnClose: false, startOnLogin: false, startMinimized: false },
     display: { unit: 'BSTY', textScale: 1.12, hideBalances: false, txUrls: 'https://bstyexplorer.globalboost.info/tx/%s\nhttps://xxplorer.globalboo.st/tx/%s', animations: true, soundOnReward: true, soundOnShare: false, volume: 0.7, showTicker: true, sidebarCollapsed: false },
-    walletOpts: { coinControl: false, psbtControls: false, unlockSeconds: 60, confTarget: 6 },
+    walletOpts: { coinControl: false, psbtControls: false, unlockSeconds: 60, confTarget: 6, autoCreate: true, defaultName: 'BSTY_Wallet' },
     requests: [],
     progress: { shares: 0, blocks: 0, miningSeconds: 0, hashes: 0, achievements: {} },
     miner: { preset: 'zpool', url: PRESETS[0].url, payoutAddress: '', login: '', password: PRESETS[0].password, algo: 'yescrypt', threads: 0, binary: '', extraArgs: '', lowPriority: true },
@@ -252,7 +252,7 @@ export function createMock() {
   }
 
   // Same rules as ensure_wallet() in lib.rs: once per node session, last-used → default → first on disk.
-  const auto = { done: false, note: null, up: 0 };
+  const auto = { done: false, note: null, up: 0, created: null };
   function autoload() {
     if (!node.online) { auto.done = false; auto.note = null; auto.up = 0; return; }
     const up = Date.now() / 1000 - node.startedAt;
@@ -262,17 +262,33 @@ export function createMock() {
     if (auto.done) return;
     auto.done = true;
     const pick = wallet.dir.includes(settings.wallet) ? settings.wallet : wallet.dir.includes('') ? '' : wallet.dir[0];
-    if (pick == null) { auto.note = 'No wallet found in the data directory.'; return; }
+    if (pick == null) {
+      const nm = settings.walletOpts.defaultName;
+      if (settings.walletOpts.autoCreate && nm) { wallet.dir.push(nm); wallet.wallets.push(nm); settings.wallet = nm; auto.created = nm; wallet.encrypted = false; auto.note = null; return; }
+      auto.note = 'No wallet found in the data directory.'; return;
+    }
     wallet.wallets.push(pick); settings.wallet = pick; auto.note = null;
   }
 
   const commands = {
+    wallet_rename: async ({ from, to }) => {
+      if (!from) throw new Error("The default wallet (wallet.dat in the data folder) can't be renamed. Create a new named wallet instead.");
+      if (!/^[A-Za-z0-9 _.-]{1,64}$/.test(to)) throw new Error('Use 1–64 letters, digits, spaces, _ - or . for the name.');
+      if (!wallet.dir.includes(from)) throw new Error(`Wallet “${from}” wasn't found in the wallets folder.`);
+      if (wallet.dir.some((w) => w.toLowerCase() === to.toLowerCase())) throw new Error(`A wallet called “${to}” already exists.`);
+      await sleep(300);
+      wallet.dir = wallet.dir.map((w) => (w === from ? to : w));
+      wallet.wallets = wallet.wallets.map((w) => (w === from ? to : w));
+      if (settings.wallet === from) settings.wallet = to;
+      settings.requests.forEach((r) => { if (r.wallet === from) r.wallet = to; });
+      return to;
+    },
     price_ticker: async () => { if (!settings.display.showTicker) throw new Error('The price ticker is turned off in Settings → Display.'); await sleep(150); return priceTicker(); },
     app_info: () => ({ version: '0.3.0', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: 'C:\\Program Files\\GlobalBoost\\cpuminer', variants: LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })), autoVariant: 'cpuminer-avx2-sha', presets: PRESETS }),
     settings_get: () => structuredClone(settings),
     settings_set: ({ settings: s }) => { Object.assign(settings, structuredClone(s)); },
     node_status: () => (autoload(), {
-      wallet: settings.wallet, loadedWallets: node.online ? wallet.wallets.slice() : [], walletNote: auto.note,
+      wallet: settings.wallet, loadedWallets: node.online ? wallet.wallets.slice() : [], walletNote: auto.note, walletCreated: auto.created,
       online: node.online, managed: node.managed, chain: settings.chain, datadir: 'C:\\Users\\you\\AppData\\Roaming\\GlobalBoost',
       daemonPath: 'C:\\Program Files\\GlobalBoost\\daemon\\globalboostd.exe', error: node.online ? null : 'offline: could not connect to the node',
       blockchain: node.online ? rpc('getblockchaininfo') : null, network: node.online ? rpc('getnetworkinfo') : null,

@@ -185,6 +185,21 @@ pub const ALLOWED_METHODS: &[&str] = &[
 ];
 
 /// Methods that must go to the wallet endpoint.
+/// Wallet names this app creates or renames to: 1–64 characters of letters,
+/// digits, space, `_`, `-` and `.`, not starting with a dot or space. Keeps
+/// names safe as folder names on every OS.
+pub fn valid_wallet_name(name: &str) -> bool {
+    let n = name.chars().count();
+    (1..=64).contains(&n)
+        && !name.starts_with('.')
+        && !name.starts_with(' ')
+        && !name.ends_with(' ')
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.'))
+        && !matches!(name.to_ascii_uppercase().as_str(), "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "LPT1")
+}
+
 pub fn is_wallet_method(m: &str) -> bool {
     matches!(
         m,
@@ -393,6 +408,11 @@ mod tests {
             vec![r#"[{"Yabc": 1.5}]"#.to_string(), "6".to_string()]
         );
         assert!(split_console("getinfo \"x").is_err());
+        assert!(valid_wallet_name("BSTY_Wallet") && valid_wallet_name("cold storage-2"));
+        for bad in ["", ".x", "a/b", "a\\b", "..", "x..y", " x", "x ", "con", "é", "a:b"] {
+            assert!(!valid_wallet_name(bad), "{bad:?}");
+        }
+        assert!(!valid_wallet_name(&"a".repeat(65)));
         assert!(split_console("Bad-Name").is_err());
         assert!(split_console("   ").is_err());
         assert_eq!(console_needs_confirm("dumpprivkey", &[]), Some("reveals private keys"));

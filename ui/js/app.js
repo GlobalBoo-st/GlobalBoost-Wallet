@@ -149,8 +149,25 @@ function renderChrome(s) {
   sb.textContent = m.running || m.state === 'paused' || m.state === 'error' ? `⛏ ${m.state.toUpperCase()}${rate && m.running ? ' ' + rate : ''}` : '';
 }
 
+const n0 = () => store.get().node;
+/** After the app created a wallet by itself: explain it and offer encryption and a backup. */
+async function protectNewWallet(name) {
+  sessionStorage.setItem(`gb-created-${name}`, '1');
+  const go = await modal(`<h2>Your wallet “${esc(name)}” is ready</h2>
+    <div style="font-size:14.5px;line-height:1.6">
+      <img src="assets/art/empty-coin.svg" alt="" style="width:120px;float:right;margin:0 0 6px 12px">
+      <p>No wallet was found, so GlobalBoost created one for you and opened it. You can receive and mine BSTY right away.</p>
+      <p><b>Protect it now:</b> set a passphrase (encryption) and save a backup file somewhere safe. Without a backup, a broken disk means lost coins.</p>
+      <p class="muted" style="font-size:13px">You can rename it on the Wallets page, or change the name used for new wallets in Settings → Wallet.</p>
+    </div>
+    <div class="actions"><button class="btn" data-x="later">Later</button><button class="btn primary" data-x="protect" autofocus>Encrypt &amp; back up</button></div>`,
+  { onMount: (box, close) => box.addEventListener('click', (e) => { const x = e.target.dataset?.x; if (x) close(x); }) });
+  if (go === 'protect') { if (location.hash === '#wallets') route(); else location.hash = 'wallets'; }
+}
+
 async function pollNode() {
   try { store.set({ node: await invoke('node_status') }); } catch (e) { store.set({ node: { online: false, error: String(e) } }); }
+  if (n0()?.walletCreated && !sessionStorage.getItem(`gb-created-${n0().walletCreated}`)) protectNewWallet(n0().walletCreated);
   // The backend may have auto-loaded a wallet and switched to it: pick that up.
   const n = store.get().node, cur = store.get().settings;
   if (n?.online && n.wallet != null && cur && n.wallet !== cur.wallet) {

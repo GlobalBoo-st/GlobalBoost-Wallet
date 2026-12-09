@@ -58,7 +58,7 @@ export default {
       <div class="card art-hero art-chip mine-hero explain" id="explain"><span class="icon" id="ex-icon" style="font-size:30px"></span><div class="txt"><b id="ex-title"></b><span id="ex-text"></span></div></div>
       <div class="mining">
         <div class="grid" style="gap:12px">
-          <div class="stage" id="stage"><canvas id="stage-canvas" aria-label="Mining state animation" role="img"></canvas></div>
+          <div class="stage" id="stage"><canvas id="stage-canvas" aria-label="Mining state animation" role="img"></canvas><button type="button" class="fs" id="stage-fs" title="Full screen (Esc to leave)">⛶ Full screen</button></div>
           <div class="grid g3">
             <div class="card tile" data-accent="positive"><div class="cap">Hashrate${tip("How many guesses per second your CPU makes. Higher is better. kH/s = thousands per second.")}</div><div class="val" id="t-rate">—</div><div class="foot" id="t-rate-f">waiting for first report</div></div>
             <div class="card tile" data-accent="share" id="tile-acc"><div class="cap">Accepted shares${tip("Proofs of work the pool accepted. Pools pay according to your shares.")}</div><div class="val" id="t-acc">0</div><div class="foot" id="t-acc-f">0 submitted</div></div>
@@ -214,6 +214,7 @@ export default {
     el('anim').addEventListener('change', () => { stage.setAnimations(el('anim').checked); lab?.setAnimations(el('anim').checked); saveSettings(); });
     el('chime').addEventListener('change', saveSettings);
     el('test-chime').addEventListener('click', () => ring({ volume: store.get().settings.display?.volume ?? 0.7 }));
+    el('stage-fs').addEventListener('click', () => (document.fullscreenElement ? document.exitFullscreen() : el('stage').requestFullscreen?.()).catch?.(() => {}));
     el('guide-link').addEventListener('click', (e) => { e.preventDefault(); openLink(LINKS.guide.url); });
     bin.addEventListener('change', async () => {
       if (bin.value === '__browse__') {

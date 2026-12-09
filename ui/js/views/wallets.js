@@ -1,6 +1,6 @@
 // Wallets (Qt: File → Open / Close / Create / Restore / Backup wallet, Settings →
 // Encrypt wallet / Change passphrase, plus lock, rescan and keypool refill).
-import { $, esc, int, ask, tip, modal, toast as toastFn } from '../util.js';
+import { $, esc, int, ask, tip, modal, toast as toastFn, validWalletName } from '../util.js';
 import { isMock } from '../backend.js';
 
 export default {
@@ -31,16 +31,20 @@ export default {
     const el = (id) => $('#' + id, root);
     let info = null;
 
+    let known = [];
     async function load() {
       const active = store.get().settings.wallet || '';
       try {
         const [loaded, dir] = await Promise.all([rpc('listwallets'), rpc('listwalletdir')]);
+        if (!el('wl-list')) return; // page left
         const names = [...new Set([...loaded, ...dir.wallets.map((w) => w.name)])];
+        known = names;
         el('wl-list').innerHTML = names.length ? `<table class="data"><tbody>${names.map((n) => `<tr><td><b>${esc(n || '(default)')}</b> ${n === active || (!active && loaded[0] === n) ? '<span class="badge-soft ok">active</span>' : ''} ${loaded.includes(n) ? '<span class="badge-soft">open</span>' : '<span class="badge-soft warn">closed</span>'}</td>
-          <td><div class="row-actions">${loaded.includes(n) ? `<button class="btn ghost small" data-use="${esc(n)}">Use</button><button class="btn ghost small" data-close="${esc(n)}">Close</button>` : `<button class="btn ghost small" data-open="${esc(n)}">Open</button>`}</div></td></tr>`).join('')}</tbody></table>`
+          <td><div class="row-actions">${n ? `<button class="btn ghost small" data-rename="${esc(n)}" title="Rename this wallet">Rename</button>` : ''}${loaded.includes(n) ? `<button class="btn ghost small" data-use="${esc(n)}">Use</button><button class="btn ghost small" data-close="${esc(n)}">Close</button>` : `<button class="btn ghost small" data-open="${esc(n)}">Open</button>`}</div></td></tr>`).join('')}</tbody></table>`
           : 'No wallets yet. Create one to get started.';
-      } catch (e) { el('wl-list').textContent = String(e); }
+      } catch (e) { if (el('wl-list')) el('wl-list').textContent = String(e); }
       try { info = await rpc('getwalletinfo'); } catch { info = null; }
+      if (!el('wl-name')) return;
       el('wl-name').textContent = info?.walletname || active || '(default)';
       const enc = info && info.unlocked_until !== undefined;
       el('wl-sec').innerHTML = info ? `<dl class="kv"><dt>Encryption</dt><dd>${enc ? (info.unlocked_until > Date.now() / 1000 ? '🔓 encrypted, unlocked' : '🔒 encrypted, locked') : '<span style="color:var(--warning)">⚠ not encrypted</span>'}</dd>
@@ -52,6 +56,17 @@ export default {
     el('wl-list').addEventListener('click', async (e) => {
       const d = e.target.dataset || {};
       try {
+        if (d.rename != null) {
+          const r = await ask({ title: `Rename wallet “${esc(d.rename)}”`, body: 'The wallet is closed, its folder renamed, and it is opened again under the new name. Your coins and keys are not changed. Make a backup first if you haven\'t.', ok: 'Rename', input: { label: 'New name', value: d.rename } });
+          if (!r) return;
+          const to = (r.value || '').trim();
+          if (!validWalletName(to)) { toast('Use 1–64 letters, digits, spaces, _ - or . for the name.', 'error'); return; }
+          if (to === d.rename) return;
+          toast(`Renaming “${d.rename}”…`);
+          const name = await invoke('wallet_rename', { from: d.rename, to });
+          store.set({ settings: await invoke('settings_get') });
+          toast(`Renamed to “${name}”`, 'ok');
+        }
         if (d.use != null) { await saveSettings({ wallet: d.use }); toast(`Using wallet “${d.use || 'default'}”`, 'ok'); }
         if (d.open != null) { await rpc('loadwallet', [d.open]); await saveSettings({ wallet: d.open }); toast(`Opened “${d.open}”`, 'ok'); }
         if (d.close != null) {
@@ -64,13 +79,20 @@ export default {
           toast('Wallet closed', 'ok');
         }
         load();
+    // Reload when the node opens or closes wallets on its own (auto-load / auto-create).
+    let seenKey = JSON.stringify(store.get().node?.loadedWallets || []);
+    const unsub = store.sub((st) => { const k = JSON.stringify(st.node?.loadedWallets || []); if (k !== seenKey) { seenKey = k; load(); } });
+    this._cleanup = unsub;
       } catch (err) { toast(String(err), 'error'); }
     });
 
     el('wl-create').addEventListener('click', async () => {
+      const base = store.get().settings.walletOpts?.defaultName || 'BSTY_Wallet';
+      let suggest = base;
+      for (let i = 2; known.includes(suggest); i++) suggest = `${base}_${i}`;
       const r = await modal(`<h2>Create wallet</h2>
         <div class="config" style="display:flex;flex-direction:column;gap:12px">
-          <div class="field"><label for="cw-name">Wallet name</label><input id="cw-name" type="text" maxlength="64" autofocus></div>
+          <div class="field"><label for="cw-name">Wallet name</label><input id="cw-name" type="text" maxlength="64" autofocus value="${esc(suggest)}"></div>
           <label class="check"><input type="checkbox" id="cw-enc" checked> Encrypt wallet</label>
           <div class="field" id="cw-pp"><label for="cw-p1">Passphrase (10+ random characters or 8+ words)</label><input id="cw-p1" type="password" autocomplete="new-password"><input id="cw-p2" type="password" placeholder="repeat passphrase" style="margin-top:6px" autocomplete="new-password"></div>
           <label class="check"><input type="checkbox" id="cw-nokeys"> Disable private keys (watch-only)</label>
@@ -84,7 +106,8 @@ export default {
           const x = e.target.dataset?.x; if (!x) return;
           if (x === '0') return close(null);
           const name = $('#cw-name', box).value.trim(), enc = $('#cw-enc', box).checked, p1 = $('#cw-p1', box).value, p2 = $('#cw-p2', box).value;
-          if (!/^[A-Za-z0-9 _.-]{1,64}$/.test(name)) return toastFn('Use letters, digits, space, _ . - (max 64).', 'error');
+          if (!validWalletName(name)) return toastFn('Use 1–64 letters, digits, spaces, _ - or . for the name.', 'error');
+          if (known.includes(name)) return toastFn(`A wallet called “${name}” already exists.`, 'error');
           if (enc && (p1.length < 8 || p1 !== p2)) return toastFn(p1 !== p2 ? 'Passphrases do not match.' : 'Use a longer passphrase.', 'error');
           close({ name, enc, p1, nokeys: $('#cw-nokeys', box).checked, blank: $('#cw-blank', box).checked, signer: $('#cw-signer', box).checked });
         });
@@ -96,6 +119,10 @@ export default {
         await saveSettings({ wallet: r.name });
         toast(`Wallet “${r.name}” created. Back it up now.`, 'ok');
         load();
+    // Reload when the node opens or closes wallets on its own (auto-load / auto-create).
+    let seenKey = JSON.stringify(store.get().node?.loadedWallets || []);
+    const unsub = store.sub((st) => { const k = JSON.stringify(st.node?.loadedWallets || []); if (k !== seenKey) { seenKey = k; load(); } });
+    this._cleanup = unsub;
       } catch (e) { toast(String(e), 'error'); }
     });
 
@@ -136,6 +163,10 @@ export default {
       try { await rpc('keypoolrefill'); toast('Key pool refilled', 'ok'); load(); } catch (e) { toast(String(e), 'error'); }
     });
     load();
+    // Reload when the node opens or closes wallets on its own (auto-load / auto-create).
+    let seenKey = JSON.stringify(store.get().node?.loadedWallets || []);
+    const unsub = store.sub((st) => { const k = JSON.stringify(st.node?.loadedWallets || []); if (k !== seenKey) { seenKey = k; load(); } });
+    this._cleanup = unsub;
   },
-  unmount() {},
+  unmount() { this._cleanup?.(); },
 };
