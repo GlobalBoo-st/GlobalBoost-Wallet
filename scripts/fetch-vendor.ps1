@@ -8,7 +8,7 @@
 param(
   [string]$CpuminerZip = "",
   [string]$SetupExe = "",
-  [string]$CpuminerUrl = "https://github.com/JayDDee/cpuminer-opt/releases/download/v26.1/cpuminer-opt-26.1-windows.zip",
+  [string]$CpuminerUrl = "https://github.com/GlobalBoo-st/CPU_Miner_JayDee/releases/download/v26.1/cpuminer-opt-26.1-windows.zip",
   [string]$SetupUrl = "https://github.com/GlobalBoost/GlobalBoost-Y/releases/download/v25.x/globalboost-25.0.0-win64-setup.exe"
 )
 $ErrorActionPreference = "Stop"

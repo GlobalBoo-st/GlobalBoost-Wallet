@@ -289,7 +289,7 @@ export function createMock() {
   const applog = [];
   // Optional miner package (installed unless a test removes it).
   const pack = { installed: true, quarantine: false, version: 'cpuminer-opt 26.1' };
-  const packStatus = () => ({ installed: pack.installed, version: pack.installed ? pack.version : null, dir: 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner', missing: [], officialVersion: 'cpuminer-opt 26.1', downloadUrl: 'https://github.com/JayDDee/cpuminer-opt/releases/download/v26.1/cpuminer-opt-26.1-windows.zip', sha256: 'caf59deb12831e40475c5245a76bf42f9ba2ff620065be5386b80ec55c998e9c' });
+  const packStatus = () => ({ installed: pack.installed, version: pack.installed ? pack.version : null, dir: 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner', missing: [], officialVersion: 'cpuminer-opt 26.1', downloadUrl: 'https://github.com/GlobalBoo-st/CPU_Miner_JayDee/releases/download/v26.1/cpuminer-opt-26.1-windows.zip', sha256: 'caf59deb12831e40475c5245a76bf42f9ba2ff620065be5386b80ec55c998e9c' });
   const commands = {
     minerpack_status: () => packStatus(),
     minerpack_download: async () => {

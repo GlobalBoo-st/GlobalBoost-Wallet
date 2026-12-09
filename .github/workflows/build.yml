@@ -80,7 +80,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force miner-pack | Out-Null
-          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/JayDDee/cpuminer-opt/releases/download/v26.1/cpuminer-opt-26.1-windows.zip" -OutFile miner-pack/cpuminer-opt-26.1-windows.zip
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/GlobalBoo-st/CPU_Miner_JayDee/releases/download/v26.1/cpuminer-opt-26.1-windows.zip" -OutFile miner-pack/cpuminer-opt-26.1-windows.zip
           $h = (Get-FileHash -Algorithm SHA256 miner-pack/cpuminer-opt-26.1-windows.zip).Hash.ToLower()
           if ($h -ne "caf59deb12831e40475c5245a76bf42f9ba2ff620065be5386b80ec55c998e9c") { throw "cpuminer zip hash mismatch: $h" }
           Copy-Item docs/MINER-PACKAGE.txt miner-pack/README.txt
