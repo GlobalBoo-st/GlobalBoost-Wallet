@@ -69,7 +69,7 @@ function eta(r, blocks, headers, progress) {
   return out;
 }
 
-export const fmtPct = (p) => (p == null ? '—' : p >= 99.995 ? '100%' : `${(Math.floor(p * 100) / 100).toFixed(p > 99 ? 2 : 1)}%`);
+export const fmtPct = (p) => (p == null ? '—' : p >= 100 ? '100%' : `${(Math.floor(p * 100) / 100).toFixed(p > 99 ? 2 : 1)}%`);
 export const fmtBlocks = (i) => (i.blocks == null ? '—' : i.headers && i.headers > i.blocks ? `${int(i.blocks)} of ${int(i.headers)} · ${int(i.headers - i.blocks)} to go` : int(i.blocks));
 export function fmtTip(i) {
   if (!i.tipTime) return '—';

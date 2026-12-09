@@ -63,6 +63,10 @@ function buildNav() {
   const L = LINKS;
   const items = [[L.boostr.name, L.boostr.url], [L.website.name, L.website.url], ...L.explorers.map((e) => [e.name, e.url])];
   $('#side-links').innerHTML = items.map(([n, u]) => `<a data-url="${esc(u)}" title="${esc(u)}">${esc(n)}<span class="ext">↗</span></a>`).join('');
+  // fade the bottom edge of the menu while there's more to scroll to
+  const sc = $('#side-scroll');
+  const fade = () => sc.classList.toggle('fade-b', sc.scrollTop + sc.clientHeight < sc.scrollHeight - 4);
+  sc.addEventListener('scroll', fade, { passive: true }); addEventListener('resize', fade); setTimeout(fade, 0);
   $('#side-links').addEventListener('click', (e) => { const u = e.target.closest('[data-url]')?.dataset.url; if (u) openLink(u); });
 }
 
@@ -70,6 +74,7 @@ function route() {
   const name = (location.hash.slice(1) || 'overview').split('?')[0];
   const view = VIEWS[name] ? name : 'overview';
   $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === view));
+  $('#nav a.active')?.scrollIntoView({ block: 'nearest' }); // keep the current page visible in a scrolled menu
   current?.unmount?.();
   const main = $('#main');
   main.innerHTML = '';
@@ -107,6 +112,28 @@ export async function saveSettings(patch) {
   return fresh;
 }
 
+/** Network indicator: green = connected (with peer count), amber = trying, red = off. */
+function renderNet(n, ph) {
+  const net = n?.network || {};
+  const peers = net.connections ?? null;
+  let state, text, tipText;
+  if (n?.online) {
+    if (net.networkactive === false) { state = 'off'; text = 'network off'; tipText = 'Networking is turned off on the node (Debug window → Network traffic to turn it back on).'; }
+    else if (!peers) { state = 'try'; text = 'connecting'; tipText = 'The node is online and looking for other GlobalBoost nodes to connect to…'; }
+    else { state = 'on'; text = `${peers} peer${peers === 1 ? '' : 's'}`; tipText = `Connected to ${peers} GlobalBoost nodes (${net.connections_out ?? '?'} outgoing, ${net.connections_in ?? '?'} incoming).`; }
+  } else if (['checking', 'launching', 'starting', 'stopping'].includes(ph.phase)) { state = 'try'; text = ph.phase === 'stopping' ? 'stopping' : 'starting'; tipText = `${ph.title}. ${ph.detail}`; }
+  else if (ph.phase === 'no_access') { state = 'try'; text = 'no access'; tipText = "The node is running, but the app can't read its connections."; }
+  else { state = 'off'; text = 'offline'; tipText = 'The node is not running, so the wallet is not connected to the GlobalBoost network.'; }
+  const lit = state === 'on' ? (peers >= 8 ? 4 : peers >= 5 ? 3 : peers >= 3 ? 2 : 1) : 0;
+  const a = $('#tb-net');
+  a.dataset.state = state; a.title = tipText; a.setAttribute('aria-label', `Network: ${text}`);
+  $('#tb-net-t').textContent = text;
+  a.querySelectorAll('rect').forEach((r, i) => r.classList.toggle('lit', i < lit));
+  const sb = $('#sb-net');
+  sb.dataset.state = state; sb.title = tipText;
+  sb.querySelector('span').textContent = state === 'on' ? `${peers} peers` : text;
+}
+
 function renderChrome(s) {
   const n = s.node;
   const online = !!n?.online;
@@ -119,6 +146,7 @@ function renderChrome(s) {
   $('#side-foot').title = `${ph.title}. ${ph.detail}`;
   $('#node-height').textContent = `height ${online ? int(bc.blocks) : si?.blocks != null ? int(si.blocks) : '—'}`;
   $('#node-peers').textContent = `peers ${online ? n.network?.connections ?? '—' : '—'}`;
+  renderNet(n, ph);
   const bar = $('#sb-progress');
   const showBar = !!si?.active || ph.tone === 'busy';
   bar.hidden = !showBar;
@@ -133,7 +161,7 @@ function renderChrome(s) {
     launching: `<span class="warn">● Starting the node: ${esc(ph.detail)}${ph.since}</span>`,
     starting: `<span class="warn">● Node starting: ${esc(ph.detail)}${ph.since}</span>${si?.pct != null ? ` · last synced ${fmtPct(si.pct)}${blocksTxt}` : ''}`,
     syncing: `<span class="warn">Syncing ${fmtPct(si?.pct)}${blocksTxt}${si?.eta > 0 ? ` · ${esc(fmtEta(si))} left` : ''}</span>${fromLog}`,
-    ready: `<span class="ok">● Synced</span> · block ${int(bc.blocks)} · ${n?.network?.connections ?? 0} peers`,
+    ready: `<span class="ok">● Synced</span> · block ${int(bc.blocks)}`,
     no_access: `<span class="warn">● Node running, but the app can't sign in: open the Node page to fix</span>${si?.pct != null ? ` · ${fmtPct(si.pct)} synced${fromLog}` : ''}`,
     stopping: `<span class="warn">● ${esc(ph.detail)}${ph.since}</span>`,
     stopped: '<span class="err">● Node stopped</span> · <a href="#node" style="color:var(--brand)">Start it on the Node page</a>',
