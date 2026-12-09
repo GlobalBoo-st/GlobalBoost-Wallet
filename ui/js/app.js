@@ -314,6 +314,12 @@ async function init() {
   onboarding();
 }
 
+// UI errors go to the app log (Node → Copy diagnostics).
+const report = (m) => { invoke('app_log', { msg: String(m).slice(0, 500) }).catch(() => {}); };
+window.addEventListener('error', (e) => report(`${e.message} @ ${e.filename?.split('/').pop()}:${e.lineno}`));
+window.addEventListener('unhandledrejection', (e) => report(`unhandled: ${e.reason?.message || e.reason}`));
+
 init().catch((e) => {
+  report(`init failed: ${e}`);
   $('#main').innerHTML = `<div class="banner show" data-kind="error"><div class="msg">Failed to start: ${esc(String(e))}</div></div>`;
 });

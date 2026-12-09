@@ -271,7 +271,10 @@ export function createMock() {
     wallet.wallets.push(pick); settings.wallet = pick; auto.note = null;
   }
 
+  const applog = [];
   const commands = {
+    app_log: ({ msg }) => { applog.push(msg); },
+    diagnostics: () => `GlobalBoost Desktop 0.3.0 (simulator)\ndatadir C:\\Users\\you\\AppData\\Roaming\\GlobalBoost\nactive wallet ${JSON.stringify(settings.wallet)}\n\n${applog.join('\n')}`,
     wallet_rename: async ({ from, to }) => {
       if (!from) throw new Error("The default wallet (wallet.dat in the data folder) can't be renamed. Create a new named wallet instead.");
       if (!/^[A-Za-z0-9 _.-]{1,64}$/.test(to)) throw new Error('Use 1–64 letters, digits, spaces, _ - or . for the name.');

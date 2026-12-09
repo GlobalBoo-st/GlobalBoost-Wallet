@@ -339,6 +339,11 @@ with sync_playwright() as p:
     pg.evaluate("""async () => { const g = window.__gb; g.mock.wallet.dir = ['main', 'cold']; g.mock.settings.walletOpts.autoCreate = true; await g.invoke('node_stop'); g.mock.settings.wallet = 'main'; await g.invoke('node_start'); }""")
     pg.wait_for_function("window.__gb.mock.wallet.wallets.includes('main')", timeout=8000)
 
+    nav("node"); pg.wait_for_selector("#nd-diag")
+    pg.evaluate("window.__copied = null; navigator.clipboard.writeText = (t) => { window.__copied = t; return Promise.resolve(); }")
+    pg.click("#nd-diag"); pg.wait_for_timeout(300)
+    check("GlobalBoost Desktop" in (pg.evaluate("window.__copied") or ""), "Copy diagnostics")
+
     # ── links page ───────────────────────────────────────────────────────
     nav("links")
     check(pg.locator(".link-card").count() == 13, "links page cards")

@@ -6,6 +6,7 @@
 //! validated arguments; no shell is ever involved. Links open only for
 //! allow-listed GlobalBoost hosts and the user's explorer URLs.
 
+mod applog;
 mod miner_rt;
 mod node_rt;
 mod price;
@@ -323,15 +324,32 @@ fn names(v: &Value, key: Option<&str>) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// Pick which wallet to open: the last one used, then the default ("") wallet, then the first on disk.
-fn pick_wallet(last: &str, on_disk: &[String]) -> Option<String> {
+/// Pick which wallet to open: the one this app used last; else the wallet
+/// changed most recently on disk (the one last used, e.g. by the Qt wallet);
+/// else the default ("") wallet; else the first listed.
+fn pick_wallet(
+    last: &str,
+    on_disk: &[String],
+    modified: impl Fn(&str) -> Option<std::time::SystemTime>,
+) -> Option<String> {
     if on_disk.iter().any(|w| w == last) {
         return Some(last.to_string());
+    }
+    if let Some(newest) = on_disk.iter().filter_map(|w| modified(w).map(|t| (t, w))).max_by_key(|(t, _)| *t) {
+        return Some(newest.1.clone());
     }
     if on_disk.iter().any(|w| w.is_empty()) {
         return Some(String::new());
     }
     on_disk.first().cloned()
+}
+
+/// When a wallet's file last changed: `<walletdir>/<name>/wallet.dat`, the
+/// named file itself, or `<walletdir>/wallet.dat` for the default wallet.
+fn wallet_mtime(dir: &std::path::Path, name: &str) -> Option<std::time::SystemTime> {
+    let p = if name.is_empty() { dir.join("wallet.dat") } else { dir.join(name) };
+    let f = if p.is_dir() { p.join("wallet.dat") } else { p };
+    std::fs::metadata(f).and_then(|m| m.modified()).ok()
 }
 
 fn set_active_wallet(st: &AppState, name: &str) {
@@ -376,6 +394,7 @@ fn ensure_wallet(st: &AppState, ep: &NodeEndpoint) -> Vec<String> {
         let on_disk = match ep2.call("listwalletdir", json!([]), None) {
             Ok(v) => names(&v, Some("wallets")),
             Err(e) => {
+                applog::log(format!("listwalletdir failed: {}", e.to_ui()));
                 // Can't see the wallets folder yet: try again on a later poll rather
                 // than creating a wallet the user may already have.
                 let mut a = AUTOLOAD.lock().unwrap();
@@ -388,7 +407,12 @@ fn ensure_wallet(st: &AppState, ep: &NodeEndpoint) -> Vec<String> {
             let s = st2.settings.lock().unwrap();
             (s.wallet_opts.auto_create, s.wallet_opts.default_name.trim().to_string())
         };
-        let note = match pick_wallet(&last, &on_disk) {
+        let wdir = wallets_dir(&ep2);
+        let picked = pick_wallet(&last, &on_disk, |w| wallet_mtime(&wdir, w));
+        applog::log(format!(
+            "wallet auto-load: none loaded; last used {last:?}; on disk {on_disk:?}; picked {picked:?}"
+        ));
+        let note = match picked {
             None if auto_create && gbcore::rpc::valid_wallet_name(&new_name) => {
                 AUTOLOAD.lock().unwrap().note = Some(format!("Creating wallet “{new_name}”…"));
                 // createwallet name disable_private_keys blank passphrase avoid_reuse descriptors load_on_startup
@@ -399,6 +423,7 @@ fn ensure_wallet(st: &AppState, ep: &NodeEndpoint) -> Vec<String> {
                     Duration::from_secs(120),
                 ) {
                     Ok(_) => {
+                        applog::log(format!("createwallet {new_name:?}: ok"));
                         set_active_wallet(&st2, &new_name);
                         AUTOLOAD.lock().unwrap().created = Some(new_name.clone());
                         None
@@ -414,6 +439,7 @@ fn ensure_wallet(st: &AppState, ep: &NodeEndpoint) -> Vec<String> {
                 // Loading can rescan, so allow plenty of time.
                 match ep2.call_raw("loadwallet", json!([name, true]), None, Duration::from_secs(600)) {
                     Ok(_) => {
+                        applog::log(format!("loadwallet {name:?}: ok"));
                         set_active_wallet(&st2, &name);
                         None
                     }
@@ -421,7 +447,10 @@ fn ensure_wallet(st: &AppState, ep: &NodeEndpoint) -> Vec<String> {
                         set_active_wallet(&st2, &name);
                         None
                     }
-                    Err(e) => Some(format!("Couldn't open wallet “{name}”: {}", e.to_ui())),
+                    Err(e) => {
+                        applog::log(format!("loadwallet {name:?} failed: {}", e.to_ui()));
+                        Some(format!("Couldn't open wallet “{name}”: {}", e.to_ui()))
+                    }
                 }
             }
         };
@@ -444,6 +473,18 @@ async fn node_status(state: State<'_, AppState>) -> Result<NodeStatus, String> {
         let ep = st.endpoint();
         let bc = ep.call("getblockchaininfo", json!([]), None);
         let net = ep.call("getnetworkinfo", json!([]), None).unwrap_or(Value::Null);
+        {
+            static LAST: Mutex<Option<String>> = Mutex::new(None);
+            let now = match &bc {
+                Ok(_) => "online".to_string(),
+                Err(e) => e.to_ui(),
+            };
+            let mut last = LAST.lock().unwrap();
+            if last.as_deref() != Some(now.as_str()) {
+                applog::log(format!("node: {now} (managed by app: {managed})"));
+                *last = Some(now);
+            }
+        }
         let loaded_wallets = if bc.is_ok() {
             ensure_wallet(&st, &ep)
         } else {
@@ -481,7 +522,9 @@ async fn node_start(state: State<'_, AppState>) -> Result<String, String> {
         if st.endpoint().call("uptime", json!([]), None).is_ok() {
             return Ok("A node is already running; using it.".to_string());
         }
-        st.start_node().map(|p| format!("Started {}", p.display()))
+        let r = st.start_node().map(|p| format!("Started {}", p.display()));
+        applog::log(format!("node_start: {}", r.as_ref().map(String::as_str).unwrap_or_else(|e| e.as_str())));
+        r
     })
     .await?
 }
@@ -509,8 +552,19 @@ async fn rpc(
 ) -> Result<Value, String> {
     let ep = state.endpoint();
     let wallet = wallet.or_else(|| state.wallet());
-    blocking(move || ep.call(&method, params.unwrap_or_else(|| json!([])), wallet.as_deref()).map_err(|e| e.to_ui()))
-        .await?
+    blocking(move || {
+        let t0 = std::time::Instant::now();
+        let r = ep.call(&method, params.unwrap_or_else(|| json!([])), wallet.as_deref()).map_err(|e| e.to_ui());
+        let ms = t0.elapsed().as_millis();
+        if ms > 3000 {
+            applog::log(format!(
+                "slow rpc {method} ({ms} ms){}",
+                r.as_ref().err().map(|e| format!(": {e}")).unwrap_or_default()
+            ));
+        }
+        r
+    })
+    .await?
 }
 
 /// Debug window console (Qt: Help → Debug window → Console). Off unless enabled in
@@ -1065,6 +1119,37 @@ async fn wallet_rename(state: State<'_, AppState>, from: String, to: String) -> 
     .await?
 }
 
+// ───────────────────────────────────────────── diagnostics
+
+/// UI errors (window.onerror) go to app.log.
+#[tauri::command]
+async fn app_log(msg: String) -> Result<(), String> {
+    applog::log(format!("ui: {}", msg.chars().take(500).collect::<String>()));
+    Ok(())
+}
+
+/// For "Copy diagnostics" on the Node page: app version, paths and the last log lines.
+#[tauri::command]
+async fn diagnostics(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let ep = st.endpoint();
+        let s = st.settings.lock().unwrap().clone();
+        format!(
+            "GlobalBoost Desktop {}\nOS {} {}\ndatadir {}\nchain {:?}\nactive wallet {:?}\napp log {}\n\n{}",
+            app.package_info().version,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            ep.datadir.display(),
+            ep.chain,
+            s.wallet,
+            applog::path().map(|p| p.display().to_string()).unwrap_or_default(),
+            applog::tail(150)
+        )
+    })
+    .await
+}
+
 // ───────────────────────────────────────────── price ticker
 
 static PRICE_CACHE: Mutex<Option<(std::time::Instant, price::Ticker)>> = Mutex::new(None);
@@ -1101,11 +1186,25 @@ pub fn run() {
             Some(vec!["--minimized"]),
         ))
         .setup(|app| {
+            if let Ok(d) = app.path().app_log_dir() {
+                applog::init(d);
+            }
+            applog::log(format!(
+                "---- GlobalBoost Desktop {} starting ({})",
+                app.package_info().version,
+                std::env::consts::OS
+            ));
             let settings_path = app.path().app_config_dir()?.join("settings.json");
             let settings = Settings::load(&settings_path);
             let (chain, datadir) = chain_and_datadir(&settings);
             let daemon = Some(settings.daemon_path.trim()).filter(|p| !p.is_empty()).map(PathBuf::from);
             let auto_start = settings.auto_start_node;
+            applog::log(format!(
+                "chain {:?}, datadir {}, wallet {:?}, auto-start node {auto_start}",
+                chain,
+                datadir.display(),
+                settings.wallet
+            ));
             let start_hidden = settings.window.start_minimized || std::env::args().any(|a| a == "--minimized");
             let state = AppState {
                 miner: MinerRt::new(app.handle().clone()),
@@ -1119,8 +1218,16 @@ pub fn run() {
                 let st = state.clone();
                 std::thread::spawn(move || {
                     // Any answer, even -28 "Loading block index…", means a node is already up.
-                    if matches!(st.endpoint().call("uptime", json!([]), None), Err(node_rt::RpcError::Offline(_))) {
-                        let _ = st.start_node();
+                    match st.endpoint().call("uptime", json!([]), None) {
+                        Err(node_rt::RpcError::Offline(why)) => {
+                            applog::log(format!("no node answering ({why}); starting globalboostd"));
+                            let r = st.start_node();
+                            applog::log(format!("auto-start node: {:?}", r.map(|p| p.display().to_string())));
+                        }
+                        other => applog::log(format!(
+                            "node already running: {:?}",
+                            other.map(|_| "ok").map_err(|e| e.to_ui())
+                        )),
                     }
                 });
             }
@@ -1180,11 +1287,14 @@ pub fn run() {
             miner_stop,
             price_ticker,
             wallet_rename,
+            app_log,
+            diagnostics,
         ])
         .build(tauri::generate_context!())
         .expect("error while building GlobalBoost")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                applog::log("exit");
                 if let Some(st) = app.try_state::<AppState>() {
                     st.miner.shutdown();
                     let stop_node = st.settings.lock().unwrap().stop_node_on_exit;
@@ -1213,10 +1323,15 @@ mod tests {
     #[test]
     fn wallet_choice() {
         let disk = vec!["".to_string(), "cold".to_string(), "main".to_string()];
-        assert_eq!(pick_wallet("main", &disk).as_deref(), Some("main"));
-        assert_eq!(pick_wallet("gone", &disk).as_deref(), Some(""));
-        assert_eq!(pick_wallet("", &["cold".to_string()]).as_deref(), Some("cold"));
-        assert_eq!(pick_wallet("x", &[]), None);
+        let none = |_: &str| None;
+        assert_eq!(pick_wallet("main", &disk, none).as_deref(), Some("main"));
+        assert_eq!(pick_wallet("gone", &disk, none).as_deref(), Some(""));
+        assert_eq!(pick_wallet("", &["cold".to_string()], none).as_deref(), Some("cold"));
+        assert_eq!(pick_wallet("x", &[], none), None);
+        let t = std::time::SystemTime::UNIX_EPOCH;
+        let newest = |w: &str| Some(t + std::time::Duration::from_secs(if w == "cold" { 200 } else { 100 }));
+        assert_eq!(pick_wallet("gone", &disk, newest).as_deref(), Some("cold"));
+        assert_eq!(pick_wallet("main", &disk, newest).as_deref(), Some("main"));
         let v = json!({"wallets": [{"name": ""}, {"name": "cold"}]});
         assert_eq!(names(&v, Some("wallets")), vec!["".to_string(), "cold".to_string()]);
         assert_eq!(names(&json!(["a", "b"]), None), vec!["a".to_string(), "b".to_string()]);

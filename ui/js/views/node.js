@@ -1,5 +1,5 @@
 // Node: status/telemetry, start/stop. Node options live in Settings.
-import { $, int, tip } from '../util.js';
+import { $, int, tip, copy } from '../util.js';
 
 export default {
   mount(root, { store, invoke, toast }) {
@@ -16,13 +16,19 @@ export default {
         <div class="card tile"><div class="cap">Peers${tip('Other GlobalBoost nodes yours is talking to. 8 or more is healthy.')}</div><div class="val" id="nd-peers">—</div><div class="foot" id="nd-inout">—</div></div>
         <div class="card tile"><div class="cap">Version</div><div class="val" id="nd-ver" style="font-size:17px">—</div><div class="foot" id="nd-chain">—</div></div>
         <div class="card tile"><div class="cap">Disk</div><div class="val" id="nd-disk">—</div><div class="foot" id="nd-prune">—</div></div>
-      </div>`;
+      </div>
+      <div class="card pad" style="margin-top:12px;display:flex;align-items:center;gap:12px">
+        <div style="flex:1"><b>Something not working?</b><div class="muted" style="font-size:13px">Copies the app version, data folder and the app's recent log (no keys, passphrases or balances) so you can paste it into a support request.</div></div>
+        <button class="btn" id="nd-diag">Copy diagnostics</button></div>`;
     const el = (id) => $('#' + id, root);
+    el('nd-diag').addEventListener('click', async () => {
+      try { await copy(await invoke('diagnostics')); toast('Diagnostics copied. Paste them into your message.', 'ok'); } catch (e) { toast(String(e), 'error'); }
+    });
     const banner = (t, k) => { el('nd-msg').textContent = t; el('nd-banner').dataset.kind = k; el('nd-banner').classList.toggle('show', !!t); };
     const render = (s) => {
       const n = s.node; const on = !!n?.online; const bc = n?.blockchain || {}; const net = n?.network || {};
-      el('nd-pill').textContent = on ? (bc.initialblockdownload ? 'SYNCING' : 'ONLINE') : n?.managed ? 'STARTING' : 'OFFLINE';
-      el('nd-pill').dataset.state = on ? (bc.initialblockdownload ? 'dispatch' : 'mining') : n?.managed ? 'starting' : 'error';
+      el('nd-pill').textContent = on ? (bc.initialblockdownload ? 'SYNCING' : 'ONLINE') : n?.starting || n?.managed ? 'STARTING' : 'OFFLINE';
+      el('nd-pill').dataset.state = on ? (bc.initialblockdownload ? 'dispatch' : 'mining') : n?.starting || n?.managed ? 'starting' : 'error';
       el('nd-start').disabled = on || !!n?.managed; el('nd-stop').disabled = !on;
       el('nd-sub').textContent = `${n?.managed ? 'started by this app' : on ? 'external node' : 'globalboostd'} · ${n?.datadir || ''}`;
       const pct = on ? Math.min(100, (bc.verificationprogress || 0) * 100) : 0;
