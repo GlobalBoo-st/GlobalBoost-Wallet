@@ -104,6 +104,6 @@ npx tauri dev                           # the real app (needs vendor/ filled: sc
 * ⚠️ Not yet tried by hand on a real Windows PC against a synced node.
 
 ## Third-party code
-Peer locations on the Network window come from data built into the app at build time (`scripts/build-geo.mjs`), so no IP address is ever looked up online: IP→country from [ip-location-db](https://github.com/sapics/ip-location-db) "geo-whois-asn-country" (CC0 1.0), the world outline from Natural Earth via world-atlas (public domain), and country names and positions from [mledoze/countries](https://github.com/mledoze/countries) (ODbL 1.0).
+Peer locations on the Network window come from data built into the app at build time (`scripts/build-geo.mjs`), so no IP address is ever looked up online: IP→country from [ip-location-db](https://github.com/sapics/ip-location-db) country tables ("user-country", PDDL 1.0, with public-domain fallbacks; the one used is credited in the window), the world outline from Natural Earth via world-atlas (public domain), and country names and positions from [mledoze/countries](https://github.com/mledoze/countries) (ODbL 1.0).
 
 `ui/js/vendor/qrcode.js` is Kazuhiko Arase's QR Code Generator (MIT), converted to an ES module; licence in `ui/js/vendor/QRCODE-LICENSE.txt`.

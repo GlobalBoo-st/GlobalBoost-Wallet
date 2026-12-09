@@ -6,7 +6,7 @@
 //   land.json      world land outline as an SVG path in a 360 × 180 equirectangular box
 //
 // Sources (fetched at build time, in CI):
-//   • ip-location-db "geo-whois-asn-country" (CC0 1.0), github.com/sapics/ip-location-db
+//   • ip-location-db country tables (user-country, PDDL 1.0; fallbacks below), github.com/sapics/ip-location-db
 //   • world-countries (mledoze/countries, ODbL 1.0): names and representative lat/lng
 //   • world-atlas land-110m (Natural Earth, public domain)
 //
@@ -20,7 +20,14 @@ import { createRequire } from 'node:module';
 const here = dirname(fileURLToPath(import.meta.url));
 const OUT = join(here, '..', 'ui', 'assets', 'geo');
 mkdirSync(OUT, { recursive: true });
-const RAW = 'https://raw.githubusercontent.com/sapics/ip-location-db/main/geo-whois-asn-country';
+// ip-location-db publishes its CSVs as GitHub release assets under the `latest`
+// tag. Tried in order; the first that downloads and parses is used.
+const REL = 'https://github.com/sapics/ip-location-db/releases/download/latest';
+const SOURCES = [
+  { name: 'ip-location-db user-country', license: 'PDDL 1.0', v4: `${REL}/user-country-ipv4.csv`, v6: `${REL}/user-country-ipv6.csv` },
+  { name: 'ip-location-db iptoasn-country', license: 'PDDL 1.0', v4: `${REL}/iptoasn-country-ipv4.csv`, v6: `${REL}/iptoasn-country-ipv6.csv` },
+  { name: 'ip-location-db geo-whois-asn-country', license: 'CC0 1.0', v4: `${REL}/geo-whois-asn-country-ipv4.csv`, v6: `${REL}/geo-whois-asn-country-ipv6.csv` },
+];
 
 // ── binary formats (little-endian) ──
 // GEO4 | n:u32 | codes:u16 count + 2-byte codes | starts:u32[n] | ends:u32[n] | idx:u16[n]
@@ -98,10 +105,19 @@ function topoToPath(topo, objectName) {
 }
 
 async function real() {
-  const get = async (u) => { const r = await fetch(u); if (!r.ok) throw new Error(`${u}: HTTP ${r.status}`); return r.text(); };
-  const [v4, v6] = await Promise.all([get(`${RAW}/geo-whois-asn-country-ipv4.csv`), get(`${RAW}/geo-whois-asn-country-ipv6.csv`)]);
-  const r4 = parseCsv(v4, false), r6 = parseCsv(v6, true);
-  if (r4.length < 50000 || r6.length < 10000) throw new Error(`suspiciously small tables (${r4.length}, ${r6.length})`);
+  const get = async (u) => { const r = await fetch(u, { redirect: 'follow' }); if (!r.ok) throw new Error(`${u}: HTTP ${r.status}`); return r.text(); };
+  let r4, r6, used;
+  for (const src of SOURCES) {
+    try {
+      const [v4, v6] = await Promise.all([get(src.v4), get(src.v6)]);
+      r4 = parseCsv(v4, false); r6 = parseCsv(v6, true);
+      if (r4.length < 50000 || r6.length < 5000) throw new Error(`suspiciously small tables (${r4.length}, ${r6.length})`);
+      used = src;
+      break;
+    } catch (e) { console.warn(`geo: ${src.name} unavailable: ${e.message}`); }
+  }
+  if (!used) throw new Error('no IP-to-country source could be downloaded');
+  writeFileSync(join(OUT, 'source.json'), JSON.stringify({ ip: `${used.name} (${used.license})` }));
   writeFileSync(join(OUT, 'ipv4.bin'), pack(r4, 'GEO4', false));
   writeFileSync(join(OUT, 'ipv6.bin'), pack(r6, 'GEO6', true));
   const require = createRequire(import.meta.url);
@@ -111,7 +127,7 @@ async function real() {
   writeFileSync(join(OUT, 'countries.json'), JSON.stringify(out));
   const land = JSON.parse(readFileSync(require.resolve('world-atlas/land-110m.json'), 'utf8'));
   writeFileSync(join(OUT, 'land.json'), JSON.stringify({ d: topoToPath(land, 'land') }));
-  console.log(`geo: ${r4.length} IPv4 rows, ${r6.length} IPv6 rows, ${Object.keys(out).length} countries`);
+  console.log(`geo: ${used.name}: ${r4.length} IPv4 rows, ${r6.length} IPv6 rows; ${Object.keys(out).length} countries`);
 }
 
 function stub() {
@@ -129,6 +145,7 @@ function stub() {
     [[-17, 35], [50, 12], [20, -35], [-17, 10]], [[40, 70], [180, 70], [120, 10], [60, 10]], [[113, -12], [153, -12], [150, -38], [115, -34]]];
   const d = blobs.map((b) => 'M' + b.map(([lon, lat]) => `${lon + 180},${90 - lat}`).join('L') + 'Z').join('');
   writeFileSync(join(OUT, 'land.json'), JSON.stringify({ d, stub: true }));
+  writeFileSync(join(OUT, 'source.json'), JSON.stringify({ ip: 'sample data (offline test build)' }));
   console.log('geo: stub data written');
 }
 

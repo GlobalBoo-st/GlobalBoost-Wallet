@@ -21,13 +21,14 @@ async function loadBin(url, wide) {
 
 export async function loadGeo() {
   if (tables) return tables;
-  const [v4, v6, countries, land] = await Promise.all([
+  const [v4, v6, countries, land, source] = await Promise.all([
     loadBin('assets/geo/ipv4.bin', false).catch(() => null),
     loadBin('assets/geo/ipv6.bin', true).catch(() => null),
     fetch('assets/geo/countries.json').then((r) => r.json()).catch(() => ({})),
     fetch('assets/geo/land.json').then((r) => r.json()).catch(() => ({ d: '' })),
+    fetch('assets/geo/source.json').then((r) => r.json()).catch(() => ({})),
   ]);
-  tables = { v4, v6, countries, land };
+  tables = { v4, v6, countries, land, source };
   return tables;
 }
 

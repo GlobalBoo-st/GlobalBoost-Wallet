@@ -30,7 +30,7 @@ export async function openPeers({ invoke, store }) {
       <table class="data peers-table"><thead><tr><th>Location</th><th>Address</th><th>Direction</th><th>Client</th><th class="num">Ping</th><th>Connected</th><th class="num">Traffic ↓ / ↑</th></tr></thead>
       <tbody id="pw-rows"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody></table>
     </div>
-    <p class="muted" style="font-size:12px;margin:10px 0 0">Locations are approximate (country of the network that owns the address) and come from a table built into the app: no address is sent anywhere. Data: ip-location-db (CC0), Natural Earth (public domain), mledoze/countries (ODbL).</p>`;
+    <p class="muted" style="font-size:12px;margin:10px 0 0">Locations are approximate (country of the network that owns the address) and come from a table built into the app: no address is sent anywhere. Data: ${esc(geo.source?.ip || 'ip-location-db')}, Natural Earth (public domain), mledoze/countries (ODbL).</p>`;
 
   const go = modal(html, {
     wide: 'xl',
