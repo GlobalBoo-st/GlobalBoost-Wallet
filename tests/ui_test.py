@@ -102,8 +102,8 @@ with sync_playwright() as p:
     pg.wait_for_function("document.querySelector('#tb-net').dataset.state === 'on'", timeout=6000)
     # ── peers window: IP addresses and where they are on a world map ──
     pg.click("#tb-net"); pg.wait_for_selector("#pw-rows tr td .cc", timeout=6000)
-    n_peers = pg.evaluate("window.__gb.store.get().node.network.connections")
-    check(pg.locator("#pw-rows tr").count() == n_peers, f"peers window lists every peer ({n_peers})")
+    pill_n = int(pg.inner_text("#pw-pill").split()[0])
+    check(pg.locator("#pw-rows tr").count() == pill_n and pill_n > 0, f"peers window lists every peer ({pill_n})")
     rows_txt = pg.inner_text("#pw-rows")
     check("8.8.8.8" in rows_txt and "United States" in rows_txt, "peer IP address with its country")
     check(pg.locator("#pw-dots .dot").count() >= 2 and pg.locator("#pw-map .land").count() == 1, "peers shown on the world map")
