@@ -17,5 +17,6 @@ pub mod fmt;
 pub mod log;
 pub mod miner;
 pub mod price;
+pub mod debuglog;
 pub mod rpc;
 mod sha256;

@@ -51,7 +51,7 @@ export function createMock() {
   const balances = () => ({ mine: { trusted: 1284.53071210, untrusted_pending: 3.5, immature: 25 } });
 
   const nodeTick = setInterval(() => {
-    if (!node.online) return;
+    if (!node.online && !node.external) return;
     if (node.blocks < node.headers) node.blocks = Math.min(node.headers, node.blocks + 3);
     else if (Math.random() < 0.08) { node.headers++; node.blocks++; }
     node.peers = Math.max(3, Math.min(12, node.peers + (Math.random() < 0.5 ? -1 : 1)));
@@ -292,7 +292,8 @@ export function createMock() {
     app_info: () => ({ version: '0.3.0', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: 'C:\\Program Files\\GlobalBoost\\cpuminer', variants: LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })), autoVariant: 'cpuminer-avx2-sha', presets: PRESETS }),
     settings_get: () => structuredClone(settings),
     settings_set: ({ settings: s }) => { Object.assign(settings, structuredClone(s)); },
-    node_status: () => (node.external ? { wallet: settings.wallet, loadedWallets: [], online: false, managed: false, runningElsewhere: true, chain: settings.chain, datadir: 'C:\\Users\\you\\AppData\\Roaming\\GlobalBoost', error: 'offline: no cookie at C:\\Users\\you\\AppData\\Roaming\\GlobalBoost\\.cookie', blockchain: null, network: null }
+    node_status: () => (node.external ? { log: { height: node.blocks, headers: node.headers, progress: node.blocks / node.headers, tipTime: (Date.now() / 1000 | 0) - (node.headers - node.blocks) * 600 - 60, tipLoggedAt: Date.now() / 1000 | 0, message: null, stopped: false, loaded: true },
+      wallet: settings.wallet, loadedWallets: [], online: false, managed: false, runningElsewhere: true, chain: settings.chain, datadir: 'C:\\Users\\you\\AppData\\Roaming\\GlobalBoost', error: 'offline: no cookie at C:\\Users\\you\\AppData\\Roaming\\GlobalBoost\\.cookie', blockchain: null, network: null }
       : node.online && Date.now() < (node.warmUntil || 0) ? {
       wallet: settings.wallet, loadedWallets: [], online: false, managed: node.managed, chain: settings.chain, datadir: 'C:\\Users\\you\\AppData\\Roaming\\GlobalBoost',
       error: 'node error -28: Loading block index…', starting: 'Loading block index…', blockchain: null, network: null,

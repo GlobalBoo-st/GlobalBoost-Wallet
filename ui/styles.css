@@ -548,3 +548,14 @@ main { grid-column: 2; grid-row: 2; }
 .sync-note { font-size: 13px; color: var(--muted); line-height: 1.5; margin: 0 0 14px; }
 #sb-sync { cursor: pointer; }
 @media (max-width: 1180px) { .sync-card { flex-direction: column; text-align: center; } .sync-kv { text-align: left; } }
+
+/* sync progress along the top edge of the status bar */
+.statusbar { position: relative; }
+.sb-progress { position: absolute; left: 0; right: 0; top: -1px; height: 3px; background: rgba(56,189,248,.12); }
+.sb-progress[hidden] { display: none; }
+.sb-progress i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--brand), var(--share)); box-shadow: 0 0 8px rgba(56,189,248,.7); transition: width .8s ease; }
+.sb-progress.indeterminate i { width: 30% !important; animation: sbind 1.6s ease-in-out infinite; }
+@keyframes sbind { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+.sync-detail { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 18px; margin-top: 14px; font-size: 13.5px; }
+.sync-detail div span { display: block; color: var(--muted); font-size: 12px; margin-bottom: 2px; }
+.sync-detail div b { font: 600 14px var(--mono); }

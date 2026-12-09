@@ -2,7 +2,8 @@
 // catches up, instead of leaving the user with a spinning cursor. Shows the
 // stage, a progress ring, blocks, how far behind the chain is, speed, ETA and
 // peers. "Continue in background" hides it; the status bar keeps the progress.
-import { $, esc, int, human } from './util.js';
+import { $, esc } from './util.js';
+import { syncInfo, fmtPct, fmtBlocks, fmtTip, fmtSpeed, fmtEta } from './syncstate.js';
 
 const R = 74, C = 2 * Math.PI * R;
 
@@ -29,71 +30,39 @@ export function startSyncScreen({ store, toast }) {
           <dt>Time left</dt><dd id="sy-eta">—</dd>
           <dt>Peers</dt><dd id="sy-peers">—</dd>
         </dl>
+        <p class="sync-note" id="sy-src" hidden>The app can't sign in to this node, so this progress is read from its log file (debug.log). <a href="#node" style="color:var(--brand)">Fix access on the Node page →</a></p>
         <p class="sync-note">Your wallet checks every block itself, so balances and sending are only accurate once it's in sync. You can look around meanwhile; pool mining works now.</p>
         <div class="row" style="gap:8px;margin-top:4px"><button class="btn" id="sy-hide">Continue in background</button><a class="btn ghost" href="#node" id="sy-node">Node details</a></div>
       </div>
     </div>`;
   const el = (id) => $('#' + id, box);
   let dismissed = false, wasShown = false, suppressed = false;
-  const samples = []; // [seconds, blocks, progress]
 
   el('sy-hide').addEventListener('click', () => { dismissed = true; render(store.get()); });
   el('sy-node').addEventListener('click', () => { dismissed = true; render(store.get()); });
 
-  function rate(bc) {
-    const now = Date.now() / 1000;
-    if (samples.length && bc.blocks < samples[samples.length - 1][1]) samples.length = 0; // node restarted / reindex
-    const last = samples[samples.length - 1];
-    if (!last || last[1] !== bc.blocks) samples.push([now, bc.blocks, bc.verificationprogress || 0]);
-    while (samples.length > 60 || (samples.length > 2 && now - samples[0][0] > 900)) samples.shift();
-    if (samples.length < 2) return null;
-    const [t0, b0, p0] = samples[0];
-    const dt = now - t0;
-    if (dt < 5) return null;
-    return { bps: (bc.blocks - b0) / dt, pps: ((bc.verificationprogress || 0) - p0) / dt };
-  }
-
   function render(s) {
     const n = s.node;
-    const bc = n?.online ? n.blockchain || {} : null;
-    const behind = bc && (bc.initialblockdownload || (bc.headers || 0) - (bc.blocks || 0) > 2 || (bc.verificationprogress ?? 1) < 0.9999);
-    const starting = !n?.online && (!!n?.starting || (!!n?.managed && !n?.runningElsewhere));
-    const show = !dismissed && !suppressed && (starting || !!behind);
+    const i = syncInfo(n);
+    const active = !!i?.active;
+    const show = !dismissed && !suppressed && active;
     box.hidden = !show;
     document.body.classList.toggle('syncing', show);
-    if (wasShown && !behind && !starting && n?.online) { toast('Blockchain synced. Everything is ready.', 'ok'); wasShown = false; dismissed = false; }
-    if (behind || starting) wasShown = true;
+    if (wasShown && !active && n?.online) { toast('Blockchain synced. Everything is ready.', 'ok'); wasShown = false; dismissed = false; }
+    if (active) wasShown = true;
     if (!show) return;
-
-    if (starting) {
-      el('sy-title').textContent = 'Starting the node';
-      el('sy-stage').textContent = n.starting ? `${n.starting} This takes a few seconds to a few minutes.` : 'Launching globalboostd…';
-      el('sy-pct').textContent = '…'; el('sy-pct-l').textContent = 'starting';
-      el('sy-bar').style.strokeDashoffset = String(C * 0.92);
-      for (const k of ['sy-blocks', 'sy-date', 'sy-speed', 'sy-eta', 'sy-peers']) el(k).textContent = '—';
-      return;
-    }
-    const pct = Math.max(0, Math.min(100, (bc.verificationprogress || 0) * 100));
-    el('sy-pct').textContent = pct >= 99.995 ? '100%' : `${pct.toFixed(pct > 99 ? 2 : 1)}%`;
-    el('sy-pct-l').textContent = 'synced';
-    el('sy-bar').style.strokeDashoffset = String(C * (1 - pct / 100));
-    const peers = n.network?.connections ?? 0;
-    const noHeaders = !(bc.headers > bc.blocks) && bc.initialblockdownload;
-    el('sy-title').textContent = pct > 99.9 ? 'Almost there' : 'Syncing the blockchain';
-    el('sy-stage').textContent = peers === 0 ? 'Looking for other GlobalBoost nodes to download from…'
-      : noHeaders ? 'Downloading block headers from peers…'
-      : pct > 99.9 ? 'Catching up the last few blocks…'
-      : 'Downloading and checking blocks. Each one is verified on your computer.';
-    el('sy-blocks').textContent = bc.headers ? `${int(bc.blocks)} of ${int(bc.headers)}${bc.headers > bc.blocks ? ` · ${int(bc.headers - bc.blocks)} to go` : ''}` : int(bc.blocks);
-    if (bc.time) {
-      const ago = Date.now() / 1000 - bc.time;
-      el('sy-date').textContent = `${new Date(bc.time * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}${ago > 3600 ? ` · ${human(ago)} behind` : ''}`;
-    } else el('sy-date').textContent = '—';
-    const r = rate(bc);
-    el('sy-speed').textContent = r && r.bps > 0 ? `${r.bps >= 10 ? int(r.bps) : r.bps.toFixed(1)} blocks/s` : 'measuring…';
-    const left = (1 - (bc.verificationprogress || 0));
-    el('sy-eta').textContent = r && r.pps > 0 ? `about ${human(left / r.pps)}` : r && r.bps > 0 && bc.headers > bc.blocks ? `about ${human((bc.headers - bc.blocks) / r.bps)}` : 'estimating…';
-    el('sy-peers').innerHTML = peers ? esc(String(peers)) : '<span style="color:var(--warning)">0 · check your internet connection</span>';
+    el('sy-title').textContent = i.starting ? 'Starting the node' : i.pct > 99.9 ? 'Almost there' : 'Syncing the blockchain';
+    el('sy-stage').textContent = i.stage + (i.source === 'log' && !i.starting ? '' : '');
+    el('sy-pct').textContent = i.pct == null ? '…' : fmtPct(i.pct);
+    el('sy-pct-l').textContent = i.starting && i.pct == null ? 'starting' : 'synced';
+    el('sy-bar').style.strokeDashoffset = String(C * (1 - (i.pct ?? 8) / 100));
+    el('sy-blocks').textContent = fmtBlocks(i);
+    el('sy-date').textContent = fmtTip(i);
+    el('sy-speed').textContent = i.blocks == null ? '—' : fmtSpeed(i);
+    el('sy-eta').textContent = i.blocks == null ? '—' : fmtEta(i);
+    el('sy-peers').innerHTML = i.peers == null ? (i.source === 'log' ? '<span class="muted">not available (no RPC access)</span>' : '—')
+      : i.peers ? esc(String(i.peers)) : '<span style="color:var(--warning)">0 · check your internet connection</span>';
+    el('sy-src').hidden = i.source !== 'log';
   }
   store.sub(render);
   render(store.get());

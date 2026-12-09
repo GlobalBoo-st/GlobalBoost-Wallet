@@ -1,5 +1,6 @@
 // Node: status/telemetry, start/stop. Node options live in Settings.
-import { $, int, tip, copy, ask } from '../util.js';
+import { $, int, tip, copy, ask, esc } from '../util.js';
+import { syncInfo, fmtPct, fmtBlocks, fmtTip, fmtSpeed, fmtEta } from '../syncstate.js';
 
 export const RUNNING_ELSEWHERE = 'A GlobalBoost node (globalboostd) is already running, but the app can\'t sign in to it. Usually its login file (.cookie) was removed when a second copy tried to start. Press Restart node: the app asks it to stop (or ends it if it won\'t), then starts a fresh node it can talk to.';
 
@@ -12,6 +13,14 @@ export default {
       <div class="card pad" style="margin-bottom:12px">
         <div class="section-label">Sync${tip('Your node downloads and checks every block. Balances and history are complete once it reaches 100%.')}<span class="grow"></span><span class="hint mono" id="nd-sync-t">—</span></div>
         <div class="progress"><div id="nd-bar"></div></div>
+        <div class="muted" id="nd-stage" style="margin-top:10px;font-size:13.5px"></div>
+        <div class="sync-detail">
+          <div><span>Blocks</span><b id="nd-s-blocks">—</b></div>
+          <div><span>Latest block</span><b id="nd-s-tip">—</b></div>
+          <div><span>Speed</span><b id="nd-s-speed">—</b></div>
+          <div><span>Time left</span><b id="nd-s-eta">—</b></div>
+          <div><span>Source</span><b id="nd-s-src">—</b></div>
+        </div>
       </div>
       <div class="grid g4">
         <div class="card tile" data-accent="brand"><div class="cap">Blocks</div><div class="val" id="nd-blocks">—</div><div class="foot" id="nd-headers">—</div></div>
@@ -42,11 +51,20 @@ export default {
       el('nd-start').disabled = on || !!n?.managed || ext || !!n?.starting; el('nd-stop').disabled = !on;
       el('nd-start').hidden = ext; el('nd-restart').hidden = !ext;
       if (ext) { el('nd-pill').textContent = 'RUNNING · NO ACCESS'; el('nd-pill').dataset.state = 'paused'; }
+      const sx = syncInfo(n);
+      if (sx?.active && !sx.starting && !on) { el('nd-pill').textContent = `SYNCING ${fmtPct(sx.pct)}`; el('nd-pill').dataset.state = 'dispatch'; }
       el('nd-sub').textContent = `${n?.managed ? 'started by this app' : on ? 'external node' : 'globalboostd'} · ${n?.datadir || ''}`;
-      const pct = on ? Math.min(100, (bc.verificationprogress || 0) * 100) : 0;
-      el('nd-bar').style.width = `${pct}%`;
-      el('nd-sync-t').textContent = on ? `${(Math.floor(pct * 100) / 100).toFixed(2)}% · ${int(bc.blocks)} / ${int(bc.headers)}` : '—';
+      const si = syncInfo(n);
+      el('nd-bar').style.width = `${si?.pct ?? 0}%`;
+      el('nd-sync-t').textContent = si ? `${fmtPct(si.pct)}${si.active ? '' : ' · synced'}` : '—';
+      el('nd-stage').textContent = si ? si.stage : n?.runningElsewhere ? 'No sync information: the node log could not be read.' : 'The node is not running.';
+      el('nd-s-blocks').textContent = si ? fmtBlocks(si) : '—';
+      el('nd-s-tip').textContent = si ? fmtTip(si) : '—';
+      el('nd-s-speed').textContent = si?.active && si.blocks != null ? fmtSpeed(si) : '—';
+      el('nd-s-eta').textContent = si?.active && si.blocks != null ? fmtEta(si) : si && !si.active ? 'done' : '—';
+      el('nd-s-src').innerHTML = !si ? '—' : si.source === 'rpc' ? 'node RPC (live)' : '<span style="color:var(--warning)">node log (debug.log)</span>';
       el('nd-blocks').textContent = on ? int(bc.blocks) : '—'; el('nd-headers').textContent = on ? `headers ${int(bc.headers)}` : '—';
+      if (!on && si?.blocks != null) { el('nd-blocks').textContent = int(si.blocks); el('nd-headers').textContent = si.headers ? `headers ${int(si.headers)}` : 'from the node log'; }
       el('nd-peers').textContent = on ? net.connections ?? '—' : '—'; el('nd-inout').textContent = on ? `in ${net.connections_in ?? 0} · out ${net.connections_out ?? 0}` : '—';
       el('nd-ver').textContent = net.subversion || '—'; el('nd-chain').textContent = on ? `chain ${bc.chain}` : '—';
       el('nd-disk').textContent = bc.size_on_disk ? `${(bc.size_on_disk / 1e9).toFixed(2)} GB` : '—';

@@ -290,6 +290,43 @@ struct NodeStatus {
     starting: Option<String>,
     /// A globalboostd is running but the app can't reach or log in to it.
     running_elsewhere: bool,
+    /// Sync progress read from the node's debug.log, when RPC isn't available.
+    log: Option<LogSync>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LogSync {
+    height: Option<u64>,
+    headers: Option<u64>,
+    progress: Option<f64>,
+    tip_time: Option<i64>,
+    tip_logged_at: Option<i64>,
+    message: Option<String>,
+    stopped: bool,
+    loaded: bool,
+}
+
+/// Tail of `<chain dir>/debug.log` → sync progress (works without RPC access).
+fn read_log_sync(ep: &NodeEndpoint) -> Option<LogSync> {
+    use std::io::{Read, Seek, SeekFrom};
+    let dir = gbcore::rpc::cookie_path(&ep.datadir, ep.chain).parent()?.to_path_buf();
+    let mut f = std::fs::File::open(dir.join("debug.log")).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(256 * 1024))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let s = gbcore::debuglog::parse_tail(&String::from_utf8_lossy(&buf));
+    Some(LogSync {
+        height: s.height,
+        headers: s.headers,
+        progress: s.progress,
+        tip_time: s.tip_time,
+        tip_logged_at: s.tip_logged_at,
+        message: s.message,
+        stopped: s.stopped,
+        loaded: s.loaded,
+    })
 }
 
 // ───────────────────────────────────────────── wallet auto-load
@@ -505,6 +542,8 @@ async fn node_status(state: State<'_, AppState>) -> Result<NodeStatus, String> {
             datadir: ep.datadir.display().to_string(),
             daemon_path: daemon.map(|d| d.display().to_string()),
             error: bc.as_ref().err().map(|e| e.to_ui()),
+            // Only needed when RPC isn't answering (starting up, or no login).
+            log: if bc.is_ok() { None } else { read_log_sync(&ep) },
             running_elsewhere: match &bc {
                 Err(node_rt::RpcError::Offline(_)) | Err(node_rt::RpcError::Other(_)) if !managed => {
                     !winproc::find_processes(&format!("globalboostd{}", winproc::EXE)).is_empty() || ep.port_open()

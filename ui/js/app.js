@@ -6,6 +6,7 @@ import { celebrate, tick, ring } from './celebrate.js';
 import { initWindowControls, startTicker, initPalette } from './chrome.js';
 import { startProgress } from './play.js';
 import { startSyncScreen } from './syncscreen.js';
+import { syncInfo, fmtPct, fmtEta } from './syncstate.js';
 import overview from './views/overview.js';
 import send from './views/send.js';
 import receive from './views/receive.js';
@@ -104,18 +105,6 @@ export async function saveSettings(patch) {
   return fresh;
 }
 
-// ── sync ETA from block progress samples ─────────────────────
-const samples = [];
-function syncEta(bc) {
-  const now = Date.now() / 1000;
-  samples.push([now, bc.blocks]);
-  while (samples.length > 40 || (samples.length && now - samples[0][0] > 600)) samples.shift();
-  if (samples.length < 3) return '';
-  const [t0, b0] = samples[0];
-  const rate = (bc.blocks - b0) / (now - t0);
-  return rate > 0 ? ` · ~${human((bc.headers - bc.blocks) / rate)} left` : '';
-}
-
 function renderChrome(s) {
   const n = s.node;
   const online = !!n?.online;
@@ -126,13 +115,22 @@ function renderChrome(s) {
   if (starting) $('#node-dot').className = 'dot warn';
   $('#node-label').textContent = online ? (syncing ? 'Syncing' : 'Node online') : starting || n?.managed ? 'Node starting' : n?.runningElsewhere ? 'No access' : 'Node offline';
   if (!online && n?.runningElsewhere) $('#node-dot').className = 'dot warn';
-  $('#node-height').textContent = `height ${online ? int(bc.blocks) : '—'}`;
+  const si0 = syncInfo(n);
+  $('#node-height').textContent = `height ${online ? int(bc.blocks) : si0?.blocks != null ? int(si0.blocks) : '—'}`;
   $('#node-peers').textContent = `peers ${online ? n.network?.connections ?? '—' : '—'}`;
-  const pct = online && bc.verificationprogress != null ? Math.min(100, bc.verificationprogress * 100) : null;
-  $('#sb-sync').innerHTML = online
-    ? (syncing ? `<span class="warn">Syncing ${(Math.floor(pct * 100) / 100).toFixed(2)}% · ${int(bc.blocks)}/${int(bc.headers)}${esc(syncEta(bc))}</span>` : `<span class="ok">● Synced</span> · block ${int(bc.blocks)} · ${n.network?.connections ?? 0} peers`)
-    : starting ? `<span class="warn">● Node starting: ${esc(n.starting)}</span>`
-    : n?.runningElsewhere ? '<span class="warn">● Node running, but the app can\'t connect: see Node page</span>' : `<span class="err">● Node offline</span>`;
+  const si = si0;
+  const bar = $('#sb-progress');
+  bar.hidden = !si?.active;
+  if (si?.active) {
+    bar.classList.toggle('indeterminate', si.pct == null);
+    $('#sb-progress-bar').style.width = `${si.pct ?? 0}%`;
+  }
+  const blocksTxt = si?.blocks != null ? ` · ${int(si.blocks)}${si.headers > si.blocks ? `/${int(si.headers)}` : ''}` : '';
+  $('#sb-sync').innerHTML = online && !si?.active ? `<span class="ok">● Synced</span> · block ${int(bc.blocks)} · ${n.network?.connections ?? 0} peers`
+    : si?.active && si.starting ? `<span class="warn">● Node starting: ${esc(si.stage)}</span>${blocksTxt}`
+    : si?.active ? `<span class="warn">Syncing ${fmtPct(si.pct)}${blocksTxt}${si.eta > 0 ? ` · ${esc(fmtEta(si))} left` : ''}</span>${si.source === 'log' ? ' <span class="muted">(from node log)</span>' : ''}`
+    : si && !si.active ? `<span class="ok">● Node synced</span>${blocksTxt} <span class="warn">· the app can't sign in: see Node page</span>`
+    : n?.runningElsewhere ? '<span class="warn">● Node running, but the app can\'t connect: see Node page</span>' : '<span class="err">● Node offline</span>';
   $('#sb-chain').textContent = (s.settings?.chain || 'main').toUpperCase();
   const loaded = n?.loadedWallets;
   $('#sb-wallet').innerHTML = online && n.walletNote ? `<span class="warn">${n.walletNote.startsWith('Loading') ? esc(n.walletNote) : '⚠ no wallet open'}</span>`
