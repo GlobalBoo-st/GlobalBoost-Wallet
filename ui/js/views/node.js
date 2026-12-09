@@ -1,11 +1,13 @@
 // Node: status/telemetry, start/stop. Node options live in Settings.
-import { $, int, tip, copy } from '../util.js';
+import { $, int, tip, copy, ask } from '../util.js';
+
+export const RUNNING_ELSEWHERE = 'A GlobalBoost node (globalboostd) is already running, but the app can\'t sign in to it. Usually its login file (.cookie) was removed when a second copy tried to start. Press Restart node: the app asks it to stop (or ends it if it won\'t), then starts a fresh node it can talk to.';
 
 export default {
   mount(root, { store, invoke, toast }) {
     root.innerHTML = `
       <div class="page-head"><div><h1>Node</h1><div class="sub" id="nd-sub">globalboostd</div></div><span class="pill" id="nd-pill">OFFLINE</span><div class="grow"></div>
-        <a class="btn ghost" href="#settings">Node settings</a><button class="btn danger" id="nd-stop">Stop node</button><button class="btn primary" id="nd-start">Start node</button></div>
+        <a class="btn ghost" href="#settings">Node settings</a><button class="btn danger" id="nd-stop">Stop node</button><button class="btn warn" id="nd-restart" hidden>Restart node</button><button class="btn primary" id="nd-start">Start node</button></div>
       <div class="banner" id="nd-banner"><div class="msg" id="nd-msg"></div></div>
       <div class="card pad" style="margin-bottom:12px">
         <div class="section-label">Sync${tip('Your node downloads and checks every block. Balances and history are complete once it reaches 100%.')}<span class="grow"></span><span class="hint mono" id="nd-sync-t">—</span></div>
@@ -21,6 +23,13 @@ export default {
         <div style="flex:1"><b>Something not working?</b><div class="muted" style="font-size:13px">Copies the app version, data folder and the app's recent log (no keys, passphrases or balances) so you can paste it into a support request.</div></div>
         <button class="btn" id="nd-diag">Copy diagnostics</button></div>`;
     const el = (id) => $('#' + id, root);
+    el('nd-restart').addEventListener('click', async () => {
+      const ok = await ask({ title: 'Restart the running node?', body: 'The app first asks globalboostd to shut down cleanly. If it can\'t be reached, the process is ended, which is like a power cut for the node: it re-checks its latest blocks on the next start. Your wallet files are not touched.', ok: 'Restart node', danger: true });
+      if (!ok) return;
+      el('nd-restart').disabled = true; toast('Restarting the node… this can take up to a minute.');
+      try { toast(await invoke('node_force_restart'), 'ok'); } catch (e) { toast(String(e), 'error'); }
+      el('nd-restart').disabled = false;
+    });
     el('nd-diag').addEventListener('click', async () => {
       try { await copy(await invoke('diagnostics')); toast('Diagnostics copied. Paste them into your message.', 'ok'); } catch (e) { toast(String(e), 'error'); }
     });
@@ -29,7 +38,10 @@ export default {
       const n = s.node; const on = !!n?.online; const bc = n?.blockchain || {}; const net = n?.network || {};
       el('nd-pill').textContent = on ? (bc.initialblockdownload ? 'SYNCING' : 'ONLINE') : n?.starting || n?.managed ? 'STARTING' : 'OFFLINE';
       el('nd-pill').dataset.state = on ? (bc.initialblockdownload ? 'dispatch' : 'mining') : n?.starting || n?.managed ? 'starting' : 'error';
-      el('nd-start').disabled = on || !!n?.managed; el('nd-stop').disabled = !on;
+      const ext = !on && !!n?.runningElsewhere;
+      el('nd-start').disabled = on || !!n?.managed || ext || !!n?.starting; el('nd-stop').disabled = !on;
+      el('nd-start').hidden = ext; el('nd-restart').hidden = !ext;
+      if (ext) { el('nd-pill').textContent = 'RUNNING · NO ACCESS'; el('nd-pill').dataset.state = 'paused'; }
       el('nd-sub').textContent = `${n?.managed ? 'started by this app' : on ? 'external node' : 'globalboostd'} · ${n?.datadir || ''}`;
       const pct = on ? Math.min(100, (bc.verificationprogress || 0) * 100) : 0;
       el('nd-bar').style.width = `${pct}%`;
@@ -39,7 +51,9 @@ export default {
       el('nd-ver').textContent = net.subversion || '—'; el('nd-chain').textContent = on ? `chain ${bc.chain}` : '—';
       el('nd-disk').textContent = bc.size_on_disk ? `${(bc.size_on_disk / 1e9).toFixed(2)} GB` : '—';
       el('nd-prune').textContent = bc.pruned ? 'pruned' : 'full blockchain';
-      if (!on && n?.error && !n.managed) banner(n.daemonPath ? 'The node is not running. Press Start node.' : 'globalboostd was not found. Install GlobalBoost Core 25.x or set its path in Settings → Advanced.', 'warning'); else banner('', '');
+      if (ext) banner(RUNNING_ELSEWHERE, 'warning');
+      else if (!on && n?.starting) banner(`The node is starting: ${n.starting}`, 'info');
+      else if (!on && n?.error && !n.managed) banner(n.daemonPath ? 'The node is not running. Press Start node.' : 'globalboostd was not found. Install GlobalBoost Core 25.x or set its path in Settings → Advanced.', 'warning'); else banner('', '');
     };
     const unsub = store.sub(render); render(store.get());
     el('nd-start').addEventListener('click', async () => { el('nd-start').disabled = true; try { toast(await invoke('node_start'), 'ok'); } catch (e) { banner(String(e), 'error'); } });

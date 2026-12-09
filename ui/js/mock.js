@@ -273,6 +273,7 @@ export function createMock() {
 
   const applog = [];
   const commands = {
+    node_force_restart: async () => { await sleep(800); node.external = false; Object.assign(node, { online: true, managed: true, startedAt: Date.now() / 1000 | 0, peers: 4 }); auto.done = false; return 'Previous node stopped; started globalboostd.exe'; },
     app_log: ({ msg }) => { applog.push(msg); },
     diagnostics: () => `GlobalBoost Desktop 0.3.0 (simulator)\ndatadir C:\\Users\\you\\AppData\\Roaming\\GlobalBoost\nactive wallet ${JSON.stringify(settings.wallet)}\n\n${applog.join('\n')}`,
     wallet_rename: async ({ from, to }) => {
@@ -291,7 +292,8 @@ export function createMock() {
     app_info: () => ({ version: '0.3.0', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: 'C:\\Program Files\\GlobalBoost\\cpuminer', variants: LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })), autoVariant: 'cpuminer-avx2-sha', presets: PRESETS }),
     settings_get: () => structuredClone(settings),
     settings_set: ({ settings: s }) => { Object.assign(settings, structuredClone(s)); },
-    node_status: () => (node.online && Date.now() < (node.warmUntil || 0) ? {
+    node_status: () => (node.external ? { wallet: settings.wallet, loadedWallets: [], online: false, managed: false, runningElsewhere: true, chain: settings.chain, datadir: 'C:\\Users\\you\\AppData\\Roaming\\GlobalBoost', error: 'offline: no cookie at C:\\Users\\you\\AppData\\Roaming\\GlobalBoost\\.cookie', blockchain: null, network: null }
+      : node.online && Date.now() < (node.warmUntil || 0) ? {
       wallet: settings.wallet, loadedWallets: [], online: false, managed: node.managed, chain: settings.chain, datadir: 'C:\\Users\\you\\AppData\\Roaming\\GlobalBoost',
       error: 'node error -28: Loading block index…', starting: 'Loading block index…', blockchain: null, network: null,
     } : (autoload(), {
@@ -300,7 +302,7 @@ export function createMock() {
       daemonPath: 'C:\\Program Files\\GlobalBoost\\daemon\\globalboostd.exe', error: node.online ? null : 'offline: could not connect to the node',
       blockchain: node.online ? rpc('getblockchaininfo') : null, network: node.online ? rpc('getnetworkinfo') : null,
     })),
-    node_start: async () => { if (node.online) return 'A node is already running; using it.'; await sleep(600 / speed); Object.assign(node, { online: true, managed: true, warmUntil: Date.now() + (node.warmMs || 0), startedAt: Date.now() / 1000 | 0, peers: 4 }); return 'Started globalboostd.exe'; },
+    node_start: async () => { if (node.external) throw new Error('A GlobalBoost node (globalboostd) is already running. The app will use it.'); if (node.online) return 'A node is already running; using it.'; await sleep(600 / speed); Object.assign(node, { online: true, managed: true, warmUntil: Date.now() + (node.warmMs || 0), startedAt: Date.now() / 1000 | 0, peers: 4 }); return 'Started globalboostd.exe'; },
     node_stop: async () => { if (m.running && m.cfg?.preset === 'solo') halt('stopped', '-- stopped --'); await sleep(500 / speed); Object.assign(node, { online: false, managed: false, peers: 0 }); auto.done = false; auto.up = 0; },
     rpc: ({ method, params }) => rpc(method, params || []),
     wallet_send: async ({ request: r }) => {

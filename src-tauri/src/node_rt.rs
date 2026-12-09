@@ -17,6 +17,10 @@ use std::time::Duration;
 pub struct NodeEndpoint {
     pub chain: Chain,
     pub datadir: PathBuf,
+    /// This app's own RPC login, given to nodes it starts with `-rpcauth`.
+    /// Used when the node's `.cookie` is missing or stale (a second copy of
+    /// globalboostd that fails to start deletes the running node's cookie).
+    pub app_auth: Option<(String, String)>,
 }
 
 pub struct NodeRuntime {
@@ -49,11 +53,25 @@ impl RpcError {
 }
 
 impl NodeEndpoint {
-    fn credentials(&self) -> Result<(String, String), RpcError> {
+    fn cookie(&self) -> Result<(String, String), RpcError> {
         let path = rpc::cookie_path(&self.datadir, self.chain);
         let text = std::fs::read_to_string(&path)
             .map_err(|_| RpcError::Offline(format!("no cookie at {}", path.display())))?;
         rpc::parse_cookie(&text).ok_or_else(|| RpcError::Offline("unreadable cookie".into()))
+    }
+
+    fn credentials(&self) -> Result<(String, String), RpcError> {
+        match (self.cookie(), &self.app_auth) {
+            (Ok(c), _) => Ok(c),
+            (Err(_), Some(a)) => Ok(a.clone()),
+            (Err(e), None) => Err(e),
+        }
+    }
+
+    /// Is something listening on the RPC port? (A node is up even if we can't log in.)
+    pub fn port_open(&self) -> bool {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.chain.rpc_port()));
+        std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok()
     }
 
     /// Raw call (no allow-list): used internally for `stop` and by `call`.
@@ -65,6 +83,25 @@ impl NodeEndpoint {
         timeout: Duration,
     ) -> Result<Value, RpcError> {
         let (user, pass) = self.credentials()?;
+        match self.send(method, &params, wallet, timeout, &user, &pass) {
+            // Stale cookie: try this app's own login before giving up.
+            Err(RpcError::Offline(m)) if m.starts_with("authentication failed") => match &self.app_auth {
+                Some((u, p)) if *u != user => self.send(method, &params, wallet, timeout, u, p),
+                _ => Err(RpcError::Offline(m)),
+            },
+            r => r,
+        }
+    }
+
+    fn send(
+        &self,
+        method: &str,
+        params: &Value,
+        wallet: Option<&str>,
+        timeout: Duration,
+        user: &str,
+        pass: &str,
+    ) -> Result<Value, RpcError> {
         let path = match wallet {
             Some(w) if rpc::is_wallet_method(method) => rpc::wallet_path(w),
             _ => "/".to_string(),
@@ -73,7 +110,7 @@ impl NodeEndpoint {
         let body = json!({ "jsonrpc": "1.0", "id": "gbdesktop", "method": method, "params": params });
         let resp = ureq::post(&url)
             .timeout(timeout)
-            .set("Authorization", &rpc::basic_auth(&user, &pass))
+            .set("Authorization", &rpc::basic_auth(user, pass))
             .set("Content-Type", "application/json")
             .send_json(body);
         let v: Value = match resp {
@@ -116,8 +153,21 @@ impl NodeEndpoint {
 }
 
 impl NodeRuntime {
-    pub fn new(chain: Chain, datadir: PathBuf, daemon_path: Option<PathBuf>) -> Self {
-        NodeRuntime { ep: NodeEndpoint { chain, datadir }, child: None, daemon_path }
+    pub fn new(
+        chain: Chain,
+        datadir: PathBuf,
+        daemon_path: Option<PathBuf>,
+        app_auth: Option<(String, String)>,
+    ) -> Self {
+        NodeRuntime { ep: NodeEndpoint { chain, datadir, app_auth }, child: None, daemon_path }
+    }
+
+    /// A globalboostd is running that this app didn't start (or lost track of).
+    pub fn running_elsewhere(&mut self) -> bool {
+        if self.managed_running() {
+            return false;
+        }
+        !winproc::find_processes(&format!("globalboostd{}", winproc::EXE)).is_empty() || self.ep.port_open()
     }
 
     pub fn managed_running(&mut self) -> bool {
@@ -160,6 +210,11 @@ impl NodeRuntime {
         if self.managed_running() {
             return Err("The node is already running.".into());
         }
+        // Never start a second copy: it would fail on the data-directory lock
+        // and, on its way out, delete the running node's RPC cookie.
+        if self.running_elsewhere() {
+            return Err("A GlobalBoost node (globalboostd) is already running. The app will use it.".into());
+        }
         let exe = self.locate_daemon(resource_dir).ok_or(
             "globalboostd was not found. Install GlobalBoost Core 25.x or set the daemon path in Node settings.",
         )?;
@@ -177,6 +232,13 @@ impl NodeRuntime {
         }
         // Options from the Settings page (prune, dbcache, proxy, UPnP, …), validated in settings.rs.
         cmd.args(extra_args);
+        // The app's own login, so it can always reach a node it started even if the cookie goes away.
+        if let Some((user, pass)) = &self.ep.app_auth {
+            let mut salt = [0u8; 16];
+            if getrandom::getrandom(&mut salt).is_ok() {
+                cmd.arg(format!("-rpcauth={}", rpc::rpcauth_line(user, &rpc::hex(&salt), pass)));
+            }
+        }
         winproc::hide_window(&mut cmd, false);
         let child = cmd.spawn().map_err(|e| format!("Could not start {}: {e}", exe.display()))?;
         self.child = Some(child);

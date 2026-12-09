@@ -200,6 +200,32 @@ pub fn valid_wallet_name(name: &str) -> bool {
         && !matches!(name.to_ascii_uppercase().as_str(), "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "LPT1")
 }
 
+/// HMAC-SHA256 (RFC 2104).
+pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&crate::sha256::sha256(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+    inner.extend_from_slice(msg);
+    let ih = crate::sha256::sha256(&inner);
+    let mut outer: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+    outer.extend_from_slice(&ih);
+    crate::sha256::sha256(&outer)
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The `-rpcauth=` value for user/password with a hex salt, exactly as the
+/// node's share/rpcauth/rpcauth.py makes it: HMAC-SHA256(key = salt, msg = password).
+pub fn rpcauth_line(user: &str, salt_hex: &str, password: &str) -> String {
+    format!("{user}:{salt_hex}${}", hex(&hmac_sha256(salt_hex.as_bytes(), password.as_bytes())))
+}
+
 pub fn is_wallet_method(m: &str) -> bool {
     matches!(
         m,
@@ -408,6 +434,18 @@ mod tests {
             vec![r#"[{"Yabc": 1.5}]"#.to_string(), "6".to_string()]
         );
         assert!(split_console("getinfo \"x").is_err());
+        // RFC 4231 test case 2
+        assert_eq!(
+            hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        // RFC 4231 test case 6 (key longer than the block)
+        assert_eq!(
+            hex(&hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+        let line = rpcauth_line("gbdesktop", "00ff", "pw");
+        assert!(line.starts_with("gbdesktop:00ff$") && line.len() == "gbdesktop:00ff$".len() + 64);
         assert!(valid_wallet_name("BSTY_Wallet") && valid_wallet_name("cold storage-2"));
         for bad in ["", ".x", "a/b", "a\\b", "..", "x..y", " x", "x ", "con", "é", "a:b"] {
             assert!(!valid_wallet_name(bad), "{bad:?}");

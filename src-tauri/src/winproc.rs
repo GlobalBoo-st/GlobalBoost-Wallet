@@ -61,6 +61,49 @@ mod imp {
         }
     }
 
+    /// PIDs of running processes whose image name matches `exe` (case-insensitive).
+    pub fn find_processes(exe: &str) -> Vec<u32> {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        };
+        let mut out = Vec::new();
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+                return out;
+            }
+            let mut e: PROCESSENTRY32W = std::mem::zeroed();
+            e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut ok = Process32FirstW(snap, &mut e) != 0;
+            while ok {
+                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                let name = String::from_utf16_lossy(&e.szExeFile[..len]);
+                if name.eq_ignore_ascii_case(exe) {
+                    out.push(e.th32ProcessID);
+                }
+                ok = Process32NextW(snap, &mut e) != 0;
+            }
+            CloseHandle(snap);
+        }
+        out
+    }
+
+    /// Hard-stop a process (used only after the user confirms, when a node
+    /// can't be asked to stop over RPC).
+    pub fn terminate(pid: u32) -> bool {
+        use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if h.is_null() {
+                return false;
+            }
+            let ok = TerminateProcess(h, 1) != 0;
+            CloseHandle(h);
+            ok
+        }
+    }
+
     pub fn hide_window(cmd: &mut Command, low_priority: bool) {
         let mut flags = CREATE_NO_WINDOW;
         if low_priority {
@@ -83,9 +126,15 @@ mod imp {
         }
     }
     pub fn hide_window(_cmd: &mut Command, _low_priority: bool) {}
+    pub fn find_processes(_exe: &str) -> Vec<u32> {
+        Vec::new()
+    }
+    pub fn terminate(_pid: u32) -> bool {
+        false
+    }
 }
 
-pub use imp::{hide_window, Job};
+pub use imp::{find_processes, hide_window, terminate, Job};
 
 #[cfg(windows)]
 pub const EXE: &str = ".exe";

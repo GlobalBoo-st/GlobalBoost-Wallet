@@ -170,7 +170,7 @@ fn settings_set_now(state: &AppState, settings: Settings) -> Result<(), String> 
         n.daemon_path = Some(settings.daemon_path.trim()).filter(|p| !p.is_empty()).map(PathBuf::from);
         // Switching network/datadir only applies while we don't own a running node.
         if !n.managed_running() {
-            n.ep = NodeEndpoint { chain, datadir };
+            n.ep = NodeEndpoint { chain, datadir, app_auth: n.ep.app_auth.clone() };
         }
     }
     *state.settings.lock().unwrap() = settings;
@@ -288,6 +288,8 @@ struct NodeStatus {
     wallet_created: Option<String>,
     /// The node is running but still starting up; its own progress message.
     starting: Option<String>,
+    /// A globalboostd is running but the app can't reach or log in to it.
+    running_elsewhere: bool,
 }
 
 // ───────────────────────────────────────────── wallet auto-load
@@ -503,6 +505,12 @@ async fn node_status(state: State<'_, AppState>) -> Result<NodeStatus, String> {
             datadir: ep.datadir.display().to_string(),
             daemon_path: daemon.map(|d| d.display().to_string()),
             error: bc.as_ref().err().map(|e| e.to_ui()),
+            running_elsewhere: match &bc {
+                Err(node_rt::RpcError::Offline(_)) | Err(node_rt::RpcError::Other(_)) if !managed => {
+                    !winproc::find_processes(&format!("globalboostd{}", winproc::EXE)).is_empty() || ep.port_open()
+                }
+                _ => false,
+            },
             starting: match &bc {
                 // -28 = RPC_IN_WARMUP: "Loading block index…", "Verifying blocks…", "Loading wallet…"
                 Err(node_rt::RpcError::Node { code: -28, message }) => Some(message.clone()),
@@ -1119,6 +1127,69 @@ async fn wallet_rename(state: State<'_, AppState>, from: String, to: String) -> 
     .await?
 }
 
+// ───────────────────────────────────────────── app RPC login
+
+/// This app's own RPC user/password (`rpc-login.json` in the app config folder,
+/// created once). Given to nodes the app starts via `-rpcauth`, so the app can
+/// still reach them when the node's `.cookie` disappears. Local-only: the node
+/// binds RPC to 127.0.0.1.
+fn load_app_auth(dir: &std::path::Path) -> Option<(String, String)> {
+    let path = dir.join("rpc-login.json");
+    if let Ok(v) = std::fs::read_to_string(&path).map(|t| serde_json::from_str::<Value>(&t).unwrap_or(Value::Null)) {
+        if let (Some(u), Some(p)) = (v.get("user").and_then(Value::as_str), v.get("password").and_then(Value::as_str)) {
+            if !u.is_empty() && p.len() >= 32 {
+                return Some((u.to_string(), p.to_string()));
+            }
+        }
+    }
+    let mut raw = [0u8; 32];
+    getrandom::getrandom(&mut raw).ok()?;
+    let (user, pass) = ("gbdesktop".to_string(), gbcore::rpc::hex(&raw));
+    let _ = std::fs::create_dir_all(dir);
+    std::fs::write(&path, json!({ "user": user, "password": pass }).to_string()).ok()?;
+    Some((user, pass))
+}
+
+/// A node is running that the app can't log in to (no/stale cookie): ask it to
+/// stop, and if it won't, end it (the user confirmed in the UI), then start a
+/// fresh node this app manages.
+#[tauri::command]
+async fn node_force_restart(state: State<'_, AppState>) -> Result<String, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let exe = format!("globalboostd{}", winproc::EXE);
+        let ep = st.endpoint();
+        let _ = ep.call_raw("stop", json!([]), None, Duration::from_secs(5));
+        let gone = |secs: u64| {
+            let end = std::time::Instant::now() + Duration::from_secs(secs);
+            while std::time::Instant::now() < end {
+                if winproc::find_processes(&exe).is_empty() && !ep.port_open() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            false
+        };
+        let mut how = "stopped";
+        if !gone(20) {
+            let pids = winproc::find_processes(&exe);
+            applog::log(format!("force restart: ending globalboostd {pids:?}"));
+            for pid in &pids {
+                winproc::terminate(*pid);
+            }
+            how = "ended";
+            if !gone(15) {
+                return Err("The running node didn't close. Restart the computer, then open GlobalBoost again.".into());
+            }
+        }
+        // Old cookie belongs to the dead node; the new one writes a fresh file.
+        let r = st.start_node().map(|p| format!("Previous node {how}; started {}", p.display()));
+        applog::log(format!("force restart: {r:?}"));
+        r
+    })
+    .await?
+}
+
 // ───────────────────────────────────────────── diagnostics
 
 /// UI errors (window.onerror) go to app.log.
@@ -1195,6 +1266,7 @@ pub fn run() {
                 std::env::consts::OS
             ));
             let settings_path = app.path().app_config_dir()?.join("settings.json");
+            let app_auth = load_app_auth(&app.path().app_config_dir()?);
             let settings = Settings::load(&settings_path);
             let (chain, datadir) = chain_and_datadir(&settings);
             let daemon = Some(settings.daemon_path.trim()).filter(|p| !p.is_empty()).map(PathBuf::from);
@@ -1208,7 +1280,7 @@ pub fn run() {
             let start_hidden = settings.window.start_minimized || std::env::args().any(|a| a == "--minimized");
             let state = AppState {
                 miner: MinerRt::new(app.handle().clone()),
-                node: Arc::new(Mutex::new(NodeRuntime::new(chain, datadir, daemon))),
+                node: Arc::new(Mutex::new(NodeRuntime::new(chain, datadir, daemon, app_auth))),
                 settings: Arc::new(Mutex::new(settings)),
                 settings_path,
                 cpu: Arc::new(gbcore::cpu::detect()),
@@ -1289,6 +1361,7 @@ pub fn run() {
             wallet_rename,
             app_log,
             diagnostics,
+            node_force_restart,
         ])
         .build(tauri::generate_context!())
         .expect("error while building GlobalBoost")

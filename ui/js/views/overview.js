@@ -62,7 +62,8 @@ export default {
       const n = store.get().node;
       if (!n?.online) {
         const busy = n?.starting || n?.managed;
-        el('ov-msg').innerHTML = n?.starting ? `The node is starting: <b>${esc(n.starting)}</b> This can take a few minutes after an update or an unclean shutdown; the app stays usable meanwhile.`
+        el('ov-msg').innerHTML = n?.runningElsewhere ? 'A GlobalBoost node is already running, but the app can\'t sign in to it. <a href="#node" style="color:var(--brand)">Fix it on the Node page →</a>'
+          : n?.starting ? `The node is starting: <b>${esc(n.starting)}</b> This can take a few minutes after an update or an unclean shutdown; the app stays usable meanwhile.`
           : n?.managed ? 'The node is starting…' : 'The node is not running. <a href="#node" style="color:var(--brand)">Start it on the Node page →</a>';
         el('ov-banner').dataset.kind = busy ? 'info' : 'warning'; el('ov-banner').classList.add('show');
         return;

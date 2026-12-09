@@ -339,6 +339,17 @@ with sync_playwright() as p:
     pg.evaluate("""async () => { const g = window.__gb; g.mock.wallet.dir = ['main', 'cold']; g.mock.settings.walletOpts.autoCreate = true; await g.invoke('node_stop'); g.mock.settings.wallet = 'main'; await g.invoke('node_start'); }""")
     pg.wait_for_function("window.__gb.mock.wallet.wallets.includes('main')", timeout=8000)
 
+    # ── a node is running but the app can't log in (cookie deleted) → no "start it", offer Restart ──
+    pg.evaluate("Object.assign(window.__gb.mock.node, { online: false, managed: false, external: true })")
+    nav("node"); pg.wait_for_function("!document.querySelector('#nd-restart').hidden", timeout=6000)
+    check(pg.locator("#nd-start").is_hidden() and "already running" in pg.inner_text("#nd-msg"), "detects a running node it can't reach; no Start")
+    check("can't connect" in pg.inner_text("#sb-sync"), "status bar explains the running node")
+    pg.screenshot(path=str(OUT / "14-node-no-access.png"))
+    pg.click("#nd-restart"); pg.wait_for_selector("#modal-back.show"); pg.click("[data-x='0']"); pg.wait_for_timeout(450)
+    pg.click("#nd-restart"); pg.wait_for_selector("#modal-back.show"); pg.wait_for_timeout(450); pg.click("[data-x='1']")
+    pg.wait_for_function("window.__gb.store.get().node.online", timeout=10000)
+    check(pg.locator("#nd-restart").is_hidden(), "Restart node brings it back under the app's control")
+
     nav("node"); pg.wait_for_selector("#nd-diag")
     pg.evaluate("window.__copied = null; navigator.clipboard.writeText = (t) => { window.__copied = t; return Promise.resolve(); }")
     pg.click("#nd-diag"); pg.wait_for_timeout(300)
