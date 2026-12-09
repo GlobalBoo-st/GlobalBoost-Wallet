@@ -55,6 +55,10 @@ export class Stage {
     this.onVis = () => this.schedule();
     document.addEventListener('visibilitychange', this.onVis);
     this.reduced.addEventListener?.('change', this.onVis);
+    // Don't animate while scrolled out of view.
+    this.onScreen = true;
+    this.io = typeof IntersectionObserver === 'function' ? new IntersectionObserver(([e]) => { this.onScreen = e.isIntersecting; this.schedule(); }) : null;
+    this.io?.observe(canvas);
     this.resize();
     this.loadSprites();
   }
@@ -107,7 +111,7 @@ export class Stage {
   pulseWork() { this.workAt = performance.now(); }
 
   schedule() {
-    const run = this.animated && document.visibilityState === 'visible' && this.canvas.isConnected;
+    const run = this.animated && this.onScreen && document.visibilityState === 'visible' && this.canvas.isConnected;
     if (run && !this.raf) this.raf = requestAnimationFrame((ts) => this.frame(ts));
     if (!run && this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
   }
@@ -120,6 +124,7 @@ export class Stage {
   }
   destroy() {
     this.ro.disconnect();
+    this.io?.disconnect();
     document.removeEventListener('visibilitychange', this.onVis);
     this.reduced.removeEventListener?.('change', this.onVis);
     if (this.raf) cancelAnimationFrame(this.raf);

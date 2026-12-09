@@ -64,7 +64,7 @@ export default {
       const n = store.get().node;
       if (!n?.online) {
         const ph = nodePhase(n);
-        el('ov-msg').innerHTML = `<b>${esc(ph.title)}${esc(ph.since)}.</b> ${esc(ph.detail)} `
+        el('ov-msg').innerHTML = `<b>${esc(ph.title)}${esc(ph.since)}.</b> ${esc(/[.…!?]$/.test(ph.detail) ? ph.detail : `${ph.detail}.`)} `
           + (ph.phase === 'stopped' ? '<a href="#node" style="color:var(--brand)">Start it on the Node page →</a>'
             : ph.phase === 'no_access' ? '<a href="#node" style="color:var(--brand)">Fix it on the Node page →</a>'
             : '<a href="#" id="ov-status" style="color:var(--brand)">Show progress →</a>');

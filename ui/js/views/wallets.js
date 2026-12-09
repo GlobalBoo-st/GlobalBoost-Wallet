@@ -57,7 +57,7 @@ export default {
       const d = e.target.dataset || {};
       try {
         if (d.rename != null) {
-          const r = await ask({ title: `Rename wallet “${esc(d.rename)}”`, body: 'The wallet is closed, its folder renamed, and it is opened again under the new name. Your coins and keys are not changed. Make a backup first if you haven\'t.', ok: 'Rename', input: { label: 'New name', value: d.rename } });
+          const r = await ask({ title: `Rename wallet “${d.rename}”`, body: 'The wallet is closed, its folder renamed, and it is opened again under the new name. Your coins and keys are not changed. Make a backup first if you haven\'t.', ok: 'Rename', input: { label: 'New name', value: d.rename } });
           if (!r) return;
           const to = (r.value || '').trim();
           if (!validWalletName(to)) { toast('Use 1–64 letters, digits, spaces, _ - or . for the name.', 'error'); return; }
@@ -70,7 +70,7 @@ export default {
         if (d.use != null) { await saveSettings({ wallet: d.use }); toast(`Using wallet “${d.use || 'default'}”`, 'ok'); }
         if (d.open != null) { await rpc('loadwallet', [d.open]); await saveSettings({ wallet: d.open }); toast(`Opened “${d.open}”`, 'ok'); }
         if (d.close != null) {
-          const ok = await ask({ title: `Close wallet “${esc(d.close)}”?`, body: 'Closing unloads the wallet from the node. You can open it again any time.', ok: 'Close wallet' });
+          const ok = await ask({ title: `Close wallet “${d.close}”?`, body: 'Closing unloads the wallet from the node. You can open it again any time.', ok: 'Close wallet' });
           if (!ok) return;
           await rpc('unloadwallet', [d.close]);
           // Switch to another open wallet; if none is left, remember this one so it opens next time.
@@ -79,10 +79,6 @@ export default {
           toast('Wallet closed', 'ok');
         }
         load();
-    // Reload when the node opens or closes wallets on its own (auto-load / auto-create).
-    let seenKey = JSON.stringify(store.get().node?.loadedWallets || []);
-    const unsub = store.sub((st) => { const k = JSON.stringify(st.node?.loadedWallets || []); if (k !== seenKey) { seenKey = k; load(); } });
-    this._cleanup = unsub;
       } catch (err) { toast(String(err), 'error'); }
     });
 
@@ -94,7 +90,7 @@ export default {
         <div class="config" style="display:flex;flex-direction:column;gap:12px">
           <div class="field"><label for="cw-name">Wallet name</label><input id="cw-name" type="text" maxlength="64" autofocus value="${esc(suggest)}"></div>
           <label class="check"><input type="checkbox" id="cw-enc" checked> Encrypt wallet</label>
-          <div class="field" id="cw-pp"><label for="cw-p1">Passphrase (10+ random characters or 8+ words)</label><input id="cw-p1" type="password" autocomplete="new-password"><input id="cw-p2" type="password" placeholder="repeat passphrase" style="margin-top:6px" autocomplete="new-password"></div>
+          <div class="field" id="cw-pp"><label for="cw-p1">Passphrase (at least 10 characters; several random words is best)</label><input id="cw-p1" type="password" autocomplete="new-password"><input id="cw-p2" type="password" placeholder="repeat passphrase" style="margin-top:6px" autocomplete="new-password"></div>
           <label class="check"><input type="checkbox" id="cw-nokeys"> Disable private keys (watch-only)</label>
           <label class="check"><input type="checkbox" id="cw-blank"> Make blank wallet (no keys or seed)</label>
           <label class="check"><input type="checkbox" id="cw-signer"> External signer (hardware wallet via HWI)</label>
@@ -102,13 +98,16 @@ export default {
         <div class="actions"><button class="btn" data-x="0">Cancel</button><button class="btn primary" data-x="1">Create</button></div>`,
       { onMount: (box, close) => {
         $('#cw-enc', box).addEventListener('change', (e) => { $('#cw-pp', box).hidden = !e.target.checked; });
+        // Enter in a text field means Create.
+        box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input[type="text"], input[type="password"]')) { e.preventDefault(); $('[data-x="1"]', box).click(); } });
         box.addEventListener('click', (e) => {
           const x = e.target.dataset?.x; if (!x) return;
           if (x === '0') return close(null);
           const name = $('#cw-name', box).value.trim(), enc = $('#cw-enc', box).checked, p1 = $('#cw-p1', box).value, p2 = $('#cw-p2', box).value;
           if (!validWalletName(name)) return toastFn('Use 1–64 letters, digits, spaces, _ - or . for the name.', 'error');
           if (known.includes(name)) return toastFn(`A wallet called “${name}” already exists.`, 'error');
-          if (enc && (p1.length < 8 || p1 !== p2)) return toastFn(p1 !== p2 ? 'Passphrases do not match.' : 'Use a longer passphrase.', 'error');
+          if (enc && p1.length < 10) return toastFn('Use a passphrase of at least 10 characters.', 'error');
+          if (enc && p1 !== p2) return toastFn('Passphrases do not match.', 'error');
           close({ name, enc, p1, nokeys: $('#cw-nokeys', box).checked, blank: $('#cw-blank', box).checked, signer: $('#cw-signer', box).checked });
         });
       } });
@@ -119,10 +118,6 @@ export default {
         await saveSettings({ wallet: r.name });
         toast(`Wallet “${r.name}” created. Back it up now.`, 'ok');
         load();
-    // Reload when the node opens or closes wallets on its own (auto-load / auto-create).
-    let seenKey = JSON.stringify(store.get().node?.loadedWallets || []);
-    const unsub = store.sub((st) => { const k = JSON.stringify(st.node?.loadedWallets || []); if (k !== seenKey) { seenKey = k; load(); } });
-    this._cleanup = unsub;
       } catch (e) { toast(String(e), 'error'); }
     });
 
@@ -138,26 +133,44 @@ export default {
       try { const p = await invoke('wallet_backup'); if (p) toast(`Backup saved to ${p}`, 'ok'); } catch (e) { toast(String(e), 'error'); }
     });
 
+    // One dialog for a new passphrase (and the current one when changing it).
+    // Problems are shown inside the dialog straight away, so nothing is lost.
+    const MIN_PASS = 10;
+    const passDialog = ({ title, intro = '', current = false, ok }) => modal(`<h2>${esc(title)}</h2>${intro}
+      <div class="config" style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
+        ${current ? '<div class="field"><label for="pp-cur">Current passphrase</label><input id="pp-cur" type="password" autocomplete="current-password" autofocus></div>' : ''}
+        <div class="field"><label for="pp-new">New passphrase (at least ${MIN_PASS} characters)</label><input id="pp-new" type="password" autocomplete="new-password" ${current ? '' : 'autofocus'}></div>
+        <div class="field"><label for="pp-rep">Repeat new passphrase</label><input id="pp-rep" type="password" autocomplete="new-password"></div>
+        <div class="err" id="pp-err" role="alert" style="color:var(--danger);min-height:1.2em"></div>
+      </div>
+      <div class="actions"><button class="btn" data-x="0">Cancel</button><button class="btn primary" data-x="1">${esc(ok)}</button></div>`,
+    { onMount: (box, close) => {
+      const v = (id) => $('#' + id, box)?.value ?? '';
+      const submit = () => {
+        const err = current && !v('pp-cur') ? 'Enter your current passphrase.' : v('pp-new').length < MIN_PASS ? `Use at least ${MIN_PASS} characters.` : v('pp-new') !== v('pp-rep') ? 'The new passphrases do not match.' : '';
+        if (err) { $('#pp-err', box).textContent = err; return; }
+        close({ cur: v('pp-cur'), pass: v('pp-new') });
+      };
+      box.addEventListener('click', (e) => { const x = e.target.closest('[data-x]')?.dataset.x; if (x === '0') close(null); else if (x === '1') submit(); });
+      box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input')) { e.preventDefault(); submit(); } });
+    } });
     el('wl-encrypt').addEventListener('click', async () => {
-      const a = await ask({ title: 'Encrypt wallet', body: '<p>Encryption protects your coins if someone gets your computer. <b>If you forget the passphrase, you lose access to your coins.</b> Write it down and keep it safe.</p><p class="muted">After encrypting, make a new backup. Older backups stay unencrypted.</p>', ok: 'Next', input: { label: 'New passphrase', type: 'password' } });
-      if (!a || a.value.length < 8) { if (a) toast('Use at least 8 characters.', 'error'); return; }
-      const b = await ask({ title: 'Confirm passphrase', ok: 'Encrypt wallet', danger: true, input: { label: 'Repeat passphrase', type: 'password' } });
-      if (!b) return;
-      if (a.value !== b.value) { toast('Passphrases do not match.', 'error'); return; }
-      try { await rpc('encryptwallet', [a.value]); toast('Wallet encrypted. Make a new backup now.', 'ok'); load(); } catch (e) { toast(String(e), 'error'); }
+      const r = await passDialog({ title: 'Encrypt wallet', ok: 'Encrypt wallet', intro: '<p>Encryption protects your coins if someone gets your computer. <b>If you forget the passphrase, you lose access to your coins.</b> Write it down and keep it safe.</p><p class="muted">After encrypting, make a new backup. Older backups stay unencrypted.</p>' });
+      if (!r) return;
+      try { await rpc('encryptwallet', [r.pass]); toast('Wallet encrypted. Make a new backup now.', 'ok'); load(); } catch (e) { toast(String(e), 'error'); }
     });
     el('wl-pass').addEventListener('click', async () => {
-      const o = await ask({ title: 'Change passphrase', ok: 'Next', input: { label: 'Current passphrase', type: 'password' } }); if (!o) return;
-      const n = await ask({ title: 'Change passphrase', ok: 'Next', input: { label: 'New passphrase', type: 'password' } }); if (!n) return;
-      const n2 = await ask({ title: 'Change passphrase', ok: 'Change', input: { label: 'Repeat new passphrase', type: 'password' } }); if (!n2) return;
-      if (n.value !== n2.value || n.value.length < 8) { toast(n.value !== n2.value ? 'New passphrases do not match.' : 'Use at least 8 characters.', 'error'); return; }
-      try { await rpc('walletpassphrasechange', [o.value, n.value]); toast('Passphrase changed', 'ok'); } catch (e) { toast(String(e), 'error'); }
+      const r = await passDialog({ title: 'Change passphrase', ok: 'Change passphrase', current: true });
+      if (!r) return;
+      try { await rpc('walletpassphrasechange', [r.cur, r.pass]); toast('Passphrase changed', 'ok'); } catch (e) { toast(String(e), 'error'); }
     });
     el('wl-lock').addEventListener('click', async () => { try { await rpc('walletlock'); toast('Wallet locked', 'ok'); load(); } catch (e) { toast(String(e), 'error'); } });
     el('wl-rescan').addEventListener('click', async () => {
       const r = await ask({ title: 'Rescan blockchain', body: 'Looks through the chain again for transactions that belong to this wallet. Useful after importing keys. This can take a long time.', ok: 'Rescan', input: { label: 'Start height (empty = from the beginning)' } });
       if (!r) return;
-      try { toast('Rescan started…'); await rpc('rescanblockchain', r.value.trim() ? [+r.value.trim()] : []); toast('Rescan finished', 'ok'); load(); } catch (e) { toast(String(e), 'error'); }
+      const h = r.value.trim();
+      if (h && !/^\d+$/.test(h)) { toast('Start height must be a whole number (or empty).', 'error'); return; }
+      try { toast('Rescan started…'); await rpc('rescanblockchain', h ? [+h] : []); toast('Rescan finished', 'ok'); load(); } catch (e) { toast(String(e), 'error'); }
     });
     el('wl-keypool').addEventListener('click', async () => {
       try { await rpc('keypoolrefill'); toast('Key pool refilled', 'ok'); load(); } catch (e) { toast(String(e), 'error'); }

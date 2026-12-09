@@ -37,8 +37,16 @@ pub struct LogStatus {
 /// Parse `YYYY-MM-DDTHH:MM:SSZ` to unix seconds.
 pub fn parse_ts(s: &str) -> Option<i64> {
     let b = s.as_bytes();
-    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[19] != b'Z'
-    {
+    if b.len() < 20 {
+        return None;
+    }
+    // optional fractional seconds (-logtimemicros): 2026-02-12T12:56:13.123456Z
+    let z_ok = (b.len() == 20 && b[19] == b'Z')
+        || (b[19] == b'.'
+            && b.len() > 21
+            && b[b.len() - 1] == b'Z'
+            && b[20..b.len() - 1].iter().all(u8::is_ascii_digit));
+    if b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || !z_ok {
         return None;
     }
     let n = |a: usize, z: usize| s.get(a..z)?.parse::<i64>().ok();
@@ -69,8 +77,15 @@ fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 pub fn parse_tail(text: &str) -> LogStatus {
     let mut st = LogStatus::default();
     for line in text.lines() {
-        let ts = line.get(..20).and_then(parse_ts);
-        let body = line.get(21..).unwrap_or("");
+        // "<timestamp> [thread] message": the timestamp may carry microseconds and a
+        // thread name may follow it (-logtimemicros, -logthreadnames)
+        let (stamp, mut body) = line.split_once(' ').unwrap_or((line, ""));
+        let ts = parse_ts(stamp);
+        if body.starts_with('[') {
+            if let Some((_, rest)) = body.split_once("] ") {
+                body = rest;
+            }
+        }
         if body.contains(" version v") && body.contains("Core") && !body.contains("UpdateTip") {
             // a new run starts: forget what the previous run said
             st = LogStatus {
@@ -145,6 +160,15 @@ mod tests {
         assert_eq!(s.message.as_deref(), Some("Loading block index…"));
         assert!(!s.stopped, "a new run started after the shutdown");
         assert_eq!(s.started_at, parse_ts("2026-12-08T21:51:20Z"));
+    }
+
+    #[test]
+    fn micros_and_thread_names() {
+        assert_eq!(parse_ts("2026-02-12T12:56:13.123456Z"), parse_ts("2026-02-12T12:56:13Z"));
+        let log = "2026-12-08T21:52:00.000001Z [msghand] UpdateTip: new best=aa height=42 version=0x2 date='2026-02-13T00:00:00Z' progress=0.5 cache=1MiB\n2026-12-08T21:52:01.5Z [init] init message: Verifying blocks…\n";
+        let s = parse_tail(log);
+        assert_eq!(s.height, Some(42));
+        assert_eq!(s.message.as_deref(), Some("Verifying blocks…"));
     }
 
     #[test]

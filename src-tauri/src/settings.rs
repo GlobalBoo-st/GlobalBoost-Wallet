@@ -315,8 +315,17 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Load settings. A file that exists but can't be parsed is kept aside as
+    /// `settings.json.bad` (never silently overwritten) and defaults are used.
     pub fn load(path: &Path) -> Settings {
-        std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let Ok(text) = std::fs::read_to_string(path) else { return Settings::default() };
+        match serde_json::from_str(&text) {
+            Ok(s) => s,
+            Err(_) => {
+                let _ = std::fs::rename(path, path.with_extension("json.bad"));
+                Settings::default()
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -330,9 +339,20 @@ impl Settings {
             copy.miner.password.clear();
         }
         copy.requests.truncate(500);
-        let tmp: PathBuf = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&copy)?)?;
-        std::fs::rename(tmp, path)
+        // Write a unique temp file, flush it to disk, then swap it in, so a crash or
+        // power cut leaves either the old or the new file, never a half-written one.
+        use std::io::Write;
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp: PathBuf = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&serde_json::to_vec_pretty(&copy)?)?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
     }
 }
 

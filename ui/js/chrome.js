@@ -40,6 +40,8 @@ export function initWindowControls(isMock) {
 // ── price formatting ─────────────────────────────────────────
 export function usd(v, digits) {
   if (v == null || !isFinite(v)) return '—';
+  // Very small prices keep 3 significant digits instead of showing $0.000000.
+  if (digits == null && v > 0 && v < 0.000001) return `$${v.toPrecision(3)}`;
   const d = digits ?? (v >= 100 ? 2 : v >= 1 ? 3 : v >= 0.01 ? 5 : 6);
   return `$${v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })}`;
 }
@@ -50,7 +52,7 @@ export function usdShort(v) {
   return `$${v.toFixed(v >= 100 ? 0 : 2)}`;
 }
 export function quote(m) {
-  if (m.quote === 'BTC') return `${Math.round(m.last * 1e8).toLocaleString('en-US')} sat`;
+  if (m.quote === 'BTC') { const sat = m.last * 1e8; return sat > 0 && sat < 1 ? `${sat.toPrecision(2)} sat` : `${Math.round(sat).toLocaleString('en-US')} sat`; }
   if (m.quote === 'LTC') return `${(m.last * 1e3).toFixed(3)} mŁ`;
   if (/USD/.test(m.quote)) return usd(m.last);
   return `${m.last} ${m.quote}`;
@@ -124,40 +126,62 @@ export function startTicker({ store, invoke }) {
 
 // ── command palette (Ctrl+K) ─────────────────────────────────
 export function initPalette({ items, icons }) {
-  let open = null;
-  const close = () => { open?.remove(); open = null; };
+  let open = null, prevFocus = null;
+  const close = () => {
+    if (!open) return;
+    open.remove(); open = null;
+    setTimeout(() => prevFocus?.focus?.(), 0); // back to where the user was
+  };
   const show = () => {
     if (open) return;
+    prevFocus = document.activeElement;
     const back = document.createElement('div');
     back.className = 'palette';
-    back.innerHTML = '<div class="box" role="dialog" aria-label="Command palette"><input type="text" placeholder="Type a page or action…" aria-label="Search" spellcheck="false"><ul role="listbox"></ul></div>';
+    back.innerHTML = '<div class="box" role="dialog" aria-modal="true" aria-label="Command palette"><input type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list" placeholder="Type a page or action…" aria-label="Search pages and actions" spellcheck="false"><ul role="listbox" id="pal-list"></ul></div>';
     document.body.appendChild(back);
     open = back;
     const input = back.querySelector('input'), ul = back.querySelector('ul');
     let sel = 0, list = [];
+    // Rank: label starts with the query, then a word in the label starts with it,
+    // then the label contains it, then only the keywords match.
+    const score = (it, q) => {
+      const l = it.label.toLowerCase();
+      if (l.startsWith(q)) return 0;
+      if (l.split(/[\s/]+/).some((w) => w.startsWith(q))) return 1;
+      if (l.includes(q)) return 2;
+      return (it.keywords || '').toLowerCase().includes(q) ? 3 : -1;
+    };
     const draw = () => {
       const q = input.value.trim().toLowerCase();
-      list = items().filter((it) => !q || (it.label + ' ' + (it.keywords || '')).toLowerCase().includes(q)).slice(0, 12);
+      const all = items();
+      list = q ? all.map((it, i) => [score(it, q), i, it]).filter(([sc]) => sc >= 0).sort((x, y) => x[0] - y[0] || x[1] - y[1]).map(([, , it]) => it).slice(0, 12) : all.slice(0, 12);
       sel = Math.min(sel, Math.max(0, list.length - 1));
-      ul.innerHTML = list.length ? list.map((it, i) => `<li role="option" data-i="${i}" aria-selected="${i === sel}"><svg viewBox="0 0 24 24">${icons[it.icon] || icons.links}</svg>${esc(it.label)}<span class="k">${esc(it.hint || '')}</span></li>`).join('')
+      ul.innerHTML = list.length ? list.map((it, i) => `<li role="option" id="pal-${i}" data-i="${i}" aria-selected="${i === sel}"><svg viewBox="0 0 24 24" aria-hidden="true">${icons[it.icon] || icons.links}</svg>${esc(it.label)}<span class="k">${esc(it.hint || '')}</span></li>`).join('')
         : '<li aria-disabled="true">No matches</li>';
+      if (list.length) { input.setAttribute('aria-activedescendant', `pal-${sel}`); ul.querySelector(`#pal-${sel}`)?.scrollIntoView({ block: 'nearest' }); } else input.removeAttribute('aria-activedescendant');
     };
     const run = (i) => { const it = list[i]; if (!it) return; close(); it.run(); };
     input.addEventListener('input', () => { sel = 0; draw(); });
-    input.addEventListener('keydown', (e) => {
+    // Keys are handled on the whole palette, so Esc works wherever focus is,
+    // and they don't reach dialogs underneath.
+    back.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown') { sel = Math.min(list.length - 1, sel + 1); draw(); e.preventDefault(); }
       else if (e.key === 'ArrowUp') { sel = Math.max(0, sel - 1); draw(); e.preventDefault(); }
       else if (e.key === 'Enter') { run(sel); e.preventDefault(); }
       else if (e.key === 'Escape') { close(); e.preventDefault(); }
+      else if (e.key === 'Tab') { e.preventDefault(); input.focus(); } // focus stays in the palette
+      else return;
+      e.stopPropagation();
     });
+    ul.addEventListener('mousemove', (e) => { const li = e.target.closest('[data-i]'); if (li && +li.dataset.i !== sel) { sel = +li.dataset.i; draw(); } });
     ul.addEventListener('click', (e) => { const li = e.target.closest('[data-i]'); if (li) run(+li.dataset.i); });
     back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });
     draw();
     input.focus();
   };
   document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); open ? close() : show(); }
-  });
+    if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); e.stopPropagation(); open ? close() : show(); }
+  }, true);
   $('#tb-search').addEventListener('click', show);
   return { show, close };
 }

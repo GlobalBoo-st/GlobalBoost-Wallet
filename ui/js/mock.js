@@ -181,7 +181,7 @@ export function createMock() {
       else { loc.a++; log(`${ts()} ${m.n} Accepted ${loc.a} S${loc.s} R${loc.r} B${loc.bk}, 0.153 sec (42ms)`); }
       m.stats.accepted = b.accepted + loc.a; m.stats.solved = b.solved + loc.bk;
       setState('accepted');
-      emit('miner:share', { total: m.stats.accepted, blockSolved: roll === 'block' });
+      emit('miner:share', { total: m.stats.accepted, blockSolved: roll === 'block', count: 1 });
       if (roll === 'block') emit('miner:message', { text: `Block solved! (${m.stats.solved} this session)`, error: false });
       clearTimeout(m.shareHold);
       m.shareHold = setTimeout(() => { if (m.state === 'accepted' && m.running) setState('mining'); statsOut(); }, 1800);

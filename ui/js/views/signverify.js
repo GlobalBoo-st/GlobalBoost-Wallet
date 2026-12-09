@@ -33,6 +33,9 @@ export default {
         el('sg-out').value = sig; el('sg-status').innerHTML = '<span style="color:var(--positive)">✓ Message signed</span>';
       } catch (e) { el('sg-status').innerHTML = `<span style="color:var(--danger)">${esc(String(e))}</span>`; }
     });
+    // A result belongs to the inputs it was made from: clear it when they change.
+    for (const id of ['sg-addr', 'sg-msg']) el(id).addEventListener('input', () => { el('sg-out').value = ''; el('sg-status').textContent = ''; });
+    for (const id of ['vf-addr', 'vf-msg', 'vf-sig']) el(id).addEventListener('input', () => { el('vf-status').textContent = ''; });
     el('sg-copy').addEventListener('click', () => el('sg-out').value && copy(el('sg-out').value));
     el('vf-go').addEventListener('click', async () => {
       try {

@@ -157,13 +157,35 @@ async fn settings_get(state: State<'_, AppState>) -> Result<Settings, String> {
 }
 
 #[tauri::command]
-async fn settings_set(state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+async fn settings_set(app: tauri::AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
     let state = state.inner().clone();
+    // Turning the RPC console on is confirmed in a native dialog, not by the page.
+    let was_on = state.settings.lock().unwrap().console_enabled;
+    if settings.console_enabled && !was_on {
+        let ok = blocking(move || {
+            use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+            app.dialog()
+                .message("The console sends commands straight to your node, including ones that reveal private keys or spend coins. Only turn it on if you know what you're doing, and never paste commands someone sent you.")
+                .title("Turn on the RPC console?")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancel)
+                .blocking_show()
+        })
+        .await?;
+        if !ok {
+            return Err("The console was left off.".into());
+        }
+    }
     blocking(move || settings_set_now(&state, settings)).await?
 }
 
 fn settings_set_now(state: &AppState, settings: Settings) -> Result<(), String> {
-    settings.save(&state.settings_path).map_err(|e| format!("Could not save settings: {e}"))?;
+    // Save while holding the lock so concurrent saves can't interleave.
+    {
+        let mut cur = state.settings.lock().unwrap();
+        settings.save(&state.settings_path).map_err(|e| format!("Could not save settings: {e}"))?;
+        *cur = settings.clone();
+    }
     let (chain, datadir) = chain_and_datadir(&settings);
     {
         let mut n = state.node.lock().unwrap();
@@ -173,7 +195,6 @@ fn settings_set_now(state: &AppState, settings: Settings) -> Result<(), String> 
             n.ep = NodeEndpoint { chain, datadir, app_auth: n.ep.app_auth.clone() };
         }
     }
-    *state.settings.lock().unwrap() = settings;
     Ok(())
 }
 
@@ -185,14 +206,18 @@ async fn settings_reset(state: State<'_, AppState>) -> Result<Settings, String> 
 }
 
 fn settings_reset_now(state: &AppState) -> Result<Settings, String> {
-    let (keep_wallet, keep_progress) = {
-        let s = state.settings.lock().unwrap();
-        (s.wallet.clone(), s.progress.clone())
+    let mut cur = state.settings.lock().unwrap();
+    // Achievements, lifetime totals, payment requests and the open wallet survive a
+    // reset; they aren't preferences.
+    let fresh = Settings {
+        wallet: cur.wallet.clone(),
+        progress: cur.progress.clone(),
+        requests: cur.requests.clone(),
+        first_run_done: true,
+        ..Default::default()
     };
-    // Achievements and lifetime totals survive a reset; they aren't preferences.
-    let fresh = Settings { wallet: keep_wallet, progress: keep_progress, first_run_done: true, ..Default::default() };
     fresh.save(&state.settings_path).map_err(|e| e.to_string())?;
-    *state.settings.lock().unwrap() = fresh.clone();
+    *cur = fresh.clone();
     Ok(fresh)
 }
 
@@ -234,12 +259,19 @@ async fn open_link(app: tauri::AppHandle, state: State<'_, AppState>, url: Strin
     if !ok {
         return Err(format!("Links to {host} are not allowed."));
     }
-    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+    // open the normalised form, so what was checked is exactly what opens
+    let clean = url::Url::parse(url.trim()).map_err(|e| e.to_string())?.to_string();
+    app.opener().open_url(clean, None::<&str>).map_err(|e| e.to_string())
 }
 
-fn https_host(url: &str) -> Option<String> {
-    let rest = url.trim().strip_prefix("https://")?;
-    let host = rest.split(['/', '?', '#']).next()?.split(':').next()?.to_ascii_lowercase();
+/// Host of an https URL, or None for anything else (other schemes, user:pass@,
+/// IP-literal tricks). Parsed by the same rules a browser uses.
+fn https_host(raw: &str) -> Option<String> {
+    let u = url::Url::parse(raw.trim()).ok()?;
+    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
+        return None;
+    }
+    let host = u.host_str()?.to_ascii_lowercase();
     if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
         return None;
     }
@@ -422,7 +454,8 @@ fn ensure_wallet(st: &AppState, ep: &NodeEndpoint) -> Vec<String> {
     let last = st.settings.lock().unwrap().wallet.clone();
     if !loaded.is_empty() {
         // Talk to a wallet that is actually loaded: keep the chosen one, else use the first.
-        if !loaded.contains(&last) {
+        // (Not while a rename has the wallet unloaded for a moment.)
+        if !loaded.contains(&last) && !RENAMING.load(std::sync::atomic::Ordering::SeqCst) {
             set_active_wallet(st, &loaded[0]);
         }
         let mut a = AUTOLOAD.lock().unwrap();
@@ -564,6 +597,17 @@ fn node_phase(
     }
 }
 
+/// Set while wallet_rename has a wallet unloaded.
+static RENAMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Forget auto-load state (node gone/stopped) but keep `busy`: an auto-load
+/// thread may still be inside a long loadwallet/createwallet.
+fn reset_autoload() {
+    let mut a = AUTOLOAD.lock().unwrap();
+    let busy = a.busy;
+    *a = AutoLoad { done: false, busy, note: None, uptime: 0, created: None };
+}
+
 static PHASE: Mutex<Option<(&'static str, std::time::Instant)>> = Mutex::new(None);
 
 #[tauri::command]
@@ -637,7 +681,7 @@ async fn node_status(state: State<'_, AppState>) -> Result<NodeStatus, String> {
         } else {
             if !matches!(phase, "starting" | "syncing") {
                 // Node gone: auto-load again the next time it comes up.
-                *AUTOLOAD.lock().unwrap() = AutoLoad { done: false, busy: false, note: None, uptime: 0, created: None };
+                reset_autoload();
             }
             Vec::new()
         };
@@ -702,14 +746,14 @@ async fn node_start(state: State<'_, AppState>) -> Result<String, String> {
 #[tauri::command]
 async fn node_stop(state: State<'_, AppState>) -> Result<(), String> {
     let st = state.inner().clone();
-    *AUTOLOAD.lock().unwrap() = AutoLoad { done: false, busy: false, note: None, uptime: 0, created: None };
+    reset_autoload();
     blocking(move || {
         if st.miner.is_running() && st.settings.lock().unwrap().miner.preset == "solo" {
             st.miner.stop();
         }
         STOPPING.store(true, std::sync::atomic::Ordering::SeqCst);
         applog::log("node_stop: asking the node to shut down");
-        let r = st.node.lock().unwrap().stop(Duration::from_secs(60));
+        let r = stop_node_unlocked(&st, Duration::from_secs(60));
         STOPPING.store(false, std::sync::atomic::Ordering::SeqCst);
         applog::log(format!("node_stop: {r:?}"));
         r
@@ -717,8 +761,35 @@ async fn node_stop(state: State<'_, AppState>) -> Result<(), String> {
     .await?
 }
 
-/// Set while node_stop waits for the node to exit (it holds the node lock).
+/// Set while node_stop waits for the node to exit.
 static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ask the node to stop and wait for our child to exit *without* holding the
+/// node lock, so every other command keeps answering meanwhile.
+fn stop_node_unlocked(st: &AppState, wait: Duration) -> Result<(), String> {
+    let (ep, child) = {
+        let mut n = st.node.lock().unwrap();
+        (n.ep.clone(), n.take_child())
+    };
+    let _ = ep.call_raw("stop", json!([]), None, Duration::from_secs(5));
+    let Some(mut c) = child else { return Ok(()) };
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match c.try_wait() {
+            Ok(Some(_)) => {
+                // our node is gone: its session login goes with it
+                st.node.lock().unwrap().ep.app_auth = None;
+                return Ok(());
+            }
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
+            _ => {
+                // never hard-kill: it's still ours and still flushing
+                st.node.lock().unwrap().restore_child(c);
+                return Err("The node is still shutting down.".into());
+            }
+        }
+    }
+}
 
 /// Generic, allow-listed RPC for the UI.
 #[tauri::command]
@@ -748,14 +819,31 @@ async fn rpc(
 /// Debug window console (Qt: Help → Debug window → Console). Off unless enabled in
 /// Settings. Commands that reveal keys, move coins or stop the node need `confirmed`.
 #[tauri::command]
-async fn console_exec(state: State<'_, AppState>, line: String, confirmed: bool) -> Result<Value, String> {
+async fn console_exec(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    line: String,
+    confirmed: bool,
+) -> Result<Value, String> {
+    let _ = confirmed; // the page can't approve this itself: the native dialog below decides
     if !state.settings.lock().unwrap().console_enabled {
         return Err("The console is turned off. Enable it in Settings → Advanced.".into());
     }
     let (method, args) = gbcore::rpc::split_console(&line)?;
     if let Some(why) = gbcore::rpc::console_needs_confirm(&method, &args) {
-        if !confirmed {
-            return Err(format!("CONFIRM:{method} {why}"));
+        let (m, w) = (method.clone(), why.to_string());
+        let ok = blocking(move || {
+            use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+            app.dialog()
+                .message(format!("“{m}” {w}.\n\nOnly continue if you typed this yourself and know why. Never run commands someone sent you."))
+                .title("Confirm console command")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancel)
+                .blocking_show()
+        })
+        .await?;
+        if !ok {
+            return Err("Cancelled.".into());
         }
     }
     let params: Vec<Value> =
@@ -985,8 +1073,8 @@ async fn wallet_restore(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Option<Value>, String> {
-    if name.trim().is_empty() || name.len() > 64 || name.contains(['/', '\\', ':']) {
-        return Err("Choose a wallet name (letters, digits, space, _ . -).".into());
+    if !gbcore::rpc::valid_wallet_name(name.trim()) {
+        return Err("Use 1–64 letters, digits, spaces, _ - or . for the wallet name.".into());
     }
     let ep = state.endpoint();
     blocking(move || {
@@ -1229,6 +1317,15 @@ fn wallets_dir(ep: &NodeEndpoint) -> PathBuf {
 async fn wallet_rename(state: State<'_, AppState>, from: String, to: String) -> Result<String, String> {
     let st = state.inner().clone();
     blocking(move || {
+        // Keep auto-load from switching wallets while this one is briefly unloaded.
+        struct Renaming;
+        impl Drop for Renaming {
+            fn drop(&mut self) {
+                RENAMING.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        RENAMING.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _renaming = Renaming;
         let to = to.trim().to_string();
         if from.is_empty() {
             return Err("The default wallet (wallet.dat in the data folder) can't be renamed. Create a new named wallet instead.".into());
@@ -1278,7 +1375,13 @@ async fn wallet_rename(state: State<'_, AppState>, from: String, to: String) -> 
             return Err(format!("Couldn't rename the wallet folder: {e}"));
         }
         if let Err(e) = ep.call_raw("loadwallet", json!([to, true]), None, Duration::from_secs(600)) {
-            let _ = std::fs::rename(&dst, &src);
+            if let Err(back) = std::fs::rename(&dst, &src) {
+                return Err(format!(
+                    "The renamed wallet didn't open ({}), and the folder couldn't be renamed back ({back}). It is now at {}; open it from the Wallets page.",
+                    e.to_ui(),
+                    dst.display()
+                ));
+            }
             let _ = ep.call_raw("loadwallet", json!([from, true]), None, Duration::from_secs(600));
             return Err(format!("The renamed wallet didn't open, so the old name was restored: {}", e.to_ui()));
         }
@@ -1299,25 +1402,15 @@ async fn wallet_rename(state: State<'_, AppState>, from: String, to: String) -> 
 
 // ───────────────────────────────────────────── app RPC login
 
-/// This app's own RPC user/password (`rpc-login.json` in the app config folder,
-/// created once). Given to nodes the app starts via `-rpcauth`, so the app can
-/// still reach them when the node's `.cookie` disappears. Local-only: the node
-/// binds RPC to 127.0.0.1.
-fn load_app_auth(dir: &std::path::Path) -> Option<(String, String)> {
-    let path = dir.join("rpc-login.json");
-    if let Ok(v) = std::fs::read_to_string(&path).map(|t| serde_json::from_str::<Value>(&t).unwrap_or(Value::Null)) {
-        if let (Some(u), Some(p)) = (v.get("user").and_then(Value::as_str), v.get("password").and_then(Value::as_str)) {
-            if !u.is_empty() && p.len() >= 32 {
-                return Some((u.to_string(), p.to_string()));
-            }
-        }
-    }
+/// A fresh RPC user/password for this app run, kept in memory only. It's given
+/// to nodes the app starts (`-rpcauth`) and used only while such a node runs, so
+/// the app can still reach its node if the `.cookie` disappears. Nothing is
+/// stored on disk (an older build's rpc-login.json is removed).
+fn session_auth(dir: &std::path::Path) -> Option<(String, String)> {
+    let _ = std::fs::remove_file(dir.join("rpc-login.json"));
     let mut raw = [0u8; 32];
     getrandom::getrandom(&mut raw).ok()?;
-    let (user, pass) = ("gbdesktop".to_string(), gbcore::rpc::hex(&raw));
-    let _ = std::fs::create_dir_all(dir);
-    std::fs::write(&path, json!({ "user": user, "password": pass }).to_string()).ok()?;
-    Some((user, pass))
+    Some(("gbdesktop".to_string(), gbcore::rpc::hex(&raw)))
 }
 
 /// A node is running that the app can't log in to (no/stale cookie): ask it to
@@ -1329,11 +1422,19 @@ async fn node_force_restart(state: State<'_, AppState>) -> Result<String, String
     blocking(move || {
         let exe = format!("globalboostd{}", winproc::EXE);
         let ep = st.endpoint();
+        // Exactly this chain's node: the process listening on its RPC port. If the
+        // port isn't open, only a single globalboostd in this Windows session
+        // qualifies; with several we can't tell which one is ours, so we don't guess.
+        let target: Option<u32> = ep.port_owner().or_else(|| {
+            let p = winproc::find_processes(&exe);
+            if p.len() == 1 { Some(p[0]) } else { None }
+        });
         let _ = ep.call_raw("stop", json!([]), None, Duration::from_secs(5));
         let gone = |secs: u64| {
             let end = std::time::Instant::now() + Duration::from_secs(secs);
             while std::time::Instant::now() < end {
-                if winproc::find_processes(&exe).is_empty() && !ep.port_open() {
+                let alive = target.is_some_and(|t| winproc::find_processes(&exe).contains(&t));
+                if !alive && !ep.port_open() {
                     return true;
                 }
                 std::thread::sleep(Duration::from_millis(500));
@@ -1342,11 +1443,11 @@ async fn node_force_restart(state: State<'_, AppState>) -> Result<String, String
         };
         let mut how = "stopped";
         if !gone(20) {
-            let pids = winproc::find_processes(&exe);
-            applog::log(format!("force restart: ending globalboostd {pids:?}"));
-            for pid in &pids {
-                winproc::terminate(*pid);
-            }
+            let Some(pid) = target else {
+                return Err("Several GlobalBoost nodes are running, so the app can't tell which one is yours. Close GlobalBoost Core or end globalboostd.exe in Task Manager, then press Start node.".into());
+            };
+            applog::log(format!("force restart: ending globalboostd pid {pid}"));
+            winproc::terminate(pid);
             how = "ended";
             if !gone(15) {
                 return Err("The running node didn't close. Restart the computer, then open GlobalBoost again.".into());
@@ -1365,6 +1466,8 @@ async fn node_force_restart(state: State<'_, AppState>) -> Result<String, String
 /// Latest normal (not minimized/maximized) geometry, kept in memory by window
 /// events and written to settings on exit, so the window thread never waits.
 static GEOM: Mutex<Option<settings::WinGeom>> = Mutex::new(None);
+static WIN_MIN_ON_CLOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WIN_MIN_TO_TRAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A sensible first size: 1440×920 logical pixels, but never more than ~90 % of
 /// the screen it opens on, centred.
@@ -1390,7 +1493,8 @@ fn restore_geometry(w: &tauri::WebviewWindow, g: Option<settings::WinGeom>) {
         monitors.iter().any(|m| {
             let (p, s) = (m.position(), m.size());
             // the top-left 200×40 px (title bar) must be on this screen
-            g.x + 200 > p.x && g.x < p.x + s.width as i32 && g.y + 40 > p.y && g.y < p.y + s.height as i32
+            let (r, b) = (p.x.saturating_add(s.width as i32), p.y.saturating_add(s.height as i32));
+            g.x >= p.x && g.x.saturating_add(200) <= r && g.y >= p.y && g.y.saturating_add(40) <= b
         })
     });
     match visible {
@@ -1508,7 +1612,7 @@ pub fn run() {
                 std::env::consts::OS
             ));
             let settings_path = app.path().app_config_dir()?.join("settings.json");
-            let app_auth = load_app_auth(&app.path().app_config_dir()?);
+            let app_auth = session_auth(&app.path().app_config_dir()?);
             let settings = Settings::load(&settings_path);
             let (chain, datadir) = chain_and_datadir(&settings);
             let daemon = Some(settings.daemon_path.trim()).filter(|p| !p.is_empty()).map(PathBuf::from);
@@ -1565,8 +1669,20 @@ pub fn run() {
                 track_geometry(window);
             }
             let Some(st) = window.app_handle().try_state::<AppState>() else { return };
-            // This runs on the window thread: never wait for a lock here.
-            let Ok(opts) = st.settings.try_lock().map(|s| s.window.clone()) else { return };
+            // This runs on the window thread: never wait for a lock here. Fall back to
+            // the last known options if settings are busy.
+            let opts = match st.settings.try_lock() {
+                Ok(s) => {
+                    WIN_MIN_ON_CLOSE.store(s.window.minimize_on_close, std::sync::atomic::Ordering::Relaxed);
+                    WIN_MIN_TO_TRAY.store(s.window.minimize_to_tray, std::sync::atomic::Ordering::Relaxed);
+                    s.window.clone()
+                }
+                Err(_) => settings::WindowOptions {
+                    minimize_on_close: WIN_MIN_ON_CLOSE.load(std::sync::atomic::Ordering::Relaxed),
+                    minimize_to_tray: WIN_MIN_TO_TRAY.load(std::sync::atomic::Ordering::Relaxed),
+                    ..Default::default()
+                },
+            };
             match event {
                 // Qt: "Minimize instead of exit when the window is closed"
                 tauri::WindowEvent::CloseRequested { api, .. } if opts.minimize_on_close => {

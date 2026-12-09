@@ -37,9 +37,12 @@ export default {
       </div>`;
     const el = (id) => $('#' + id, root);
     let all = [], rows = [];
+    let alive = true, focusTxid = null;
+    this._cleanup = () => { alive = false; };
     const cat = (t) => (t.category === 'immature' ? 'generate' : t.category);
 
     const render = () => {
+      if (!alive) return;
       const k = el('tx-kind').value, q = el('tx-q').value.trim().toLowerCase(), r = el('tx-range').value, min = parseFloat(el('tx-min').value) || 0;
       rows = all.filter((t) => (!k || (k === 'unconfirmed' ? t.confirmations < 1 : cat(t) === k)) && inRange(t.time, r) && Math.abs(t.amount) >= min
         && (!q || `${t.label || ''} ${t.address || ''} ${t.txid}`.toLowerCase().includes(q)));
@@ -47,15 +50,28 @@ export default {
       el('tx-body').innerHTML = rows.length ? rows.map((t, i) => {
         const [cls, label] = KIND[t.category] || ['', t.category];
         const conf = t.confirmations > 0 ? int(t.confirmations) : t.confirmations < 0 ? '<span style="color:var(--danger)">conflicted</span>' : '<span style="color:var(--warning)">unconfirmed</span>';
-        return `<tr class="clickable" data-i="${i}" title="Click for details"><td class="mono">${when(t.time)}</td><td><span class="${cls}">${label}</span></td>
-          <td>${t.label ? esc(t.label) + '<div class="muted addr" style="font-size:12px">' + esc(short(t.address, 14)) + '</div>' : `<span class="addr">${esc(short(t.address, 14))}</span>`}</td>
+        return `<tr class="clickable" data-i="${i}" data-txid="${esc(t.txid)}" tabindex="0" title="Click or press Enter for details"><td class="mono">${when(t.time)}</td><td><span class="${cls}">${label}</span></td>
+          <td class="lbl">${t.label ? esc(t.label) + '<div class="muted addr" style="font-size:12px">' + esc(short(t.address, 14)) + '</div>' : `<span class="addr">${esc(short(t.address, 14))}</span>`}</td>
           <td class="num">${conf}</td><td class="num"><span class="${t.amount < 0 ? 'out' : 'in'}">${esc(bsty(t.amount, { sign: true }))}</span></td>
           <td><div class="row-actions"><button class="btn ghost small" data-copy="${i}" title="${esc(t.txid)}">Copy txid</button></div></td></tr>`;
       }).join('') : '<tr><td colspan="6"><div class="empty-art"><img src="assets/art/empty-tx.svg" alt=""><b>No matching transactions</b>Try a wider date range or clear the filters.</div></td></tr>';
+      if (focusTxid) { const tr = root.querySelector(`tr[data-txid="${CSS.escape(focusTxid)}"]`); focusTxid = null; tr?.focus(); }
     };
-    const load = () => rpc('listtransactions', ['*', 1000, 0, true])
-      .then((list) => { all = list.slice().reverse(); render(); })
-      .catch((e) => { el('tx-body').innerHTML = `<tr><td colspan="6" class="empty">${esc(String(e))}</td></tr>`; });
+    this.refreshAmounts = render;
+    // Read the whole history in pages of 1000 (newest first).
+    const PAGE = 1000, MAX = 100000;
+    const load = async () => {
+      try {
+        let list = [];
+        for (let skip = 0; skip < MAX; skip += PAGE) {
+          const part = await rpc('listtransactions', ['*', PAGE, skip, true]);
+          if (!alive) return;
+          list = part.concat(list); // each page is oldest→newest; older pages go first
+          if (part.length < PAGE) break;
+        }
+        all = list.reverse(); render();
+      } catch (e) { if (alive) el('tx-body').innerHTML = `<tr><td colspan="6" class="empty">${esc(String(e))}</td></tr>`; }
+    };
 
     async function details(t) {
       let d = {};
@@ -99,7 +115,8 @@ export default {
         if (a === 'label') {
           close();
           const r = await ask({ title: 'Edit label', body: `<span class="addr">${esc(t.address)}</span>`, ok: 'Save', input: { label: 'Label', value: t.label || '' } });
-          if (r) { try { await rpc('setlabel', [t.address, r.value.trim()]); toast('Label saved', 'ok'); load(); } catch (err) { toast(String(err), 'error'); } }
+          if (r) { try { await rpc('setlabel', [t.address, r.value.trim()]); toast('Label saved', 'ok'); focusTxid = t.txid; load(); } catch (err) { toast(String(err), 'error'); } }
+          else setTimeout(() => root.querySelector(`tr[data-txid="${CSS.escape(t.txid)}"]`)?.focus(), 0);
         }
         if (a === 'bump') {
           close();
@@ -122,6 +139,11 @@ export default {
       const c = e.target.dataset?.copy; if (c != null) { copy(rows[+c].txid); return; }
       const tr = e.target.closest('tr[data-i]'); if (tr) details(rows[+tr.dataset.i]);
     });
+    el('tx-body').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const tr = e.target.closest('tr[data-i]'); if (!tr || e.target !== tr) return;
+      e.preventDefault(); details(rows[+tr.dataset.i]);
+    });
     for (const id of ['tx-kind', 'tx-range']) el(id).addEventListener('change', render);
     for (const id of ['tx-q', 'tx-min']) el(id).addEventListener('input', render);
     el('tx-export').addEventListener('click', () => {
@@ -130,5 +152,5 @@ export default {
     });
     load();
   },
-  unmount() {},
+  unmount() { this._cleanup?.(); this.refreshAmounts = null; },
 };

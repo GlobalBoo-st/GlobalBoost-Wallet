@@ -43,6 +43,10 @@ export default {
     const el = (id) => $('#' + id, root);
     let tab = 'req';
     let last = null;
+    let gen = 0; // bumps on every redraw so a slow answer for an old tab is dropped
+    let alive = true;
+    this._cleanup = () => { alive = false; };
+    this.refreshAmounts = () => drawTab();
 
     const show = (r) => {
       last = r;
@@ -68,11 +72,13 @@ export default {
         const s = store.get().settings;
         await saveSettings({ requests: [req, ...(s.requests || [])].slice(0, 500) });
         toast('Payment request created', 'ok');
-        if (tab === 'req') drawTab();
+        if (alive && tab === 'req') drawTab();
       } catch (e) { toast(String(e), 'error'); }
     });
 
     async function drawTab() {
+      if (!alive) return;
+      const my = ++gen;
       const box = el('rc-tab');
       if (tab === 'req') {
         const reqs = (store.get().settings.requests || []).filter((r) => r.wallet === wallet);
@@ -94,6 +100,7 @@ export default {
         box.innerHTML = '<div class="empty">Loading…</div>';
         try {
           const list = await rpc('listreceivedbyaddress', [0, true]);
+          if (!alive || my !== gen || tab !== 'addr') return;
           box.innerHTML = `<table class="data"><thead><tr><th>Label</th><th>Address</th><th class="num">Received</th><th></th></tr></thead><tbody>
             ${list.map((r) => `<tr><td>${esc(r.label || '—')}</td><td class="addr">${esc(r.address)}</td><td class="num">${esc(bsty(r.amount))}</td>
               <td><div class="row-actions"><button class="btn ghost small" data-copy="${esc(r.address)}">Copy</button><button class="btn ghost small" data-qr="${esc(r.address)}" data-label="${esc(r.label || '')}">QR</button><button class="btn ghost small" data-exp="${esc(r.address)}">Explorer ↗</button></div></td></tr>`).join('') || '<tr><td colspan="4" class="empty">No addresses yet.</td></tr>'}
@@ -104,14 +111,14 @@ export default {
             if (d.qr) show({ address: d.qr, label: d.label });
             if (d.exp) openLink(addressUrls(d.exp)[3].url);
           };
-        } catch (e) { box.innerHTML = `<div class="empty">${esc(String(e))}</div>`; }
+        } catch (e) { if (alive && my === gen) box.innerHTML = `<div class="empty">${esc(String(e))}</div>`; }
       }
     }
     root.querySelector('.tabs').addEventListener('click', (e) => {
-      const t = e.target.dataset?.tab; if (!t) return;
+      const t = e.target.closest('[data-tab]')?.dataset.tab; if (!t || t === tab) return;
       tab = t; root.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === t))); drawTab();
     });
     drawTab();
   },
-  unmount() {},
+  unmount() { this._cleanup?.(); this.refreshAmounts = null; },
 };

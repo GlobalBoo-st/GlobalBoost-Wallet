@@ -1,6 +1,6 @@
 // PSBT operations (Qt: File → Load PSBT from file / clipboard, PSBT dialog):
 // load, inspect (analyzepsbt), sign with this wallet, finalize & broadcast, copy, save.
-import { $, esc, bsty, copy, short, tip, passphraseIfNeeded, txUrls, openLink } from '../util.js';
+import { $, esc, bsty, copy, short, tip, ask, passphraseIfNeeded, txUrls, openLink } from '../util.js';
 import { isMock } from '../backend.js';
 
 export default {
@@ -47,14 +47,21 @@ export default {
         el('ps-in').value = r.psbt; toast(r.complete ? 'Fully signed. Ready to broadcast.' : 'Signed what this wallet can; more signatures needed.', 'ok'); inspect();
       } catch (e) { toast(String(e), 'error'); }
     });
-    el('ps-send').addEventListener('click', async () => {
+    el('ps-send').addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget; if (btn.disabled) return;
+      btn.disabled = true;
       try {
         const f = await rpc('finalizepsbt', [val()]);
         if (!f.complete || !f.hex) { toast('Not fully signed yet.', 'error'); return; }
+        // Show what is about to be broadcast: this can't be undone.
+        let d = null; try { d = await rpc('decoderawtransaction', [f.hex]); } catch { /* optional */ }
+        const outs = (d?.vout || []).map((o) => `<li><span class="addr">${esc(o.scriptPubKey?.address || '—')}</span> · ${esc(bsty(o.value, { mask: false, as: 'BSTY' }))}</li>`).join('');
+        const ok = await ask({ title: 'Broadcast this transaction?', body: `Once broadcast, the payment can't be reversed.${outs ? `<div style="margin-top:8px">Outputs:<ul style="margin:6px 0 0;padding-left:18px">${outs}</ul></div>` : ''}`, ok: 'Broadcast', danger: true });
+        if (!ok) return;
         const txid = await rpc('sendrawtransaction', [f.hex]);
         el('ps-info').innerHTML = `<span style="color:var(--positive)">Broadcast. Transaction ${esc(short(txid, 12))}</span> ${txUrls(txid).map((u, i) => `<button class="btn ghost small" data-open="${esc(u)}">Explorer ${i + 1} ↗</button>`).join('')}`;
         el('ps-info').querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => openLink(b.dataset.open)));
-      } catch (e) { toast(String(e), 'error'); }
+      } catch (e) { toast(String(e), 'error'); } finally { btn.disabled = false; }
     });
     el('ps-copy').addEventListener('click', () => val() && copy(val()));
     el('ps-save').addEventListener('click', async () => {

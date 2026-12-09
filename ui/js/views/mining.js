@@ -191,7 +191,14 @@ export default {
       return errs.length === 0;
     };
     let alive = true;
-    const validate = async () => { if (!alive) return true; const errs = await invoke('miner_validate', { form: read() }); return alive ? showErrors(errs) : true; };
+    const validate = async () => {
+      if (!alive) return true;
+      const errs = await invoke('miner_validate', { form: read() });
+      // "2.5" or "1e1" would quietly become 2 or 1: ask for a whole number instead.
+      const tv = el('threads').value.trim();
+      if (tv !== '' && !/^\d+$/.test(tv) && !errs.some((e) => e.field === 'threads')) errs.push({ field: 'threads', message: 'Enter a whole number of threads (or leave empty for automatic).' });
+      return alive ? showErrors(errs) : true;
+    };
     const validateSoon = debounce(validate, 250);
     let dirty = false;
     const saveNow = () => {
@@ -214,7 +221,9 @@ export default {
     el('anim').addEventListener('change', () => { stage.setAnimations(el('anim').checked); lab?.setAnimations(el('anim').checked); saveSettings(); });
     el('chime').addEventListener('change', saveSettings);
     el('test-chime').addEventListener('click', () => ring({ volume: store.get().settings.display?.volume ?? 0.7 }));
-    el('stage-fs').addEventListener('click', () => (document.fullscreenElement ? document.exitFullscreen() : el('stage').requestFullscreen?.()).catch?.(() => {}));
+    el('stage-fs').addEventListener('click', () => { const p = document.fullscreenElement ? document.exitFullscreen?.() : el('stage').requestFullscreen?.(); p?.catch?.(() => {}); });
+    const fsLabel = () => { const b = el('stage-fs'); if (!b) return; const on = !!document.fullscreenElement; b.setAttribute('aria-pressed', String(on)); b.title = on ? 'Exit full screen' : 'Full screen'; };
+    document.addEventListener('fullscreenchange', fsLabel);
     el('guide-link').addEventListener('click', (e) => { e.preventDefault(); openLink(LINKS.guide.url); });
     bin.addEventListener('change', async () => {
       if (bin.value === '__browse__') {
@@ -237,17 +246,29 @@ export default {
     el('banner-x').addEventListener('click', () => el('banner').classList.remove('show'));
 
     // ── actions
-    el('start').addEventListener('click', async () => {
+    // One command at a time: a double click must not start twice or pause-then-resume.
+    let pending = false, pendingFrom = null;
+    const once = async (btn, fn) => {
+      if (pending) return;
+      pending = true; pendingFrom = store.get().miner.state; btn.disabled = true;
+      try { await fn(); } catch (e) { banner(String(e)); } finally {
+        // Wait (briefly) for the miner to report its new state before allowing another click.
+        const t0 = Date.now();
+        while (alive && store.get().miner.state === pendingFrom && Date.now() - t0 < 1500) await new Promise((r) => setTimeout(r, 50));
+        pending = false; if (alive) render(store.get());
+      }
+    };
+    el('start').addEventListener('click', () => once(el('start'), async () => {
       showAll = true;
       if (!(await validate())) { banner('Fix the highlighted fields to start mining.'); return; }
       el('banner').classList.remove('show');
-      try { await invoke('miner_start', { form: read() }); } catch (e) { banner(String(e)); }
-    });
-    el('pause').addEventListener('click', async () => {
+      await invoke('miner_start', { form: read() });
+    }));
+    el('pause').addEventListener('click', () => once(el('pause'), async () => {
       const st = store.get().miner.state;
-      try { st === 'paused' ? await invoke('miner_resume') : await invoke('miner_pause'); } catch (e) { banner(String(e)); }
-    });
-    el('stop').addEventListener('click', () => invoke('miner_stop'));
+      await (st === 'paused' ? invoke('miner_resume') : invoke('miner_pause'));
+    }));
+    el('stop').addEventListener('click', () => once(el('stop'), () => invoke('miner_stop')));
 
     // ── console
     const logEl = el('log');
@@ -280,7 +301,8 @@ export default {
       const p = presetOf(form.preset);
       const addrOk = !!(el('address').value.trim()) || (!p.loginIsPayoutAddress && !p.solo && !!el('login').value.trim());
       const live = m.running || m.state === 'paused';
-      const done = [true, addrOk, (parseInt(el('threads').value, 10) || 0) > 0, live];
+      const tv = el('threads').value.trim();
+      const done = [true, addrOk, tv === '' || tv === '0' || /^[1-9]\d*$/.test(tv), live]; // empty/0 = automatic
       const now = done.findIndex((d) => !d);
       $$('.step', root).forEach((st, i) => { st.classList.toggle('done', done[i]); st.classList.toggle('now', i === now); });
       el('steps').hidden = live && m.accepted > 0;
@@ -292,11 +314,12 @@ export default {
       stage.setCaption(m.running || m.state === 'paused' ? (presetOf(form.preset).solo ? 'solo · local node RPC' : form.url) : '');
 
       const paused = m.state === 'paused';
-      el('start').disabled = m.running || paused;
+      if (lastState === 'error' && m.state !== 'error') el('banner').classList.remove('show'); // recovered
+      el('start').disabled = pending || m.running || paused;
       el('start').textContent = m.state === 'error' && !m.running ? 'Retry' : 'Start mining';
-      el('pause').disabled = !(m.running || paused);
+      el('pause').disabled = pending || !(m.running || paused);
       el('pause').textContent = paused ? 'Resume' : 'Pause';
-      el('stop').disabled = !(m.running || paused || m.state === 'error');
+      el('stop').disabled = pending || !(m.running || paused || m.state === 'error');
       const locked = m.running || paused;
       for (const id of ['preset', 'address', 'algo', 'threads', 'binary', 'extra', 'from-wallet']) el(id).disabled = locked;
       el('lock-hint').hidden = !locked;
@@ -333,8 +356,13 @@ export default {
     };
     let mi = null;
     const loadOdds = async () => { if (!store.get().node?.online) return; try { mi = await invoke('rpc', { method: 'getmininginfo' }); renderOdds(store.get().miner); } catch { /* offline */ } };
+    let oddsKey = null;
     function renderOdds(m) {
       const o = el('odds');
+      // Rebuild only when the numbers change, so focus and the open tip survive.
+      const k = JSON.stringify([mi?.difficulty, mi?.networkhashps, m.running ? Math.round(m.hashrate || 0) : 0]);
+      if (k === oddsKey) return;
+      oddsKey = k;
       if (!mi) { o.innerHTML = 'Network stats load when the node is online.'; return; }
       const diff = +mi.difficulty || 0, net = +mi.networkhashps || 0, mine = m.running ? +m.hashrate || 0 : 0;
       const solo = mine > 0 && diff > 0 ? human(diff * 4294967296 / mine) : '—';
@@ -365,6 +393,8 @@ export default {
 
     loadOdds();
     const oddsTimer = setInterval(loadOdds, 30000);
+    let wasOnline = !!store.get().node?.online;
+    const unsubOnline = store.sub((st) => { const on = !!st.node?.online; if (on && !wasOnline) loadOdds(); wasOnline = on; });
     put();
     const unsub = store.sub(render);
     render(store.get());
@@ -373,11 +403,13 @@ export default {
     // backend pulses
     const offs = [];
     import('../backend.js').then(({ listen }) => {
-      listen('miner:share', ({ blockSolved }) => { stage.pulseShare(blockSolved); lab.share(blockSolved); if (blockSolved) feed.markMine(); }).then((u) => offs.push(u));
-      listen('miner:work', () => stage.pulseWork()).then((u) => offs.push(u));
+      // If the page was left before a listener was ready, remove it straight away.
+      const keep = (u) => (alive ? offs.push(u) : u());
+      listen('miner:share', ({ blockSolved }) => { if (!alive) return; stage.pulseShare(blockSolved); lab.share(blockSolved); if (blockSolved) feed.markMine(); }).then(keep);
+      listen('miner:work', () => alive && stage.pulseWork()).then(keep);
     });
 
-    this._cleanup = () => { if (dirty) saveNow(); alive = false; unsub(); unsubPlay(); clearInterval(oddsTimer); stage.destroy(); lab.destroy(); feed.destroy(); stopFacts(); offs.forEach((u) => u()); };
+    this._cleanup = () => { if (dirty) saveNow(); alive = false; unsub(); unsubPlay(); clearInterval(oddsTimer); unsubOnline(); document.removeEventListener('fullscreenchange', fsLabel); stage.destroy(); lab.destroy(); feed.destroy(); stopFacts(); offs.forEach((u) => u()); };
   },
   unmount() { this._cleanup?.(); },
 };

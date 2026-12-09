@@ -57,8 +57,9 @@ export default {
       if (s.settings?.display?.showTicker === false) {
         el('mk-msg').textContent = 'The price ticker is turned off. Tick the box at the bottom to turn it on.';
         el('mk-banner').dataset.kind = 'info'; el('mk-banner').classList.add('show');
-      } else if (s.priceError && !t) {
-        el('mk-msg').textContent = `Couldn't load prices: ${s.priceError}`;
+      } else if (s.priceError) {
+        // Keep showing the last good prices, but say that they are not current.
+        el('mk-msg').textContent = t ? `The last price update failed (${s.priceError}). Showing prices from ${ago(t.updated)}.` : `Couldn't load prices: ${s.priceError}`;
         el('mk-banner').dataset.kind = 'warning'; el('mk-banner').classList.add('show');
       } else el('mk-banner').classList.remove('show');
       if (!t) { el('mk-head').innerHTML = '<div class="muted">Waiting for the first price update…</div>'; el('mk-cards').innerHTML = ''; return; }
@@ -68,7 +69,7 @@ export default {
           <div class="muted mono" style="font-size:12px;margin-top:6px">volume-weighted last price · updated ${ago(t.updated)}</div></div>
         <div class="stat">24h average${tip('Volume-weighted average price paid across all markets in the last 24 hours.')}<b id="mk-avg">${usd(t.avgUsd)}</b></div>
         <div class="stat">24h volume<b id="mk-vol">${int(t.volumeBsty)} BSTY</b></div>
-        <div class="stat">24h value<b>${usdShort(t.volumeUsd)}</b></div>
+        <div class="stat">24h value<b>${t.lastUsd ? usdShort(t.volumeUsd) : '—'}</b></div>
         <div class="stat">BTC · LTC<b style="font-size:15px">${usd(t.btcUsd, 0)} · ${usd(t.ltcUsd, 2)}</b></div>`;
       const total = t.volumeBsty || 1;
       el('mk-share').innerHTML = t.markets.map((m, i) => `<div style="width:${(100 * m.volumeBsty / total).toFixed(2)}%;background:${COLORS[i % COLORS.length]}" title="${esc(m.exchange)} ${esc(m.pair)}"></div>`).join('');
@@ -87,26 +88,44 @@ export default {
           <button class="btn ghost small" data-url="${esc(m.url)}">Open ${esc(m.exchange)} ↗</button></div>`;
       }).join('');
       root.querySelectorAll('#mk-cards [data-url]').forEach((b) => b.addEventListener('click', () => openLink(b.dataset.url)));
-      if (balance != null && t.lastUsd) {
+      if (!t.lastUsd) { el('mk-worth').textContent = '—'; el('mk-worth-f').textContent = 'No USD price right now.'; }
+      else if (balance != null) {
         el('mk-worth').innerHTML = prefs.hide ? '<span class="masked">$0000.00</span>' : esc(usd(balance * t.lastUsd, 2));
         el('mk-worth-f').textContent = `${bsty(balance)} × ${usd(t.lastUsd)}`;
-      } else if (!store.get().node?.online) el('mk-worth-f').textContent = 'Shown when the node is online.';
+      } else if (!store.get().node?.online) { el('mk-worth').textContent = '—'; el('mk-worth-f').textContent = 'Shown when the node is online.'; }
       drawChart();
     };
     const loadBalance = async () => {
       if (!store.get().node?.online) return;
-      try { const b = (await invoke('rpc', { method: 'getbalances' })).mine; balance = b.trusted + b.untrusted_pending + b.immature; if (alive) render(store.get()); } catch { /* no wallet */ }
+      try { const b = (await invoke('rpc', { method: 'getbalances' })).mine; balance = b.trusted + b.untrusted_pending + b.immature; if (alive) maybeRender(store.get()); } catch { /* no wallet */ }
     };
     el('mk-refresh').addEventListener('click', () => ticker?.refresh());
     el('mk-show').addEventListener('change', async (e) => {
       const d = store.get().settings.display;
       await saveSettings({ display: { ...d, showTicker: e.target.checked } });
     });
-    const unsub = store.sub((s) => alive && render(s));
+    // Re-render only when prices, display options, the balance or the node's
+    // online state change, not on every miner tick (keeps focus on buttons).
+    let renderKey = null;
+    const maybeRender = (s, force = false) => {
+      const k = JSON.stringify([s.price?.updated, s.price?.lastUsd, s.priceError, s.settings?.display, !!s.node?.online, balance]);
+      if (!force && k === renderKey) return;
+      renderKey = k; render(s);
+    };
+    this.refreshAmounts = () => maybeRender(store.get(), true);
+    let wasOnline = !!store.get().node?.online;
+    const unsub = store.sub((s) => {
+      if (!alive) return;
+      const on = !!s.node?.online;
+      if (on && !wasOnline) loadBalance(); // node came online after the page opened
+      wasOnline = on;
+      maybeRender(s);
+    });
+    const balTimer = setInterval(() => alive && loadBalance(), 60000);
     const ro = new ResizeObserver(() => drawChart()); ro.observe(el('mk-chart'));
-    render(store.get());
+    maybeRender(store.get(), true);
     loadBalance();
-    this._cleanup = () => { alive = false; unsub(); ro.disconnect(); };
+    this._cleanup = () => { alive = false; unsub(); ro.disconnect(); clearInterval(balTimer); this.refreshAmounts = null; };
   },
   unmount() { this._cleanup?.(); },
 };

@@ -42,6 +42,8 @@ export default {
     el('nd-diag').addEventListener('click', async () => {
       try { await copy(await invoke('diagnostics')); toast('Diagnostics copied. Paste them into your message.', 'ok'); } catch (e) { toast(String(e), 'error'); }
     });
+    // A start/stop error stays up until the node's phase changes, not just until the next poll.
+    let err = null;
     const banner = (t, k) => { el('nd-msg').textContent = t; el('nd-banner').dataset.kind = k; el('nd-banner').classList.toggle('show', !!t); };
     const render = (s) => {
       const n = s.node; const on = !!n?.online; const bc = n?.blockchain || {}; const net = n?.network || {};
@@ -70,14 +72,27 @@ export default {
       el('nd-prune').textContent = bc.pruned ? 'pruned' : 'full blockchain';
       {
         const ph2 = nodePhase(n);
-        if (ext) banner(RUNNING_ELSEWHERE, 'warning');
-        else if (ph2.phase === 'ready') banner('', '');
-        else banner(`${ph2.title}${ph2.since}. ${ph2.detail}${/[.…!?]$/.test(ph2.detail) ? '' : '.'}${ph2.phase === 'stopped' ? ' Press Start node.' : ph2.phase === 'starting' ? ' The app connects automatically when it answers.' : ''}`, { ok: '', busy: 'info', warn: 'warning', err: 'warning' }[ph2.tone]);
+        if (err && err.phase !== ph2.phase) err = null;
+        const sentence = (x) => (/[.…!?]$/.test(x) ? x : `${x}.`);
+        if (err) banner(err.msg, 'error');
+        else if (ext) banner(RUNNING_ELSEWHERE, 'warning');
+        else if (ph2.phase === 'ready' && !ph2.offline) banner('', '');
+        else if (ph2.phase === 'stopped' && !n?.detail) banner('The node is not running. Press Start node to start it.', 'warning');
+        else banner(`${sentence(ph2.title + ph2.since)} ${sentence(ph2.detail)}${ph2.phase === 'stopped' ? ' Press Start node.' : ph2.phase === 'starting' ? ' The app connects automatically when it answers.' : ''}`, { ok: '', busy: 'info', warn: 'warning', err: 'warning' }[ph2.tone]);
       }
     };
     const unsub = store.sub(render); render(store.get());
-    el('nd-start').addEventListener('click', async () => { el('nd-start').disabled = true; try { toast(await invoke('node_start'), 'ok'); } catch (e) { banner(String(e), 'error'); } });
-    el('nd-stop').addEventListener('click', async () => { el('nd-stop').disabled = true; try { await invoke('node_stop'); toast('Node shutting down', 'ok'); } catch (e) { banner(String(e), 'error'); } });
+    const fail = (e) => { err = { msg: String(e), phase: nodePhase(store.get().node).phase }; render(store.get()); };
+    el('nd-start').addEventListener('click', async () => { el('nd-start').disabled = true; err = null; try { toast(await invoke('node_start'), 'ok'); } catch (e) { fail(e); } });
+    el('nd-stop').addEventListener('click', async () => {
+      const m = store.get().miner;
+      const solo = m?.running && store.get().settings?.miner?.preset === 'solo';
+      const ok = await ask({ title: 'Stop the node?', body: `${solo ? '<p><b>Solo mining uses this node and will stop finding blocks.</b></p>' : ''}<p>The wallet can't send, receive or update until the node runs again.</p>`, ok: 'Stop node', danger: true });
+      if (!ok) return;
+      el('nd-stop').disabled = true; err = null;
+      sessionStorage.setItem('gb-user-stopped', String(Date.now())); // the sync screen doesn't pop up for a stop you asked for
+      try { await invoke('node_stop'); toast('Node shutting down', 'ok'); } catch (e) { fail(e); }
+    });
     this._cleanup = () => unsub();
   },
   unmount() { this._cleanup?.(); },

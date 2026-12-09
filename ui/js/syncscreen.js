@@ -10,7 +10,7 @@ const R = 74, C = 2 * Math.PI * R;
 export function startSyncScreen({ store, toast, invoke }) {
   const box = $('#sync-screen');
   box.innerHTML = `
-    <div class="sync-card" role="status" aria-live="polite">
+    <div class="sync-card"><div class="sr-only" id="sy-live" role="status" aria-live="polite"></div>
       <div class="sync-ring">
         <svg viewBox="0 0 180 180" aria-hidden="true">
           <circle class="trk" cx="90" cy="90" r="${R}"/>
@@ -72,15 +72,20 @@ export function startSyncScreen({ store, toast, invoke }) {
     const n = s.node;
     const ph = nodePhase(n);
     const si = syncInfo(n);
-    const show = !dismissed && !suppressed && ph.phase !== 'ready';
-    box.hidden = !show;
-    document.body.classList.toggle('syncing', show);
     const busy = ['checking', 'launching', 'starting', 'syncing', 'stopping'].includes(ph.phase);
     if (wasBusy && ph.phase === 'ready') { toast('The node is ready and the blockchain is in sync.', 'ok'); dismissed = false; wasBusy = false; }
     if (busy) wasBusy = true;
-    // a new problem is worth showing again even if the screen was put away
-    if (lastPhase && lastPhase !== ph.phase && ['stopped', 'no_access', 'missing'].includes(ph.phase)) dismissed = false;
+    // A new problem shows the screen again, but not a stop the user just asked for.
+    const userStopped = Date.now() - +(sessionStorage.getItem('gb-user-stopped') || 0) < 120000;
+    if (ph.phase === 'stopping' && userStopped) dismissed = true;
+    if (lastPhase && lastPhase !== ph.phase && ['stopped', 'no_access', 'missing'].includes(ph.phase) && !(ph.phase === 'stopped' && userStopped)) dismissed = false;
+    if (['launching', 'starting', 'ready'].includes(ph.phase)) sessionStorage.removeItem('gb-user-stopped');
+    // Screen readers hear phase changes only, not every 3-second number update.
+    if (lastPhase !== ph.phase) { const live = el('sy-live'); if (live) live.textContent = `${ph.title}.`; }
     lastPhase = ph.phase;
+    const show = !dismissed && !suppressed && ph.phase !== 'ready';
+    box.hidden = !show;
+    document.body.classList.toggle('syncing', show);
     if (!show) return;
 
     box.dataset.tone = ph.tone;

@@ -98,5 +98,10 @@ export function nodePhase(n) {
     stopped: { tone: 'err', label: 'Stopped', title: 'The node is not running', detail: n?.detail || "globalboostd isn't running." },
     missing: { tone: 'err', label: 'Not found', title: "globalboostd wasn't found", detail: n?.detail || 'Set its location in Settings → Main.' },
   };
+  // Synced but cut off from the network is not "Ready": say so.
+  if (p === 'ready' && n?.network) {
+    if (n.network.networkactive === false) return { phase: p, since, secs, offline: true, tone: 'warn', label: 'Network off', title: 'Synced, but networking is off', detail: 'The node is not talking to other nodes, so new blocks and payments won\u2019t arrive. Turn networking back on in Debug window → Peers.' };
+    if (n.network.connections === 0) return { phase: p, since, secs, offline: true, tone: 'warn', label: 'No peers', title: 'Synced, but not connected', detail: 'Looking for other GlobalBoost nodes. New blocks and payments arrive once a peer connects.' };
+  }
   return { phase: p, since, secs, ...(M[p] || M.stopped) };
 }

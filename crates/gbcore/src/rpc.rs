@@ -197,7 +197,7 @@ pub fn valid_wallet_name(name: &str) -> bool {
         && !name.ends_with('.')
         && !name.contains("..")
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.'))
-        && !matches!(name.to_ascii_uppercase().as_str(), "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "LPT1")
+        && !is_reserved_windows_name(name)
 }
 
 /// HMAC-SHA256 (RFC 2104).
@@ -224,6 +224,16 @@ pub fn hex(bytes: &[u8]) -> String {
 /// node's share/rpcauth/rpcauth.py makes it: HMAC-SHA256(key = salt, msg = password).
 pub fn rpcauth_line(user: &str, salt_hex: &str, password: &str) -> String {
     format!("{user}:{salt_hex}${}", hex(&hmac_sha256(salt_hex.as_bytes(), password.as_bytes())))
+}
+
+/// Windows device names can't be used as file or folder names, with or without
+/// an extension (`NUL.dat` is still NUL).
+fn is_reserved_windows_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit())
 }
 
 pub fn is_wallet_method(m: &str) -> bool {
@@ -311,6 +321,14 @@ pub fn console_needs_confirm(method: &str, args: &[String]) -> Option<&'static s
             Some("changes the wallet's keys")
         }
         "send" | "sendtoaddress" | "sendmany" | "sendall" | "sendrawtransaction" => Some("sends coins"),
+        "bumpfee" | "psbtbumpfee" | "walletprocesspsbt" | "signrawtransactionwithwallet" => {
+            Some("signs or re-sends a payment")
+        }
+        "walletpassphrase" => Some("unlocks the wallet"),
+        "backupwallet" | "dumptxoutset" => Some("writes wallet or chain data to a file"),
+        "invalidateblock" | "reconsiderblock" | "pruneblockchain" | "setban" | "setnetworkactive" => {
+            Some("changes how the node follows the network")
+        }
         "stop" => Some("shuts the node down"),
         "encryptwallet" | "walletpassphrasechange" | "removeprunedfunds" | "migratewallet" => {
             Some("changes the wallet")
@@ -447,7 +465,9 @@ mod tests {
         let line = rpcauth_line("gbdesktop", "00ff", "pw");
         assert!(line.starts_with("gbdesktop:00ff$") && line.len() == "gbdesktop:00ff$".len() + 64);
         assert!(valid_wallet_name("BSTY_Wallet") && valid_wallet_name("cold storage-2"));
-        for bad in ["", ".x", "a/b", "a\\b", "..", "x..y", " x", "x ", "con", "é", "a:b"] {
+        for bad in
+            ["", ".x", "a/b", "a\\b", "..", "x..y", " x", "x ", "con", "é", "a:b", "COM3", "lpt9", "nul.dat", "Aux.txt"]
+        {
             assert!(!valid_wallet_name(bad), "{bad:?}");
         }
         assert!(!valid_wallet_name(&"a".repeat(65)));

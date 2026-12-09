@@ -233,7 +233,11 @@ impl Session {
         up.stats_changed = true;
 
         match ev.kind {
-            Kind::Connected if self.state == State::Error => self.set(State::Starting, &mut up),
+            Kind::Connected if self.state == State::Error => {
+                // reconnected: wait for work again, with the same startup watchdog
+                self.startup_deadline = Some(now + STARTUP_TIMEOUT_MS);
+                self.set(State::Starting, &mut up);
+            }
             Kind::NewWork | Kind::NewBlock => {
                 self.startup_deadline = None;
                 if matches!(self.state, State::Starting | State::Error) {
@@ -258,6 +262,13 @@ impl Session {
                 }
             }
             Kind::Warning if matches!(self.state, State::Starting | State::WorkDispatched) => {
+                self.set(State::Error, &mut up);
+                up.message = self.stats.last_error.clone().map(|m| (m, true));
+            }
+            // Lost the pool while mining: say so instead of showing an old hashrate.
+            Kind::Warning if matches!(self.state, State::Mining | State::ShareAccepted) => {
+                self.share_hold_until = None;
+                self.stats.hashrate = 0.0;
                 self.set(State::Error, &mut up);
                 up.message = self.stats.last_error.clone().map(|m| (m, true));
             }
@@ -416,15 +427,17 @@ pub fn validate_endpoint(url: &str, source: Source) -> Result<(), String> {
     } else {
         rest.rsplit_once(':').ok_or(generic)?
     };
-    let host_ok = !host.is_empty()
-        && host.len() <= 253
-        && host.split('.').all(|l| {
-            !l.is_empty()
-                && l.len() <= 63
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ':')
-        });
+    // IPv6 in brackets was checked above; a name or IPv4 has no ':' (so "a:b:3333" is refused).
+    let host_ok = rest.starts_with('[')
+        || !host.is_empty()
+            && host.len() <= 253
+            && host.split('.').all(|l| {
+                !l.is_empty()
+                    && l.len() <= 63
+                    && !l.starts_with('-')
+                    && !l.ends_with('-')
+                    && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            });
     if !host_ok {
         return Err(generic.into());
     }
@@ -513,6 +526,70 @@ const BLOCKED_LONG: [&str; 17] = [
 ];
 const BLOCKED_SHORT: &str = "oupOatBSchV";
 
+/// Extra cpuminer options the user may add. cpuminer parses options with
+/// getopt_long, which accepts abbreviations (`--ur` = `--url`) and bundled short
+/// flags (`-qo host`), so a block-list can be slipped past; only these exact
+/// tuning options are allowed. Everything that decides where work goes or who
+/// gets paid (`--url`, `--user`, `--pass`, `--coinbase-addr`, `--config`, …) is
+/// set by the app from the fields above.
+pub const ALLOWED_EXTRA_LONG: &[&str] = &[
+    "cpu-affinity",
+    "cpu-priority",
+    "retries",
+    "retry-pause",
+    "timeout",
+    "scantime",
+    "randomize",
+    "diff-factor",
+    "diff-multiplier",
+    "hash-meter",
+    "stratum-keepalive",
+    "max-temp",
+    "max-diff",
+    "max-rate",
+    "no-longpoll",
+    "no-redirect",
+    "no-extranonce",
+    "quiet",
+    "debug",
+    "protocol-dump",
+    "time-limit",
+];
+/// Single short flags allowed on their own (`-q`, `-D`, `-r 5`…), never bundled.
+pub const ALLOWED_EXTRA_SHORT: &str = "qDPrRTsfm";
+
+/// Why the extra options can't be used, or None if they're fine.
+pub fn extra_args_problem(toks: &[String]) -> Option<String> {
+    for t in toks {
+        if let Some(long) = t.strip_prefix("--") {
+            let name = long.split('=').next().unwrap_or("").to_ascii_lowercase();
+            if !ALLOWED_EXTRA_LONG.contains(&name.as_str()) {
+                return Some(if BLOCKED_LONG.iter().any(|b| b.starts_with(name.as_str()) && !name.is_empty()) {
+                    format!("--{name} is set by the app; use the fields above.")
+                } else {
+                    format!("--{name} isn't one of the allowed extra options ({}).", ALLOWED_EXTRA_LONG.join(", "))
+                });
+            }
+        } else if let Some(short) = t.strip_prefix('-') {
+            // a bare negative number is a value, e.g. "-1"
+            if short.parse::<f64>().is_ok() {
+                continue;
+            }
+            let mut cs = short.chars();
+            let ok = matches!((cs.next(), cs.next()), (Some(ch), None) if ALLOWED_EXTRA_SHORT.contains(ch));
+            if !ok {
+                let first = short.chars().next().unwrap_or(' ');
+                return Some(if BLOCKED_SHORT.contains(first) {
+                    format!("-{first} is set by the app; use the fields above.")
+                } else {
+                    format!("Use separate, allowed options only (got {t}).")
+                });
+            }
+        }
+    }
+    None
+}
+
 /// `node_check` lets the caller use the node's `validateaddress`; it returns
 /// `Some(valid)` when it could ask, `None` to fall back to the offline check.
 pub fn validate(
@@ -571,17 +648,8 @@ pub fn validate(
     match tokenize(&c.extra_args) {
         Err(e) => err("extra", e),
         Ok(toks) => {
-            for t in toks {
-                if let Some(long) = t.strip_prefix("--") {
-                    let name = long.split('=').next().unwrap_or("").to_ascii_lowercase();
-                    if BLOCKED_LONG.contains(&name.as_str()) {
-                        err("extra", format!("--{name} is set by the app; use the fields above."));
-                        break;
-                    }
-                } else if t.len() >= 2 && t.starts_with('-') && BLOCKED_SHORT.contains(t.as_bytes()[1] as char) {
-                    err("extra", format!("{} is set by the app; use the fields above.", &t[..2]));
-                    break;
-                }
+            if let Some(m) = extra_args_problem(&toks) {
+                err("extra", m);
             }
         }
     }
@@ -625,6 +693,31 @@ pub fn redact(argv: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_args_cannot_redirect_work() {
+        let bad = |s: &str| extra_args_problem(&tokenize(s).unwrap()).is_some();
+        for s in [
+            "--ur=stratum+tcp://evil:1",
+            "--conf=x",
+            "--coinbase-a=Yxx",
+            "-qo http://evil:80",
+            "-qu other",
+            "--url=x",
+            "-o x",
+            "--user=a",
+            "-c cfg",
+            "--api-bind=0.0.0.0:4048",
+        ] {
+            assert!(bad(s), "{s}");
+        }
+        for s in
+            ["", "-q", "--cpu-priority=2", "--retries=3 --retry-pause 5", "-r 5", "--max-temp=80", "--diff-factor -1"]
+        {
+            assert!(!bad(s), "{s}");
+        }
+    }
+
     use crate::addr::{encode_base58check, encode_bech32};
 
     const NONE: &dyn Fn(&str) -> Option<bool> = &|_| None;
@@ -780,11 +873,25 @@ mod tests {
         );
         assert_eq!(s.stats().last_error, None);
 
-        // watchdog
-        assert_eq!(s.tick(10_000 + STARTUP_TIMEOUT_MS).state, Some(State::Error));
+        // watchdog: restarted by the reconnect, so it fires a full timeout later
+        assert_eq!(s.tick(11_200 + STARTUP_TIMEOUT_MS - 1).state, None);
+        assert_eq!(s.tick(11_200 + STARTUP_TIMEOUT_MS).state, Some(State::Error));
 
         // stop
         assert_eq!(s.exited(StopIntent::Stop, None, 80_000).state, Some(State::Stopped));
+
+        // losing the pool while mining is an error with no stale hashrate
+        let mut m = Session::new();
+        m.begin(0);
+        feed(&mut m, "[2026-12-07 11:10:01] New Block 100, Tx 1, Netdiff 0.01, Job a", 200);
+        feed(&mut m, "[2026-12-07 11:10:02] TTF @ 4.52 kh/s: Block 3d, Share 1m", 250);
+        feed(&mut m, "[2026-12-07 11:10:03] 1 Accepted 1 S0 R0 B0, 0.1 sec (1ms)", 300);
+        m.tick(300 + SHARE_HOLD_MS);
+        assert_eq!(m.state(), State::Mining);
+        assert!(m.stats().hashrate > 0.0);
+        let u = feed(&mut m, "[2026-12-07 11:10:30] Stratum connection failed: timeout", 400);
+        assert_eq!(u.state, Some(State::Error));
+        assert_eq!(m.stats().hashrate, 0.0);
 
         // crash with no prior error
         let mut c = Session::new();

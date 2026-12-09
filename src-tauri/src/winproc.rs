@@ -79,7 +79,8 @@ mod imp {
             while ok {
                 let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
                 let name = String::from_utf16_lossy(&e.szExeFile[..len]);
-                if name.eq_ignore_ascii_case(exe) {
+                // Only processes in this Windows session (not other users' nodes).
+                if name.eq_ignore_ascii_case(exe) && same_session(e.th32ProcessID) {
                     out.push(e.th32ProcessID);
                 }
                 ok = Process32NextW(snap, &mut e) != 0;
@@ -87,6 +88,53 @@ mod imp {
             CloseHandle(snap);
         }
         out
+    }
+
+    fn same_session(pid: u32) -> bool {
+        use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+        let (mut mine, mut theirs) = (0u32, 0u32);
+        unsafe {
+            if ProcessIdToSessionId(GetCurrentProcessId(), &mut mine) == 0 {
+                return true;
+            }
+            if ProcessIdToSessionId(pid, &mut theirs) == 0 {
+                return false;
+            }
+        }
+        mine == theirs
+    }
+
+    /// PID of the process listening on 127.0.0.1/0.0.0.0:`port` (IPv4), if any.
+    /// Identifies *this* chain's node exactly, unlike matching by exe name.
+    pub fn port_owner(port: u16) -> Option<u32> {
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+        };
+        use windows_sys::Win32::Networking::WinSock::AF_INET;
+        unsafe {
+            let mut size: u32 = 0;
+            GetExtendedTcpTable(std::ptr::null_mut(), &mut size, 0, AF_INET as u32, TCP_TABLE_OWNER_PID_LISTENER, 0);
+            if size == 0 {
+                return None;
+            }
+            // u32 buffer keeps the table aligned
+            let mut buf = vec![0u32; (size as usize).div_ceil(4) + 1];
+            if GetExtendedTcpTable(
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                0,
+                AF_INET as u32,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            ) != 0
+            {
+                return None;
+            }
+            let n = buf[0] as usize;
+            let rows = std::slice::from_raw_parts(buf.as_ptr().add(1).cast::<MIB_TCPROW_OWNER_PID>(), n);
+            rows.iter().find(|r| u16::from_be((r.dwLocalPort & 0xffff) as u16) == port).map(|r| r.dwOwningPid)
+        }
     }
 
     /// Hard-stop a process (used only after the user confirms, when a node
@@ -129,12 +177,15 @@ mod imp {
     pub fn find_processes(_exe: &str) -> Vec<u32> {
         Vec::new()
     }
+    pub fn port_owner(_port: u16) -> Option<u32> {
+        None
+    }
     pub fn terminate(_pid: u32) -> bool {
         false
     }
 }
 
-pub use imp::{find_processes, hide_window, terminate, Job};
+pub use imp::{find_processes, hide_window, port_owner, terminate, Job};
 
 #[cfg(windows)]
 pub const EXE: &str = ".exe";

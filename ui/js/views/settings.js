@@ -7,7 +7,7 @@ import { isMock } from '../backend.js';
 const TABS = [['main', 'Main'], ['wallet', 'Wallet'], ['network', 'Network'], ['window', 'Window'], ['display', 'Display & sound'], ['advanced', 'Advanced']];
 
 export default {
-  mount(root, { store, invoke, toast, saveSettings }) {
+  mount(root, { store, invoke, toast, saveSettings, applyPrefs }) {
     let tab = 'main';
     root.innerHTML = `
       <div class="page-head"><div><h1>Settings</h1><div class="sub">everything from GlobalBoost-Qt's Options, plus this app's extras</div></div><div class="grow"></div>
@@ -17,6 +17,21 @@ export default {
       <form id="st-form" class="card pad" novalidate></form>`;
     const el = (id) => $('#' + id, root);
     let draft = structuredClone(store.get().settings);
+    let base = structuredClone(draft); // what's saved: the draft is compared against this
+    // Only the fields edited here are written back, on top of the latest settings, so
+    // changes made elsewhere meanwhile (sidebar, wallet switch, requests) survive.
+    const changes = () => {
+      const out = {};
+      for (const k of Object.keys(draft)) {
+        const d = draft[k], b = base[k];
+        if (d && typeof d === 'object' && !Array.isArray(d)) {
+          for (const sk of Object.keys(d)) if (JSON.stringify(d[sk]) !== JSON.stringify(b?.[sk])) (out[k] ||= {})[sk] = d[sk];
+        } else if (JSON.stringify(d) !== JSON.stringify(b)) out[k] = d;
+      }
+      return out;
+    };
+    const merged = (cur, ch) => { const n = structuredClone(cur); for (const [k, v] of Object.entries(ch)) n[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...n[k], ...v } : v; return n; };
+    this.isDirty = () => { if (!el('st-form')) return false; collect(); return Object.keys(changes()).length > 0; };
     const chk = (id, label, on, help = '') => `<label class="check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${label}${help ? tip(help) : ''}</label>`;
     const fld = (id, label, val, help = '', attrs = '') => `<div class="field"><label for="${id}">${label}${help ? tip(help) : ''}</label><input id="${id}" type="text" value="${esc(val ?? '')}" ${attrs}></div>`;
 
@@ -84,20 +99,27 @@ export default {
     function collect() {
       const f = el('st-form'); const v = (id) => $('#' + id, f); const s = draft;
       const has = (id) => !!v(id);
-      if (has('o-login')) { s.window.startOnLogin = v('o-login').checked; s.autoStartNode = v('o-autonode').checked; s.stopNodeOnExit = v('o-stopexit').checked; s.node.pruneMb = Math.round((+v('o-prune').value || 0) * 1000); s.node.dbcacheMb = +v('o-dbcache').value || 450; s.node.par = +v('o-par').value || 0; }
-      if (has('o-cc')) { s.walletOpts.coinControl = v('o-cc').checked; s.node.spendZeroConfChange = v('o-zeroconf').checked; s.walletOpts.psbtControls = v('o-psbt').checked; s.node.walletRbf = v('o-rbf').checked; s.walletOpts.confTarget = +v('o-target').value; s.walletOpts.unlockSeconds = +v('o-unlock').value || 60; s.walletOpts.autoCreate = v('o-autocreate').checked; s.walletOpts.defaultName = v('o-defname').value.trim(); s.node.signer = v('o-signer').value.trim(); }
-      if (has('o-upnp')) { s.node.upnp = v('o-upnp').checked; s.node.natpmp = v('o-natpmp').checked; s.node.listen = v('o-listen').checked; s.node.proxy = v('o-proxy').value.trim(); s.node.onion = v('o-onion').value.trim(); s.node.maxConnections = +v('o-maxconn').value || 125; }
+      // Numbers are kept as typed (empty → default) and checked in validate().
+      const num = (id, def) => { const t = v(id).value.trim(); return t === '' ? def : Number(t); };
+      if (has('o-login')) { s.window.startOnLogin = v('o-login').checked; s.autoStartNode = v('o-autonode').checked; s.stopNodeOnExit = v('o-stopexit').checked; s.node.pruneMb = Math.round(num('o-prune', 0) * 1000); s.node.dbcacheMb = num('o-dbcache', NaN); s.node.par = num('o-par', 0); }
+      if (has('o-cc')) { s.walletOpts.coinControl = v('o-cc').checked; s.node.spendZeroConfChange = v('o-zeroconf').checked; s.walletOpts.psbtControls = v('o-psbt').checked; s.node.walletRbf = v('o-rbf').checked; s.walletOpts.confTarget = +v('o-target').value; s.walletOpts.unlockSeconds = num('o-unlock', 60); s.walletOpts.autoCreate = v('o-autocreate').checked; s.walletOpts.defaultName = v('o-defname').value.trim(); s.node.signer = v('o-signer').value.trim(); }
+      if (has('o-upnp')) { s.node.upnp = v('o-upnp').checked; s.node.natpmp = v('o-natpmp').checked; s.node.listen = v('o-listen').checked; s.node.proxy = v('o-proxy').value.trim(); s.node.onion = v('o-onion').value.trim(); s.node.maxConnections = num('o-maxconn', 125); }
       if (has('o-tray')) { s.window.minimizeToTray = v('o-tray').checked; s.window.minimizeOnClose = v('o-closemin').checked; s.window.startMinimized = v('o-startmin').checked; }
       if (has('o-scale')) { s.display.textScale = +v('o-scale').value; s.display.unit = v('o-unit').value; s.display.hideBalances = v('o-mask').checked; s.display.animations = v('o-anim').checked; s.display.txUrls = v('o-txurls').value; s.display.soundOnReward = v('o-snd').checked; s.display.soundOnShare = v('o-sndshare').checked; s.display.volume = +v('o-vol').value; s.display.showTicker = v('o-ticker').checked; s.display.sidebarCollapsed = v('o-rail').checked; s.display.borderSpark = v('o-spark').checked; }
       if (has('o-chain')) { s.chain = v('o-chain').value; s.datadir = v('o-datadir').value.trim(); s.daemonPath = v('o-daemon').value.trim(); s.consoleEnabled = v('o-console').checked; }
     }
     function validate() {
       const n = draft.node; const errs = [];
-      if (n.pruneMb && n.pruneMb < 550) errs.push('Pruning must be 0 or at least 0.55 GB.');
-      if (n.dbcacheMb < 4 || n.dbcacheMb > 16384) errs.push('Database cache must be 4–16384 MiB.');
-      const hp = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):\d{1,5}$/;
-      if (n.proxy && !hp.test(n.proxy)) errs.push('Proxy must look like host:port.');
-      if (n.onion && !hp.test(n.onion)) errs.push('Tor proxy must look like host:port.');
+      const intIn = (x, lo, hi) => Number.isInteger(x) && x >= lo && x <= hi;
+      if (!Number.isFinite(n.pruneMb) || n.pruneMb < 0 || (n.pruneMb && n.pruneMb < 550)) errs.push('Pruning must be 0 or at least 0.55 GB.');
+      if (!intIn(n.dbcacheMb, 4, 16384)) errs.push('Database cache must be a whole number from 4 to 16384 MiB.');
+      if (!intIn(n.par, -16, 16)) errs.push('Script verification threads must be a whole number from -16 to 16.');
+      if (!intIn(draft.walletOpts.unlockSeconds, 10, 600)) errs.push('Unlock duration must be 10–600 seconds.');
+      if (!intIn(n.maxConnections, 1, 1000)) errs.push('Maximum connections must be a whole number from 1 to 1000.');
+      const hp = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):(\d{1,5})$/;
+      const hpOk = (x) => { const m = x.match(hp); return !!m && +m[2] >= 1 && +m[2] <= 65535; };
+      if (n.proxy && !hpOk(n.proxy)) errs.push('Proxy must look like host:port (port 1–65535).');
+      if (n.onion && !hpOk(n.onion)) errs.push('Tor proxy must look like host:port (port 1–65535).');
       if (n.signer && !/^([A-Za-z]:\\|\/)/.test(n.signer)) errs.push('External signer must be a full path.');
       if (draft.display.txUrls.split(/\r?\n/).some((u) => u.trim() && (!u.trim().startsWith('https://') || !u.includes('%s')))) errs.push('Each transaction URL must start with https:// and contain %s.');
       if (draft.walletOpts.defaultName != null && !validWalletName(draft.walletOpts.defaultName)) errs.push('Wallet name: use 1–64 letters, digits, spaces, _ - or . (no leading or trailing dot/space).');
@@ -116,18 +138,24 @@ export default {
       const autostartChanged = before.window.startOnLogin !== draft.window.startOnLogin;
       const nodeChanged = JSON.stringify(before.node) !== JSON.stringify(draft.node) || before.chain !== draft.chain || before.datadir !== draft.datadir;
       try {
-        await saveSettings(draft);
+        await saveSettings(merged(store.get().settings, changes()));
         if (autostartChanged && !isMock) await invoke('set_autostart', { enable: draft.window.startOnLogin });
-        draft = structuredClone(store.get().settings);
+        draft = structuredClone(store.get().settings); base = structuredClone(draft);
         toast(nodeChanged ? 'Saved. Restart the node (Node page) to apply node options.' : 'Settings saved', 'ok');
       } catch (e) { toast(String(e), 'error'); }
     });
     el('st-reset').addEventListener('click', async () => {
       const ok = await ask({ title: 'Reset options?', body: 'All settings go back to their defaults, and saved payment requests are cleared. Your wallets and coins are not touched.', ok: 'Reset', danger: true });
       if (!ok) return;
-      try { const fresh = await invoke('settings_reset'); store.set({ settings: fresh }); draft = structuredClone(fresh); draw(); toast('Options reset', 'ok'); } catch (e) { toast(String(e), 'error'); }
+      try {
+        const wasLogin = store.get().settings.window?.startOnLogin;
+        const fresh = await invoke('settings_reset');
+        applyPrefs(fresh); store.set({ settings: fresh });
+        if (!isMock && !!wasLogin !== !!fresh.window?.startOnLogin) await invoke('set_autostart', { enable: !!fresh.window?.startOnLogin }).catch(() => {});
+        draft = structuredClone(fresh); base = structuredClone(fresh); draw(); toast('Options reset', 'ok');
+      } catch (e) { toast(String(e), 'error'); }
     });
     draw();
   },
-  unmount() {},
+  unmount() { this.isDirty = null; },
 };

@@ -63,9 +63,9 @@ export function startProgress({ store, saveSettings, listen }) {
     dirty = false;
     try { await saveSettings({ progress: p }); } catch { dirty = true; }
   };
-  listen('miner:share', ({ blockSolved }) => {
+  listen('miner:share', ({ blockSolved, count }) => {
     p = { ...prog(), ...p };
-    p.shares += 1;
+    p.shares += Math.max(1, count || 1); // the backend batches lines, so one event can carry several shares
     if (blockSolved) p.blocks += 1;
     dirty = true;
     check();
@@ -165,16 +165,20 @@ export function chainFeed(box, { invoke, store }) {
     const h = bc.blocks;
     if (lastHeight === null) { lastHeight = h; seed(h); return; }
     if (h <= lastHeight) return;
-    for (let x = lastHeight + 1; x <= h; x++) {
+    // Claim the range before awaiting, so an update arriving meanwhile can't
+    // fetch (and show) the same blocks again.
+    const from = lastHeight + 1;
+    lastHeight = h;
+    for (let x = Math.max(from, h - 29); x <= h; x++) {
       const b = await header(x);
       if (!alive) return;
+      if (blocks.some((o) => o.height === b.height)) continue;
       b.fresh = true;
       if (mineNext) { b.mine = true; mineNext = false; }
       blocks.forEach((o) => { o.fresh = false; });
       blocks.push(b);
       if (blocks.length > 30) blocks.shift();
     }
-    lastHeight = h;
     draw();
   };
   const unsub = store.sub(onStore);
@@ -200,10 +204,18 @@ export class HashLab {
     this.rows = []; this.nonce = (Math.random() * 0xffffffff) >>> 0;
     this.running = false; this.rate = 0; this.best = 0; this.shown = 0; this.reduced = reduced;
     this.acc = 0; this.last = performance.now(); this.scroll = 0;
+    this.raf = 0;
     for (let i = 0; i < 9; i++) this.push();
-    this.raf = requestAnimationFrame((t) => this.frame(t));
     this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(canvas); this.resize();
+    this.onVis = () => this.wake(); document.addEventListener('visibilitychange', this.onVis);
   }
+  /** Run frames only while there is something to animate or draw. */
+  wake() {
+    if (this.raf || this.dead) return;
+    this.last = performance.now();
+    this.raf = requestAnimationFrame((t) => this.frame(t));
+  }
+  get busy() { return (this.running && !this.reduced && !document.hidden) || this.scroll > 0 || this.dirty; }
   resize() {
     const r = this.c.getBoundingClientRect(); const dpr = (window.devicePixelRatio || 1) * (parseFloat(document.documentElement.style.zoom) || 1);
     this.c.width = Math.max(1, r.width * dpr); this.c.height = Math.max(1, r.height * dpr); this.dpr = dpr; this.w = r.width; this.h = r.height;
@@ -219,11 +231,12 @@ export class HashLab {
     this.shown++;
     this.scroll = this.reduced ? 0 : 1;
     this.dirty = true;
+    this.wake?.();
   }
   share(block) { this.push(block ? 'block' : 'share', block ? 9 : 5 + ((Math.random() * 2) | 0)); }
-  set(running, rate) { if (running !== this.running) this.dirty = true; this.running = running; this.rate = rate || 0; }
+  set(running, rate) { if (running !== this.running) this.dirty = true; this.running = running; this.rate = rate || 0; if (this.busy) this.wake(); }
   /** Static mode (animations off / reduced motion): no sample stream, only real shares and blocks. */
-  setAnimations(on) { this.reduced = !on; this.scroll = 0; this.dirty = true; }
+  setAnimations(on) { this.reduced = !on; this.scroll = 0; this.dirty = true; this.wake(); }
   frame(t) {
     const dt = Math.min(250, t - this.last); this.last = t;
     if (this.running && !this.reduced && !document.hidden) {
@@ -232,7 +245,7 @@ export class HashLab {
     }
     if (this.scroll > 0) { this.scroll = Math.max(0, this.scroll - dt / 110); this.dirty = true; }
     if (this.dirty) { this.dirty = false; this.draw(); }
-    this.raf = requestAnimationFrame((x) => this.frame(x));
+    this.raf = this.busy && !this.dead ? requestAnimationFrame((x) => this.frame(x)) : 0;
   }
   draw() {
     const { g, w, h } = this; if (!w) return;
@@ -277,16 +290,16 @@ export class HashLab {
       g.fillStyle = 'rgba(6,9,14,.35)'; g.fillRect(0, 22, w, h);
     }
   }
-  destroy() { cancelAnimationFrame(this.raf); this.ro.disconnect(); }
+  destroy() { this.dead = true; cancelAnimationFrame(this.raf); this.ro.disconnect(); document.removeEventListener("visibilitychange", this.onVis); }
 }
 
 /** Footer line for the hash lab, from live and lifetime totals. */
 export function hashLabFoot(m, progress, lab) {
   const session = (m.meanHashrate || m.hashrate || 0) * (m.uptimeSecs || 0);
   const per = m.running && m.hashrate > 0 && !lab.reduced ? Math.max(1, Math.round(m.hashrate * 0.11)) : 0;
+  // The rows are an illustration (made-up hashes at a readable pace), not real miner output.
   return `<span>Guesses this session <b>${bigNum(session)}</b></span><span>Lifetime <b>${bigNum(progress?.hashes || 0)}</b></span>`
-    + `<span>Best sample <b>${lab.best} zeros</b></span>`
-    + (per ? `<span>Showing 1 in every <b>${int(per)}</b> hashes at ${formatRate(m.hashrate)}</span>` : '')
+    + (per ? `<span>Illustration · 1 row ≈ <b>${int(per)}</b> real hashes at ${formatRate(m.hashrate)}</span>` : '<span>Illustration of what the miner does</span>')
     + `<span>Mined for <b>${human(progress?.miningSeconds || 0)}</b> in total</span>`;
 }
 export function bigNum(n) {

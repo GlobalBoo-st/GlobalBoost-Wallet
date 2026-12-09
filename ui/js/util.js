@@ -18,8 +18,10 @@ function group(v, dp) {
   return i.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (f ? '.' + f : '');
 }
 /** Amount in BSTY → display string in the chosen unit. `mask` honours privacy mode. */
-export function bsty(n, { sign = false, unit = true, mask = true } = {}) {
+export function bsty(n, { sign = false, unit = true, mask = true, as = null } = {}) {
   if (n == null || Number.isNaN(+n)) return '—';
+  // `as` forces a unit (e.g. 'BSTY' next to inputs that are always typed in BSTY).
+  if (as && as !== prefs.unit) { const keep = prefs.unit; prefs.unit = as; try { return bsty(n, { sign, unit, mask }); } finally { prefs.unit = keep; } }
   const [k, dp] = UNITS[prefs.unit] || UNITS.BSTY;
   const v = +n * k;
   if (mask && prefs.hide) return '••••••' + (unit ? ` ${unitLabel()}` : '');
@@ -71,31 +73,88 @@ export function createStore(initial) {
 
 // ── toasts ──────────────────────────────────────────────────
 export function toast(text, kind = '') {
+  const host = $('#toasts');
+  // Same message again: refresh the existing toast instead of stacking another.
+  for (const t of host.children) if (t.textContent === text && !t.classList.contains('leaving')) { t.remove(); }
+  // Keep at most 4 on screen.
+  while (host.children.length >= 4) host.firstElementChild.remove();
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
-  el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+  if (kind === 'error') el.setAttribute('role', 'alert');
   el.textContent = text;
-  $('#toasts').appendChild(el);
+  el.title = 'Click to dismiss';
+  el.addEventListener('click', () => el.remove());
+  host.appendChild(el);
   setTimeout(() => el.remove(), kind === 'error' ? 7000 : 3500);
 }
 
 // ── modal ───────────────────────────────────────────────────
+// Dialogs stack: opening one over another hides the lower one until the top one
+// closes, so neither is lost and every promise resolves. Only the top dialog
+// reacts to Escape, Tab stays inside it, and the page behind is inert.
+const stack = [];
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+export const modalOpen = () => stack.length > 0;
+function setInert(on) {
+  // Window controls stay usable; everything else behind the dialog is inert.
+  for (const id of ['sidebar', 'main', 'sync-screen', 'statusbar', 'ticker', 'tb-search', 'tb-net', 'rail-toggle']) document.getElementById(id)?.toggleAttribute('inert', on);
+}
+document.addEventListener('keydown', (e) => {
+  const top = stack[stack.length - 1]; if (!top) return;
+  if (document.querySelector('.palette')) return; // the command palette is on top and handles its own keys
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); top.close(null); return; }
+  if (e.key === 'Tab') {
+    const f = [...top.box.querySelectorAll(FOCUSABLE)].filter((x) => x.offsetParent !== null);
+    if (!f.length) { e.preventDefault(); return; }
+    const first = f[0], last = f[f.length - 1];
+    if (!top.box.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+}, true);
+
+// Arrow keys move between tabs (WAI-ARIA tabs pattern) everywhere in the app.
+document.addEventListener('keydown', (e) => {
+  const t = e.target; if (!(t instanceof Element) || t.getAttribute('role') !== 'tab') return;
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  const tabs = [...t.closest('[role="tablist"]')?.querySelectorAll('[role="tab"]') || []];
+  const i = tabs.indexOf(t); if (i < 0) return;
+  const n = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+  e.preventDefault(); tabs[n].focus(); tabs[n].click();
+});
+
 export function modal(html, { onMount, wide = false } = {}) {
-  // Fresh element per dialog so listeners from a previous dialog can't fire.
   const back = $('#modal-back');
+  // Fresh element per dialog so listeners from a previous dialog can't fire.
   const box = document.createElement('div');
-  box.className = 'modal'; box.id = 'modal';
+  box.className = 'modal';
+  if (!stack.length) box.id = 'modal';
   if (wide === 'xl') { box.style.width = 'min(1080px, calc(100vw / var(--zoom, 1) - 60px))'; box.style.maxWidth = 'none'; box.style.maxHeight = 'calc(100vh / var(--zoom, 1) - 50px)'; box.style.overflow = 'auto'; } else if (wide) box.style.width = '760px';
   box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
   box.innerHTML = html;
-  back.replaceChildren(box);
+  const h = box.querySelector('h2'); if (h) { h.id ||= `mh-${Math.random().toString(36).slice(2, 8)}`; box.setAttribute('aria-labelledby', h.id); }
+  const below = stack[stack.length - 1];
+  if (below) below.box.hidden = true;
+  back.appendChild(box);
   back.classList.add('show');
+  setInert(true);
   const prevFocus = document.activeElement;
-  let resolve;
+  let resolve, done = false;
   const p = new Promise((r) => { resolve = r; });
-  const close = (v) => { back.classList.remove('show'); back.replaceChildren(); document.removeEventListener('keydown', onKey); prevFocus?.focus?.(); resolve(v); };
-  const onKey = (e) => { if (e.key === 'Escape') close(null); };
-  document.addEventListener('keydown', onKey);
+  const entry = { box, close: null };
+  const close = (v) => {
+    if (done) return; done = true;
+    const i = stack.indexOf(entry); if (i >= 0) stack.splice(i, 1);
+    box.remove();
+    const top = stack[stack.length - 1];
+    if (top) { top.box.hidden = false; } else { back.classList.remove('show'); setInert(false); }
+    // Restore focus after the key event that closed us has finished, so an
+    // Enter can't land on (and re-click) the button that opened the dialog.
+    setTimeout(() => { if (top && !top.box.contains(prevFocus)) ($(FOCUSABLE, top.box))?.focus(); else prevFocus?.focus?.(); }, 0);
+    resolve(v);
+  };
+  entry.close = close;
+  stack.push(entry);
   onMount?.(box, close);
   ($('[autofocus]', box) || $('button', box))?.focus();
   return p;
@@ -114,7 +173,7 @@ export function ask({ title, body = '', ok = 'OK', danger = false, input = null 
       if (e.detail === 0 && performance.now() - opened < 400) return;
       close(x === '1' ? { ok: true, value: $('#ask-in', box)?.value ?? null } : null);
     });
-    $('#ask-in', box)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') close({ ok: true, value: e.target.value }); });
+    $('#ask-in', box)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); close({ ok: true, value: e.target.value }); } });
   } });
 }
 
@@ -152,7 +211,13 @@ export const addressUrls = (a) => LINKS.explorers.map((e) => ({ name: e.name, ur
 
 // ── CSV (Qt: File → Export) ─────────────────────────────────
 export function csv(rows, header) {
-  const cell = (v) => { const s = String(v ?? ''); return /[",\n\r]/.test(s) || /^[=+\-@]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  // Spreadsheet apps run text starting with = + - @ (or a tab/CR before them) as a
+  // formula, so such text gets a leading ' . Plain numbers are left alone.
+  const cell = (v) => {
+    let s = String(v ?? '');
+    if (!/^-?\d+(\.\d+)?$/.test(s) && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return /[",\n\r\t']/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
   return [header, ...rows].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
 }
 export async function saveText(fileName, contents) {
@@ -172,10 +237,17 @@ export function parseUri(text) {
   const t = (text || '').trim();
   const m = t.match(/^(?:globalboost|bsty):([^?]+)(?:\?(.*))?$/i);
   if (!m) return ADDR_RE.test(t) ? { address: t } : null;
-  const out = { address: decodeURIComponent(m[1]) };
+  // A malformed %-escape is reported, not thrown.
+  const dec = (x) => { try { return decodeURIComponent(x); } catch { return null; } };
+  const address = dec(m[1]);
+  if (address == null) return { error: 'The payment link is malformed.' };
+  const out = { address };
   for (const kv of (m[2] || '').split('&').filter(Boolean)) {
-    const [k, v = ''] = kv.split('=');
-    const val = decodeURIComponent(v.replace(/\+/g, ' '));
+    // Split on the first "=" only: a message may itself contain "=".
+    const eq = kv.indexOf('=');
+    const k = eq < 0 ? kv : kv.slice(0, eq);
+    const val = dec((eq < 0 ? '' : kv.slice(eq + 1)).replace(/\+/g, ' '));
+    if (val == null) return { error: 'The payment link is malformed.' };
     if (k === 'amount' && AMOUNT_RE.test(val)) out.amount = val;
     else if (k === 'label') out.label = val;
     else if (k === 'message') out.message = val;

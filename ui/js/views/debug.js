@@ -3,11 +3,15 @@ import { $, esc, int, uptime, ask, tip, when } from '../util.js';
 
 const fmtBytes = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${(b / 1e3).toFixed(1)} kB`);
 
+// Console history and output survive leaving the page (until the app closes).
+const CONSOLE = { hist: [], html: null };
+const MAX_LINES = 1500, MAX_HIST = 200;
+
 export default {
   mount(root, { store, invoke, toast, saveSettings }) {
     const rpc = (method, params = []) => invoke('rpc', { method, params });
     let tab = 'info', timer = null;
-    const hist = [];
+    const hist = CONSOLE.hist; // kept for this app session, across page changes
     root.innerHTML = `
       <div class="page-head"><div><h1>Debug window</h1><div class="sub">node information, console, traffic and peers</div></div></div>
       <div class="tabs" role="tablist">
@@ -53,11 +57,19 @@ export default {
       box.innerHTML = `<div class="console-out" id="con-out" aria-live="polite"><span class="muted">GlobalBoost RPC console. Type <b>help</b> for commands. Use ↑/↓ for history. Commands that reveal keys, send coins or stop the node ask first.</span>\n</div>
         <div class="row" style="margin-top:8px"><input id="con-in" class="mono" type="text" placeholder="getblockchaininfo" spellcheck="false" autocomplete="off"><button class="btn primary fixed" id="con-run">Run</button><button class="btn ghost fixed" id="con-clear">Clear</button></div>`;
       const out = $('#con-out', box), input = $('#con-in', box);
+      if (CONSOLE.html != null) { out.innerHTML = CONSOLE.html; out.scrollTop = out.scrollHeight; }
       let hi = hist.length;
-      const print = (html) => { out.insertAdjacentHTML('beforeend', html + '\n'); out.scrollTop = out.scrollHeight; };
+      const print = (html) => {
+        const span = document.createElement('div'); span.className = 'con-line'; span.innerHTML = html;
+        out.appendChild(span);
+        // Keep the output bounded: drop the oldest lines.
+        while (out.childElementCount > MAX_LINES) out.firstElementChild.remove();
+        CONSOLE.html = out.innerHTML;
+        out.scrollTop = out.scrollHeight;
+      };
       const run = async (line, confirmed = false) => {
         if (!line.trim()) return;
-        if (!confirmed) { hist.push(line); hi = hist.length; print(`<span class="cmd">&gt; ${esc(line)}</span>`); }
+        if (!confirmed) { if (hist[hist.length - 1] !== line) hist.push(line); if (hist.length > MAX_HIST) hist.shift(); hi = hist.length; print(`<span class="cmd">&gt; ${esc(line)}</span>`); }
         try {
           const r = await invoke('console_exec', { line, confirmed });
           print(esc(typeof r === 'string' ? r : JSON.stringify(r, null, 2)));
@@ -76,7 +88,7 @@ export default {
         if (e.key === 'ArrowDown') { hi = Math.min(hist.length, hi + 1); input.value = hist[hi] || ''; e.preventDefault(); }
       });
       $('#con-run', box).addEventListener('click', () => { run(input.value); input.value = ''; });
-      $('#con-clear', box).addEventListener('click', () => { out.innerHTML = ''; });
+      $('#con-clear', box).addEventListener('click', () => { out.innerHTML = ''; CONSOLE.html = ''; });
       input.focus();
     }
 
@@ -132,8 +144,10 @@ export default {
           <div class="card pad" style="margin-top:12px"><div class="section-label">Banned peers<span class="grow"></span>${banned.length ? '<button class="btn ghost small" id="unban-all">Unban all</button>' : ''}</div>
           ${banned.length ? banned.map((b) => `<div class="mono" style="padding:3px 0">${esc(b.address)} · until ${when(b.banned_until)}</div>`).join('') : '<div class="muted">None.</div>'}</div>`;
         box.onclick = async (e) => {
-          const d = e.target.dataset || {};
+          const d = e.target.closest('button')?.dataset || {};
           try {
+            if (d.dc && !(await ask({ title: 'Disconnect this peer?', body: 'The node drops the connection. It may connect again later.', ok: 'Disconnect' }))) return;
+            if (d.ban && !(await ask({ title: `Ban ${d.ban}?`, body: 'The node refuses connections from this address for 24 hours. Remove bans below at any time.', ok: 'Ban 24 h', danger: true }))) return;
             if (d.dc) { await rpc('disconnectnode', ['', +d.dc]); toast('Peer disconnected', 'ok'); peersTab(); }
             if (d.ban) { const host = d.ban.replace(/:\d+$/, '').replace(/^\[|\]$/g, ''); await rpc('setban', [host, 'add', 86400]); toast('Peer banned for 24 hours', 'ok'); peersTab(); }
             if (e.target.id === 'unban-all') { await rpc('clearbanned'); toast('All bans cleared', 'ok'); peersTab(); }
@@ -148,7 +162,7 @@ export default {
       if (t === 'info') info();
       if (t === 'console') consoleTab();
       if (t === 'traffic') { trafficTab(true); timer = setInterval(() => trafficTab(false), 2000); }
-      if (t === 'peers') { peersTab(); timer = setInterval(() => { if (!$('.modal-back.show')) peersTab(); }, 10000); }
+      if (t === 'peers') { peersTab(); timer = setInterval(() => { if (!$('.modal-back.show') && !box.contains(document.activeElement)) peersTab(); }, 10000); }
     }
     root.querySelector('.tabs').addEventListener('click', (e) => { const t = e.target.dataset?.tab; if (t) show(t); });
     show(location.hash.includes('console') ? 'console' : tab);

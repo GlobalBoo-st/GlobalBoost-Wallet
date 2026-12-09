@@ -53,6 +53,8 @@ struct StatePayload {
 struct SharePayload {
     total: u32,
     block_solved: bool,
+    /// shares reported in this event (lines are batched)
+    count: u32,
 }
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -96,9 +98,11 @@ struct Outbox {
     state: Option<(State, State)>,
     stats: Option<StatsDto>,
     log: Vec<String>,
-    share: Option<(u32, bool)>,
+    /// (latest total, block solved by any line in the batch, shares in the batch)
+    share: Option<(u32, bool, u32)>,
     work: Option<(u64, bool)>,
-    message: Option<(String, bool)>,
+    /// Every message in the batch, in order: none are dropped.
+    messages: Vec<(String, bool)>,
 }
 
 impl MinerRt {
@@ -156,14 +160,17 @@ impl MinerRt {
         if up.stats_changed || up.state.is_some() {
             out.stats = Some(self.stats_dto(i));
         }
-        if up.share.is_some() {
-            out.share = up.share;
+        // Several share lines can arrive in one 120 ms batch: count them all and
+        // keep a "block solved" flag from any of them.
+        if let Some((total, solved)) = up.share {
+            let (_, was_solved, n) = out.share.unwrap_or((0, false, 0));
+            out.share = Some((total, was_solved || solved, n + 1));
         }
         if up.work.is_some() {
             out.work = up.work;
         }
-        if up.message.is_some() {
-            out.message = up.message;
+        if let Some(m) = up.message {
+            out.messages.push(m);
         }
     }
 
@@ -183,13 +190,13 @@ impl MinerRt {
         if !out.log.is_empty() {
             let _ = a.emit("miner:log", out.log);
         }
-        if let Some((total, block_solved)) = out.share {
-            let _ = a.emit("miner:share", SharePayload { total, block_solved });
+        if let Some((total, block_solved, count)) = out.share {
+            let _ = a.emit("miner:share", SharePayload { total, block_solved, count });
         }
         if let Some((height, new_block)) = out.work {
             let _ = a.emit("miner:work", WorkPayload { height, new_block });
         }
-        if let Some((text, error)) = out.message {
+        for (text, error) in out.messages {
             let _ = a.emit("miner:message", MessagePayload { text, error });
         }
         if let Some(st) = out.stats {

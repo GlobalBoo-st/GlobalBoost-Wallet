@@ -38,6 +38,7 @@ jobs:
           python -m http.server -d ui 8765 &
           sleep 1
           python tests/ui_test.py http://127.0.0.1:8765/index.html ui-shots
+          python tests/qa_test.py http://127.0.0.1:8765/index.html
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: ui-screenshots, path: ui-shots }
@@ -59,6 +60,11 @@ jobs:
         run: |
           npm i --no-save world-atlas@2 world-countries@5
           node scripts/build-geo.mjs
+      - name: Check the release has real map data (not the test stub)
+        shell: bash
+        run: |
+          node -e "const l=require('./ui/assets/geo/land.json'); if (l.stub) { console.error('ui/assets/geo/land.json is the test stub'); process.exit(1) }"
+          node -e "const s=require('./ui/assets/geo/source.json'); if (/sample/i.test(JSON.stringify(s))) { console.error('geo source.json says sample data'); process.exit(1) }"
       - run: npx tauri build
       - uses: actions/upload-artifact@v4
         with:

@@ -14,6 +14,14 @@ export default {
     let recipients = [{ address: '', amount: '', label: '', subtractFee: false }];
     let selected = new Map(); // coin control: "txid:vout" -> utxo
     let available = null;
+    let alive = true;
+    this._cleanup = () => { alive = false; };
+    // Amounts on this page are typed in BSTY, so show balances in BSTY too.
+    const B = (n, o = {}) => bsty(n, { ...o, as: 'BSTY' });
+    const showAvail = () => { if (alive && el('sd-avail')) el('sd-avail').textContent = available == null ? 'balance unavailable' : `Available ${B(available)}`; };
+    const loadAvail = () => rpc('getbalances').then((b) => { available = b.mine.trusted; showAvail(); }).catch(() => showAvail());
+    const ccSum = () => { const sum = [...selected.values()].reduce((a, u) => a + u.amount, 0); if (alive && el('sd-cc-sum')) el('sd-cc-sum').textContent = selected.size ? `${selected.size} input(s) selected · ${B(sum)}` : 'Automatically selected'; };
+    this.refreshAmounts = () => { showAvail(); ccSum(); };
 
     root.innerHTML = `
       <div class="page-head"><div><h1>Send</h1><div class="sub">BSTY · from wallet ${esc(s.wallet || 'default')}</div></div><div class="grow"></div>
@@ -59,18 +67,19 @@ export default {
         </div>
       </div>`;
     const el = (id) => $('#' + id, root);
-    const banner = (t, kind) => { el('sd-msg').innerHTML = t; el('sd-banner').dataset.kind = kind; el('sd-banner').classList.add('show'); };
+    const banner = (t, kind, src = '') => { if (!alive) return; el('sd-msg').innerHTML = t; el('sd-banner').dataset.kind = kind; el('sd-banner').dataset.src = src; el('sd-banner').classList.add('show'); };
     el('sd-x').addEventListener('click', () => el('sd-banner').classList.remove('show'));
     el('sd-rbf').checked = s.node?.walletRbf !== false;
     el('sd-target').value = String(TARGETS.find(([b]) => b === wo.confTarget)?.[0] || 6);
 
-    rpc('getbalances').then((b) => { available = b.mine.trusted; el('sd-avail').textContent = `Available ${bsty(available)}`; }).catch(() => { el('sd-avail').textContent = 'balance unavailable'; });
+    loadAvail();
     rpc('listlabels', ['send']).then(async (labels) => {
       const rows = [];
       for (const l of labels.slice(0, 8)) {
         const m = await rpc('getaddressesbylabel', [l]).catch(() => ({}));
         for (const [a, v] of Object.entries(m)) if (v.purpose === 'send') rows.push([l, a]);
       }
+      if (!alive) return;
       el('sd-recent').innerHTML = rows.length ? rows.slice(0, 8).map(([l, a]) => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0"><b style="flex:0 0 auto">${esc(l)}</b><span class="addr muted" style="flex:1">${esc(short(a, 8))}</span><button class="btn ghost small" data-use="${esc(a)}" data-label="${esc(l)}">Use</button></div>`).join('') : 'Labels you give recipients are saved in your address book and listed here.';
     }).catch(() => {});
     el('sd-recent').addEventListener('click', (e) => { const a = e.target.dataset?.use; if (a) { const r = recipients.find((x) => !x.address) || (recipients.push({ address: '', amount: '', label: '', subtractFee: false }), recipients[recipients.length - 1]); r.address = a; r.label = e.target.dataset.label; draw(); } });
@@ -78,7 +87,7 @@ export default {
     const estimate = debounce(async () => {
       if (!el('sd-feerate')) return; // page left
       if (el('sd-feerate').value.trim()) { el('sd-fee-est').textContent = `Custom: ${el('sd-feerate').value.trim()} sat/vB`; return; }
-      try { const f = await rpc('estimatesmartfee', [+el('sd-target').value]); if (!el('sd-fee-est')) return; el('sd-fee-est').textContent = f.feerate ? `Estimated ${(f.feerate * 1e5).toFixed(1)} sat/vB (${f.feerate} BSTY/kvB)` : 'Not enough data yet; the node will use its fallback fee.'; } catch { el('sd-fee-est').textContent = ''; }
+      try { const f = await rpc('estimatesmartfee', [+el('sd-target').value]); if (!alive || !el('sd-fee-est')) return; el('sd-fee-est').textContent = f.feerate ? `Estimated ${(f.feerate * 1e5).toFixed(1)} sat/vB (${f.feerate} BSTY/kvB)` : 'Not enough data yet; the node will use its fallback fee.'; } catch { if (alive && el('sd-fee-est')) el('sd-fee-est').textContent = ''; }
     }, 200);
     el('sd-target').addEventListener('change', estimate);
     el('sd-feerate').addEventListener('input', estimate);
@@ -113,7 +122,7 @@ export default {
       if (e.target.dataset.max && available != null) { recipients[0].amount = available.toFixed(8); recipients[0].subtractFee = true; draw(); }
     });
     el('sd-add').addEventListener('click', () => { recipients.push({ address: '', amount: '', label: '', subtractFee: false }); draw(); });
-    el('sd-clear').addEventListener('click', () => { recipients = [{ address: '', amount: '', label: '', subtractFee: false }]; selected.clear(); el('sd-cc-sum').textContent = 'Automatically selected'; draw(); });
+    el('sd-clear').addEventListener('click', () => { recipients = [{ address: '', amount: '', label: '', subtractFee: false }]; selected.clear(); ccSum(); draw(); });
     el('sd-uri').addEventListener('click', async () => {
       let text = '';
       try { text = await navigator.clipboard.readText(); } catch { /* permission */ }
@@ -125,15 +134,19 @@ export default {
 
     const setErr = (f, m) => { const b = root.querySelector(`[data-f="${f}"]`); if (!b) return; b.classList.toggle('invalid', !!m); $('.err', b).textContent = m || ''; };
     async function check(strict) {
-      if (!el('sd-form')) return false; // page left
+      if (!alive || !el('sd-form')) return false; // page left
+      // Errors from an earlier check clear themselves once the input is fixed.
+      if (el('sd-banner').dataset.src === 'check') el('sd-banner').classList.remove('show');
       let ok = true; let total = 0;
       for (const [i, r] of recipients.entries()) {
         const a = r.address.trim();
         if (a || strict) {
           let valid = ADDR_RE.test(a);
           try { valid = (await rpc('validateaddress', [a])).isvalid; } catch { /* offline: regex */ }
-          if (!el('sd-form')) return false;
-          const dup = recipients.findIndex((x) => x.address.trim() === a) !== i;
+          if (!alive || !el('sd-form')) return false;
+          // bech32 (gb1…) is case-insensitive; Base58 addresses are not.
+          const norm = (x) => (/^gb1/i.test(x) ? x.toLowerCase() : x);
+          const dup = recipients.findIndex((x) => norm(x.address.trim()) === norm(a)) !== i;
           setErr(`a${i}`, !a ? 'Enter an address.' : !valid ? 'Not a valid GlobalBoost address.' : dup ? 'Duplicate address.' : '');
           ok &&= !!a && valid && !dup;
         }
@@ -143,9 +156,9 @@ export default {
           ok &&= !bad; total += +r.amount || 0;
         }
       }
-      if (strict && available != null && total > available + 1e-9 && !selected.size) { banner(`The total ${esc(bsty(total))} is more than your available ${esc(bsty(available))}.`, 'error'); ok = false; }
+      if (strict && available != null && total > available + 1e-9 && !selected.size) { banner(`The total ${esc(B(total))} is more than your available ${esc(B(available))}.`, 'error', 'check'); ok = false; }
       const fr = el('sd-feerate').value.trim();
-      if (fr && !(+fr > 0 && +fr <= 10000)) { banner('Custom fee must be between 0 and 10000 sat/vB.', 'error'); ok = false; }
+      if (fr && !(+fr > 0 && +fr <= 10000)) { banner('Custom fee must be between 0 and 10000 sat/vB.', 'error', 'check'); ok = false; }
       return ok;
     }
     const soon = debounce(() => check(false), 300);
@@ -156,18 +169,18 @@ export default {
       try { utxos = await rpc('listunspent', [0]); } catch (e) { toast(String(e), 'error'); return; }
       const res = await modal(`<h2>Choose inputs</h2>
         <div class="scroll" style="max-height:420px;overflow:auto"><table class="data utxo-table"><thead><tr><th></th><th>Label / address</th><th class="num">Amount</th><th class="num">Confirmations</th></tr></thead><tbody>
-        ${utxos.map((u) => { const k = `${u.txid}:${u.vout}`; return `<tr><td><label class="check"><input type="checkbox" data-k="${esc(k)}" ${selected.has(k) ? 'checked' : ''}></label></td><td>${esc(u.label || '')}<div class="addr muted">${esc(short(u.address, 12))}</div></td><td class="num">${esc(bsty(u.amount))}</td><td class="num">${int(u.confirmations)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="empty">No spendable coins.</td></tr>'}
+        ${utxos.map((u) => { const k = `${u.txid}:${u.vout}`; return `<tr><td><label class="check"><input type="checkbox" data-k="${esc(k)}" ${selected.has(k) ? 'checked' : ''}></label></td><td>${esc(u.label || '')}<div class="addr muted">${esc(short(u.address, 12))}</div></td><td class="num">${esc(B(u.amount))}</td><td class="num">${int(u.confirmations)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="empty">No spendable coins.</td></tr>'}
         </tbody></table></div>
         <div class="actions"><span class="muted mono" id="cc-total" style="margin-right:auto;align-self:center"></span><button class="btn" data-x="clear">Automatic</button><button class="btn primary" data-x="ok">Use selected</button></div>`,
       { wide: true, onMount: (box, close) => {
-        const upd = () => { const sum = $$('input[data-k]:checked', box).reduce((a, c) => a + (utxos.find((u) => `${u.txid}:${u.vout}` === c.dataset.k)?.amount || 0), 0); $('#cc-total', box).textContent = `Selected ${bsty(sum)}`; };
+        const upd = () => { const sum = $$('input[data-k]:checked', box).reduce((a, c) => a + (utxos.find((u) => `${u.txid}:${u.vout}` === c.dataset.k)?.amount || 0), 0); $('#cc-total', box).textContent = `Selected ${B(sum)}`; };
         box.addEventListener('change', upd); upd();
         box.addEventListener('click', (e) => { const x = e.target.dataset?.x; if (x) close(x === 'ok' ? $$('input[data-k]:checked', box).map((c) => c.dataset.k) : x === 'clear' ? [] : null); });
       } });
       if (!res) return;
+      if (!alive) return;
       selected = new Map(res.map((k) => [k, utxos.find((u) => `${u.txid}:${u.vout}` === k)]));
-      const sum = [...selected.values()].reduce((a, u) => a + u.amount, 0);
-      el('sd-cc-sum').textContent = selected.size ? `${selected.size} input(s) selected · ${bsty(sum)}` : 'Automatically selected';
+      ccSum();
     });
 
     const request = (psbtOnly, passphrase) => ({
@@ -181,8 +194,10 @@ export default {
       passphrase: passphrase || null,
     });
 
-    el('sd-psbt')?.addEventListener('click', async () => {
-      if (!(await check(true))) return;
+    el('sd-psbt')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget; if (btn.disabled) return;
+      btn.disabled = true;
+      try { if (!(await check(true))) return; } finally { btn.disabled = false; }
       try {
         const r = await invoke('wallet_send', { request: request(true) });
         banner(`Unsigned transaction (PSBT) created. Sign it on the PSBT page or with your signing device. <button class="btn ghost small" id="sd-cp">Copy PSBT</button> <a href="#psbt" class="btn ghost small" id="sd-open">Open PSBT page</a>`, 'success');
@@ -191,8 +206,14 @@ export default {
       } catch (e) { banner(esc(String(e)), 'error'); }
     });
 
+    let busy = false;
     el('sd-form').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (busy) return; // a second Enter/click while the first is still being checked
+      busy = true;
+      try { await submit(); } finally { busy = false; if (alive && el('sd-go')) { el('sd-go').disabled = false; el('sd-go').textContent = 'Review payment'; } }
+    });
+    async function submit() {
       el('sd-banner').classList.remove('show');
       if (!(await check(true))) return;
       const total = recipients.reduce((a, r) => a + +r.amount, 0);
@@ -200,32 +221,36 @@ export default {
       const go = await modal(`
         <h2>Review payment</h2>
         <table class="data"><thead><tr><th>To</th><th class="num">Amount</th></tr></thead><tbody>
-        ${recipients.map((r) => `<tr><td>${r.label ? `<b>${esc(r.label)}</b><br>` : ''}<span class="addr">${esc(r.address.trim())}</span>${r.subtractFee ? '<div class="muted" style="font-size:12px">fee subtracted from this amount</div>' : ''}</td><td class="num">${esc(bsty(+r.amount, { mask: false }))}</td></tr>`).join('')}
+        ${recipients.map((r) => `<tr><td>${r.label ? `<b>${esc(r.label)}</b><br>` : ''}<span class="addr">${esc(r.address.trim())}</span>${r.subtractFee ? '<div class="muted" style="font-size:12px">fee subtracted from this amount</div>' : ''}</td><td class="num">${esc(B(+r.amount, { mask: false }))}</td></tr>`).join('')}
         </tbody></table>
-        <dl class="kv" style="margin-top:12px"><dt>Total</dt><dd>${esc(bsty(total, { mask: false }))} + fee</dd><dt>Fee</dt><dd>${esc(fee)}</dd><dt>Fee bump</dt><dd>${el('sd-rbf').checked ? 'allowed (RBF)' : 'off'}</dd>${selected.size ? `<dt>Inputs</dt><dd>${selected.size} chosen</dd>` : ''}</dl>
-        <div class="actions"><button class="btn" data-x="0">Cancel</button><button class="btn primary" data-x="1" autofocus>Send ${esc(bsty(total, { mask: false }))}</button></div>`,
-      { wide: recipients.length > 1, onMount: (box, close) => box.addEventListener('click', (ev) => { const x = ev.target.dataset?.x; if (x) close(x === '1'); }) });
-      if (!go) return;
+        <dl class="kv" style="margin-top:12px"><dt>Total</dt><dd>${esc(B(total, { mask: false }))} + fee</dd><dt>Fee</dt><dd>${esc(fee)}</dd><dt>Fee bump</dt><dd>${el('sd-rbf').checked ? 'allowed (RBF)' : 'off'}</dd>${selected.size ? `<dt>Inputs</dt><dd>${selected.size} chosen</dd>` : ''}</dl>
+        <div class="actions"><button class="btn" data-x="0" autofocus>Cancel</button><button class="btn primary" data-x="1" disabled>Send ${esc(B(total, { mask: false }))}</button></div>`,
+      { wide: recipients.length > 1, onMount: (box, close) => {
+        // Cancel has focus and Send unlocks after a moment, so a double Enter can't pay.
+        setTimeout(() => { const b = $('[data-x="1"]', box); if (b) b.disabled = false; }, 1200);
+        box.addEventListener('click', (ev) => { const x = ev.target.closest('[data-x]')?.dataset.x; if (x) close(x === '1'); });
+      } });
+      if (!go || !alive) return;
       const pp = await passphraseIfNeeded((m, p) => rpc(m, p), 'send this payment');
-      if (pp === null) return;
+      if (pp === null || !alive) return;
       el('sd-go').disabled = true; el('sd-go').textContent = 'Sending…';
       try {
         const r = await invoke('wallet_send', { request: request(false, pp) });
+        if (!alive) { toast('Payment sent', 'ok'); return; }
         const links = txUrls(r.txid).map((u, i) => `<button class="btn ghost small" data-open="${esc(u)}">Explorer ${i + 1} ↗</button>`).join('');
         banner(`Sent. Transaction <span class="addr">${esc(r.txid)}</span> <button class="btn ghost small" id="sd-copy">Copy txid</button> ${links}`, 'success');
         $('#sd-copy', root)?.addEventListener('click', () => copy(r.txid));
         $$('[data-open]', root).forEach((b) => b.addEventListener('click', () => openLink(b.dataset.open)));
         toast('Payment sent', 'ok');
         recipients = [{ address: '', amount: '', label: '', subtractFee: false }]; selected.clear(); draw();
-        rpc('getbalances').then((b) => { available = b.mine.trusted; el('sd-avail').textContent = `Available ${bsty(available)}`; }).catch(() => {});
+        loadAvail();
       } catch (err) { banner(esc(String(err)), 'error'); }
-      el('sd-go').disabled = false; el('sd-go').textContent = 'Review payment';
-    });
+    }
 
     // Prefill from a payment link opened elsewhere (Receive page "Pay this", Address book "Send")
     const pre = sessionStorage.getItem('gb-send-prefill');
     if (pre) { sessionStorage.removeItem('gb-send-prefill'); const u = parseUri(pre); if (u && !u.error) { recipients = [{ address: u.address, amount: u.amount || '', label: u.label || '', subtractFee: false }]; draw(); } }
     void plain;
   },
-  unmount() {},
+  unmount() { this._cleanup?.(); this.refreshAmounts = null; },
 };

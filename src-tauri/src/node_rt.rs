@@ -28,6 +28,9 @@ pub struct NodeRuntime {
     /// A globalboostd this app started (None if the node was already running / external).
     pub child: Option<Child>,
     pub daemon_path: Option<PathBuf>,
+    /// RPC login made fresh for this app run (memory only). Given to nodes the app
+    /// starts via -rpcauth and used only while such a node is running.
+    session_auth: Option<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -66,6 +69,11 @@ impl NodeEndpoint {
             (Err(_), Some(a)) => Ok(a.clone()),
             (Err(e), None) => Err(e),
         }
+    }
+
+    /// PID listening on this chain's RPC port (Windows), i.e. exactly this node.
+    pub fn port_owner(&self) -> Option<u32> {
+        winproc::port_owner(self.chain.rpc_port())
     }
 
     /// Is something listening on the RPC port? (A node is up even if we can't log in.)
@@ -157,17 +165,19 @@ impl NodeRuntime {
         chain: Chain,
         datadir: PathBuf,
         daemon_path: Option<PathBuf>,
-        app_auth: Option<(String, String)>,
+        session_auth: Option<(String, String)>,
     ) -> Self {
-        NodeRuntime { ep: NodeEndpoint { chain, datadir, app_auth }, child: None, daemon_path }
+        NodeRuntime { ep: NodeEndpoint { chain, datadir, app_auth: None }, child: None, daemon_path, session_auth }
     }
 
-    /// A globalboostd is running that this app didn't start (or lost track of).
+    /// A globalboostd is running that this app didn't start (or lost track of):
+    /// something listens on this chain's RPC port, or a globalboostd runs in
+    /// this Windows session.
     pub fn running_elsewhere(&mut self) -> bool {
         if self.managed_running() {
             return false;
         }
-        !winproc::find_processes(&format!("globalboostd{}", winproc::EXE)).is_empty() || self.ep.port_open()
+        self.ep.port_open() || !winproc::find_processes(&format!("globalboostd{}", winproc::EXE)).is_empty()
     }
 
     pub fn managed_running(&mut self) -> bool {
@@ -176,10 +186,23 @@ impl NodeRuntime {
                 Ok(None) => true,
                 _ => {
                     self.child = None;
+                    self.ep.app_auth = None;
                     false
                 }
             },
             None => false,
+        }
+    }
+
+    /// Hand the child out so a caller can wait for it without holding the node lock.
+    pub fn take_child(&mut self) -> Option<Child> {
+        self.child.take()
+    }
+
+    /// Put a child back (the node didn't exit in time and is still ours).
+    pub fn restore_child(&mut self, c: Child) {
+        if self.child.is_none() {
+            self.child = Some(c);
         }
     }
 
@@ -232,16 +255,19 @@ impl NodeRuntime {
         }
         // Options from the Settings page (prune, dbcache, proxy, UPnP, …), validated in settings.rs.
         cmd.args(extra_args);
-        // The app's own login, so it can always reach a node it started even if the cookie goes away.
-        if let Some((user, pass)) = &self.ep.app_auth {
+        // This run's own login, so the app can reach a node it started even if the cookie goes away.
+        let mut auth = None;
+        if let Some((user, pass)) = &self.session_auth {
             let mut salt = [0u8; 16];
             if getrandom::getrandom(&mut salt).is_ok() {
                 cmd.arg(format!("-rpcauth={}", rpc::rpcauth_line(user, &rpc::hex(&salt), pass)));
+                auth = Some((user.clone(), pass.clone()));
             }
         }
         winproc::hide_window(&mut cmd, false);
         let child = cmd.spawn().map_err(|e| format!("Could not start {}: {e}", exe.display()))?;
         self.child = Some(child);
+        self.ep.app_auth = auth;
         Ok(exe)
     }
 
@@ -256,7 +282,8 @@ impl NodeRuntime {
                     Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
                     _ => {
                         // Never hard-kill the node: an interrupted flush is worse than a
-                        // node that finishes shutting down on its own.
+                        // node that finishes shutting down on its own. It's still ours.
+                        self.child = Some(c);
                         return Err("The node is still shutting down.".into());
                     }
                 }

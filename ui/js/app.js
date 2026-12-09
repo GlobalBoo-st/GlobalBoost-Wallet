@@ -1,7 +1,7 @@
 // App shell: global store, backend events, node polling, router, navigation,
 // status bar, privacy mode, keyboard shortcuts, reward detection.
 import { invoke, listen, isMock, mock } from './backend.js';
-import { $, $$, createStore, toast, int, prefs, esc, LINKS, openLink, human, modal } from './util.js';
+import { $, $$, createStore, toast, int, prefs, esc, LINKS, openLink, human, modal, ask, modalOpen } from './util.js';
 import { celebrate, tick, ring } from './celebrate.js';
 import { initWindowControls, startTicker, initPalette } from './chrome.js';
 import { startProgress } from './play.js';
@@ -63,7 +63,8 @@ function buildNav() {
     `<a data-view="${id}" href="#${id}" title="${label}${key ? ` (${key})` : ''}"><svg viewBox="0 0 24 24">${ICON[id]}</svg><span class="lbl">${label}</span>${id === 'mining' ? '<span class="badge" id="nav-mining-badge" hidden></span>' : ''}</a>`).join('')).join('');
   const L = LINKS;
   const items = [[L.boostr.name, L.boostr.url], [L.website.name, L.website.url], ...L.explorers.map((e) => [e.name, e.url])];
-  $('#side-links').innerHTML = items.map(([n, u]) => `<a data-url="${esc(u)}" title="${esc(u)}">${esc(n)}<span class="ext">↗</span></a>`).join('');
+  $('#side-links').innerHTML = items.map(([n, u]) => `<a data-url="${esc(u)}" title="${esc(u)}" role="link" tabindex="0">${esc(n)}<span class="ext">↗</span></a>`).join('');
+  $('#side-links').addEventListener('keydown', (e) => { if (e.key === 'Enter') { const u = e.target.closest('[data-url]')?.dataset.url; if (u) openLink(u); } });
   // fade the bottom edge of the menu while there's more to scroll to
   const sc = $('#side-scroll');
   const fade = () => sc.classList.toggle('fade-b', sc.scrollTop + sc.clientHeight < sc.scrollHeight - 4);
@@ -71,10 +72,22 @@ function buildNav() {
   $('#side-links').addEventListener('click', (e) => { const u = e.target.closest('[data-url]')?.dataset.url; if (u) openLink(u); });
 }
 
-function route() {
+let curView = null, restoring = false;
+const REMOUNT_FOR_PRIVACY = new Set(['overview', 'markets']); // pages with no form input to lose
+async function route() {
   const name = (location.hash.slice(1) || 'overview').split('?')[0];
   const view = VIEWS[name] ? name : 'overview';
-  $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === view));
+  if (restoring) { restoring = false; if (view === curView) return; }
+  // Don't throw away unsaved edits (Settings) without asking.
+  if (curView && view !== curView && current?.isDirty?.()) {
+    const ok = await ask({ title: 'Leave without saving?', body: 'You have changes on this page that haven\u2019t been saved.', ok: 'Discard changes', danger: true });
+    if (!ok) { restoring = true; location.hash = curView; return; }
+  }
+  mountView(view);
+}
+function mountView(view) {
+  curView = view;
+  $$('#nav a').forEach((a) => { const on = a.dataset.view === view; a.classList.toggle('active', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   $('#nav a.active')?.scrollIntoView({ block: 'nearest' }); // keep the current page visible in a scrolled menu
   current?.unmount?.();
   const main = $('#main');
@@ -84,6 +97,8 @@ function route() {
   current.mount(main, ctx);
   document.title = `GlobalBoost · ${$(`#nav a[data-view="${view}"]`)?.textContent || view}`;
 }
+// Closing the window with unsaved settings: let the page warn.
+addEventListener('beforeunload', (e) => { if (current?.isDirty?.()) { e.preventDefault(); e.returnValue = ''; } });
 
 /** Apply display settings: text size, unit, privacy, explorer URLs. */
 export function applyPrefs(s) {
@@ -162,7 +177,7 @@ function renderChrome(s) {
     launching: `<span class="warn">● Starting the node: ${esc(ph.detail)}${ph.since}</span>`,
     starting: `<span class="warn">● Node starting: ${esc(ph.detail)}${ph.since}</span>${si?.pct != null ? ` · last synced ${fmtPct(si.pct)}${blocksTxt}` : ''}`,
     syncing: `<span class="warn">Syncing ${fmtPct(si?.pct)}${blocksTxt}${si?.eta > 0 ? ` · ${esc(fmtEta(si))} left` : ''}</span>${fromLog}`,
-    ready: `<span class="ok">● Synced</span> · block ${int(bc.blocks)}`,
+    ready: ph.offline ? `<span class="warn">● Synced · ${ph.label === 'Network off' ? 'network off' : 'not connected'}</span> · block ${int(bc.blocks)}` : `<span class="ok">● Synced</span> · block ${int(bc.blocks)}`,
     no_access: `<span class="warn">● Node running, but the app can't sign in: open the Node page to fix</span>${si?.pct != null ? ` · ${fmtPct(si.pct)} synced${fromLog}` : ''}`,
     stopping: `<span class="warn">● ${esc(ph.detail)}${ph.since}</span>`,
     stopped: '<span class="err">● Node stopped</span> · <a href="#node" style="color:var(--brand)">Start it on the Node page</a>',
@@ -230,6 +245,7 @@ async function pollNodeOnce() {
 // ── reward detection: block solved event, new mined tx, pool payout ──
 const seen = new Set();
 let primed = false, watching = false;
+let lastBlockCelebration = 0;
 async function watchRewards() {
   if (!store.get().node?.online || watching) return;
   watching = true;
@@ -240,12 +256,15 @@ async function watchRewardsOnce() {
   try { list = await invoke('rpc', { method: 'listtransactions', params: ['*', 30, 0] }); } catch { return; }
   const payout = store.get().settings?.miner?.payoutAddress;
   for (const t of list) {
-    const key = `${t.txid}:${t.vout ?? ''}:${t.category}`;
+    // One coin, one celebration: the key leaves out the category, which changes
+    // from "immature" to "generate" when the reward matures.
+    const key = `${t.txid}:${t.vout ?? ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
     if (!primed) continue; // first pass only learns history
     const d = store.get().settings?.display || {};
-    if (t.category === 'generate' || t.category === 'immature') {
+    if (t.category === 'immature') {
+      if (Date.now() - lastBlockCelebration < 10 * 60 * 1000) continue; // already celebrated as "Block found!"
       celebrate({ kind: 'mined', amount: t.amount, sound: d.soundOnReward !== false, volume: d.volume ?? 0.7 });
     } else if (t.category === 'receive' && payout && t.address === payout) {
       celebrate({ kind: 'payout', amount: t.amount, sound: d.soundOnReward !== false, volume: d.volume ?? 0.7 });
@@ -255,6 +274,11 @@ async function watchRewardsOnce() {
 }
 
 function shortcuts(e) {
+  // Not while typing (Alt+digit can be part of text entry) or while a dialog is open.
+  const t = e.target;
+  const typing = t instanceof Element && (t.matches('textarea, input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit])') || t.isContentEditable);
+  if (modalOpen() || $('#palette.show, .palette.show')) return;
+  if (typing && !(e.ctrlKey && ['b', 'h'].includes(e.key.toLowerCase()))) return;
   if (e.altKey && !e.ctrlKey && /^[1-6]$/.test(e.key)) {
     location.hash = ['overview', 'send', 'receive', 'transactions', 'mining', 'markets'][+e.key - 1];
     e.preventDefault();
@@ -268,7 +292,9 @@ async function togglePrivacy() {
   const s = store.get().settings;
   await saveSettings({ display: { ...s.display, hideBalances: !s.display.hideBalances } });
   toast(prefs.hide ? 'Balances hidden' : 'Balances shown');
-  route(); // re-render amounts
+  // Re-draw amounts only; never re-mount a page that may hold typed input.
+  if (current?.refreshAmounts) current.refreshAmounts();
+  else if (REMOUNT_FOR_PRIVACY.has(curView)) mountView(curView);
 }
 
 function paletteItems() {
@@ -339,7 +365,11 @@ async function init() {
   listen('miner:message', ({ text, error }) => { if (!error && !/Block solved/.test(text)) toast(text, 'share'); });
   listen('miner:share', ({ blockSolved }) => {
     const d = store.get().settings?.display || {};
-    if (blockSolved) celebrate({ kind: 'block', sound: d.soundOnReward !== false, volume: d.volume ?? 0.7 });
+    if (blockSolved) {
+      const pool = store.get().settings?.miner?.preset !== 'solo';
+      if (!pool) lastBlockCelebration = Date.now();
+      celebrate({ kind: 'block', pool, sound: d.soundOnReward !== false, volume: d.volume ?? 0.7 });
+    }
     else if (d.soundOnShare) tick({ volume: d.volume ?? 0.7 });
   });
 
@@ -351,6 +381,12 @@ async function init() {
   $('#sb-miner').addEventListener('click', () => { location.hash = 'mining'; });
   $('#sb-lock').addEventListener('click', () => { location.hash = 'wallets'; });
   $('#sb-wallet').addEventListener('click', () => { location.hash = 'wallets'; });
+  // Clickable status-bar items work from the keyboard too.
+  for (const id of ['sb-sync', 'sb-wallet', 'sb-lock', 'sb-miner']) {
+    const x = $('#' + id); if (!x) continue;
+    x.setAttribute('role', 'button'); x.tabIndex = 0;
+    x.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); x.click(); } });
+  }
   route();
 
   if (isMock) {

@@ -49,7 +49,8 @@ export function tick({ volume = 0.7 } = {}) {
 }
 
 function confetti(canvas) {
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Honour both the OS setting and the app's own Settings → Display → Animations.
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.classList.contains('no-anim');
   if (reduced) return () => {};
   const c = canvas.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
@@ -81,12 +82,12 @@ let open = null;
  * Show the success card. kind: 'block' | 'payout' | 'mined'.
  * amount (BSTY, optional), detail (string), sound settings.
  */
-export function celebrate({ kind = 'block', amount = null, detail = '', sound = true, volume = 0.7 } = {}) {
-  if (sound) ring({ volume });
+export function celebrate({ kind = 'block', amount = null, detail = '', sound = true, volume = 0.7, pool = false } = {}) {
+  if (sound && volume > 0) ring({ volume });
   open?.();
-  const titles = { block: 'Block found!', payout: 'Mining payout received!', mined: 'Mining reward received!' };
+  const titles = { block: pool ? 'Your pool found a block!' : 'Block found!', payout: 'Mining payout received!', mined: 'Mining reward received!' };
   const blurb = {
-    block: 'Your miner solved a block. The reward appears in your wallet as “Mined” and can be spent after 100 confirmations.',
+    block: pool ? 'A share from your miner helped your pool solve a block. Your part of the reward is paid out by the pool under its own rules.' : 'Your miner solved a block. The reward appears in your wallet as “Mined” and can be spent after 100 confirmations.',
     payout: 'Your pool sent a payout to your mining address.',
     mined: 'A new mined reward arrived in your wallet. It becomes spendable after it matures (100 confirmations).',
   };
@@ -102,13 +103,19 @@ export function celebrate({ kind = 'block', amount = null, detail = '', sound = 
       <button class="btn primary" autofocus>Awesome</button></div>`;
   document.body.appendChild(el);
   const stop = confetti(el.querySelector('canvas'));
-  const close = () => { stop(); el.remove(); document.removeEventListener('keydown', onKey); open = null; };
+  let auto = null, closed = false;
+  const close = () => {
+    if (closed) return; closed = true;
+    clearTimeout(auto); stop(); el.remove(); document.removeEventListener('keydown', onKey);
+    if (open === closeThis) open = null; // only forget it if it's still the one on screen
+  };
+  const closeThis = () => close();
   const onKey = (e) => { if (e.key === 'Escape' || e.key === 'Enter') close(); };
   el.querySelector('button').addEventListener('click', close);
   el.addEventListener('click', (e) => { if (e.target === el) close(); });
   document.addEventListener('keydown', onKey);
   el.querySelector('button').focus();
-  const auto = setTimeout(close, 15000);
-  open = () => { clearTimeout(auto); close(); };
+  auto = setTimeout(close, 15000);
+  open = closeThis;
   return close;
 }

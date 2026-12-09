@@ -15,17 +15,21 @@ export default {
       <div class="card" style="overflow:hidden"><table class="data"><thead><tr><th>Label</th><th>Address</th><th></th></tr></thead><tbody id="ab-body"><tr><td colspan="3" class="empty">Loading…</td></tr></tbody></table></div>`;
     const el = (id) => $('#' + id, root);
 
+    let gen = 0;
+    const setTab = (p) => { purpose = p; root.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.p === p))); };
     async function load() {
+      const my = ++gen, want = purpose;
       try {
-        const labels = await rpc('listlabels', [purpose]);
+        const labels = await rpc('listlabels', [want]);
         const out = [];
         for (const l of labels) {
           const m = await rpc('getaddressesbylabel', [l]).catch(() => ({}));
-          for (const [a, v] of Object.entries(m)) if (v.purpose === purpose) out.push({ label: l, address: a });
+          for (const [a, v] of Object.entries(m)) if (v.purpose === want) out.push({ label: l, address: a });
         }
+        if (my !== gen || !el('ab-body')) return; // tab changed or page left meanwhile
         rows = out.sort((a, b) => a.label.localeCompare(b.label));
         draw();
-      } catch (e) { el('ab-body').innerHTML = `<tr><td colspan="3" class="empty">${esc(String(e))}</td></tr>`; }
+      } catch (e) { if (my === gen && el('ab-body')) el('ab-body').innerHTML = `<tr><td colspan="3" class="empty">${esc(String(e))}</td></tr>`; }
     }
     function draw() {
       const q = el('ab-q').value.trim().toLowerCase();
@@ -55,13 +59,13 @@ export default {
       if (!valid) { toast('Not a valid GlobalBoost address.', 'error'); return; }
       const l = await ask({ title: 'New contact', body: `<span class="addr">${esc(short(addr, 14))}</span>`, ok: 'Save', input: { label: 'Name / label' } });
       if (!l || !l.value.trim()) return;
-      try { await rpc('setlabel', [addr, l.value.trim()]); toast('Contact saved', 'ok'); purpose = 'send'; load(); } catch (err) { toast(String(err), 'error'); }
+      try { await rpc('setlabel', [addr, l.value.trim()]); toast('Contact saved', 'ok'); setTab('send'); load(); } catch (err) { toast(String(err), 'error'); }
     });
     el('ab-export').addEventListener('click', () => saveText(`globalboost-${purpose === 'send' ? 'sending' : 'receiving'}-addresses.csv`, csv(rows.map((r) => [r.label, r.address]), ['Label', 'Address'])));
     el('ab-q').addEventListener('input', draw);
     root.querySelector('.tabs').addEventListener('click', (e) => {
-      const p = e.target.dataset?.p; if (!p) return;
-      purpose = p; root.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.p === p))); load();
+      const p = e.target.closest('[data-p]')?.dataset.p; if (!p) return;
+      setTab(p); load();
     });
     load();
   },
