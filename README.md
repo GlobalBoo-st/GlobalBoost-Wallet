@@ -1,6 +1,8 @@
-# GlobalBoost Desktop
+# GlobalBoost Wallet
 
-A desktop wallet for GlobalBoost (BSTY) with a built-in CPU miner, built with **Tauri 2**: a Rust backend with a web UI in the system's WebView2. It replaces the Qt wallet's front-end. The official `globalboostd` 25.x node and wallet stay untouched underneath.
+A desktop wallet for GlobalBoost (BSTY) with an optional CPU miner, built with **Tauri 2**: a Rust backend with a web UI in the system's WebView2. It replaces the Qt wallet's front-end. The official `globalboostd` 25.x node and wallet stay untouched underneath.
+
+**Download:** see [Releases](https://github.com/GlobalBoo-st/GlobalBoost-Wallet/releases). The wallet installer contains no miner. Mining is a separate, optional download from the app's Mining page (or the `GlobalBoost-miner-package` zip): the official cpuminer-opt 26.1, checked by SHA-256. Antivirus tools often flag any coin miner as "CoinMiner" or "PUA"; that is a false positive for this official build, and the Mining page explains how to allow it.
 
 ```
 ┌──────────── ui/ (HTML/CSS/JS, no build step) ────────────┐
