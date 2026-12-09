@@ -5,6 +5,7 @@ import { $, $$, createStore, toast, int, prefs, esc, LINKS, openLink, human, mod
 import { celebrate, tick, ring } from './celebrate.js';
 import { initWindowControls, startTicker, initPalette } from './chrome.js';
 import { startProgress } from './play.js';
+import { startSyncScreen } from './syncscreen.js';
 import overview from './views/overview.js';
 import send from './views/send.js';
 import receive from './views/receive.js';
@@ -281,6 +282,9 @@ async function init() {
   ctx.ticker = startTicker({ store, invoke });
   ctx.progress = startProgress({ store, saveSettings, listen });
   initPalette({ icons: ICON, items: paletteItems });
+  const sync = startSyncScreen({ store, toast });
+  ctx.sync = sync;
+  $('#sb-sync').addEventListener('click', () => sync.show());
 
   listen('miner:stats', (st) => store.set({ miner: st }));
   listen('miner:state', ({ state }) => store.set({ miner: { ...store.get().miner, state } }));
@@ -306,7 +310,7 @@ async function init() {
   route();
 
   if (isMock) {
-    window.__gb = { store, mock, invoke, celebrate };
+    window.__gb = { store, mock, invoke, celebrate, sync: ctx.sync };
     if (settings.autoStartNode) await invoke('node_start');
   }
   await pollNode();

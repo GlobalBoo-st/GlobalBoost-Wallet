@@ -74,7 +74,7 @@ export function createMock() {
     if (Date.now() < (node.warmUntil || 0)) throw new Error('node error -28: Loading block index…');
     if (WALLET_RPC.has(method) && !wallet.wallets.length) throw new Error('node error -18: No wallet is loaded. Load a wallet using loadwallet or create a new one with createwallet. (Note: A default wallet is no longer automatically created)');
     switch (method) {
-      case 'getblockchaininfo': return { chain: 'main', blocks: node.blocks, headers: node.headers, verificationprogress: node.blocks / node.headers, difficulty: 0.01234, initialblockdownload: node.blocks < node.headers, size_on_disk: 1.9e9, time: Date.now() / 1000 - 120 | 0, pruned: settings.node.pruneMb > 0 };
+      case 'getblockchaininfo': return { chain: 'main', blocks: node.blocks, headers: node.headers, verificationprogress: node.blocks / node.headers, difficulty: 0.01234, initialblockdownload: node.blocks < node.headers, size_on_disk: 1.9e9, time: Date.now() / 1000 - 120 - (node.headers - node.blocks) * 600 | 0, pruned: settings.node.pruneMb > 0 };
       case 'getnetworkinfo': return { version: 250000, subversion: '/GlobalBoost:25.0.0/', connections: node.peers, connections_in: 1, connections_out: Math.max(0, node.peers - 1), networkactive: true };
       case 'getblockhash': return `00000000${hex(8)}${String(params[0]).padStart(12, '0')}${hex(36)}`;
       case 'getblockheader': { const h = +String(params[0]).slice(16, 28); return { hash: params[0], height: h, time: (Date.now() / 1000 | 0) - (node.blocks - h) * 600 - 40, nTx: 1 + (h % 7), difficulty: 0.01234 }; }

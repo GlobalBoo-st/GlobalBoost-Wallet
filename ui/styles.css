@@ -520,3 +520,31 @@ table.data tr.clickable { cursor: pointer; }
 .stage:hover .fs, .stage .fs:focus-visible { opacity: 1; }
 .stage .fs:hover { color: var(--text); border-color: var(--brand); }
 .stage:fullscreen { height: 100%; border-radius: 0; border: 0; }
+
+/* blockchain sync screen (over the page area, never a busy cursor) */
+main { grid-column: 2; grid-row: 2; }
+.sync-screen { grid-column: 2; grid-row: 2; z-index: 4; display: grid; place-items: center; padding: 24px; background: rgba(8,11,16,.82); backdrop-filter: blur(6px); overflow: auto; }
+.sync-screen[hidden] { display: none; }
+.sync-card { display: flex; gap: 34px; align-items: center; max-width: 860px; width: 100%; padding: 30px 34px; border-radius: 16px; border: 1px solid var(--border-strong); background: #0b1220 url(assets/art/hero-chain.svg) right center/cover no-repeat; box-shadow: 0 30px 80px rgba(0,0,0,.5); position: relative; overflow: hidden; }
+.sync-card::before { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, rgba(8,11,16,.94) 0%, rgba(8,11,16,.88) 60%, rgba(8,11,16,.55)); }
+.sync-card > * { position: relative; }
+.sync-ring { position: relative; width: 200px; height: 200px; flex: none; }
+.sync-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+.sync-ring circle { fill: none; }
+.sync-ring .trk { stroke: var(--border); stroke-width: 12; }
+.sync-ring .bar { stroke: var(--brand); stroke-width: 12; stroke-linecap: round; transition: stroke-dashoffset .8s ease; filter: drop-shadow(0 0 8px rgba(56,189,248,.6)); }
+.sync-ring .orbit { stroke: rgba(168,85,247,.55); stroke-width: 2; stroke-dasharray: 4 10; transform-origin: 90px 90px; animation: syncspin 8s linear infinite; }
+@keyframes syncspin { to { transform: rotate(360deg); } }
+.sync-pct { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.sync-pct b { font: 700 32px var(--mono); }
+.sync-pct span { font: 600 11px var(--font); letter-spacing: 1.5px; text-transform: uppercase; color: var(--muted); margin-top: 2px; }
+.sync-info { flex: 1; min-width: 0; }
+.sync-kicker { font: 700 11px var(--font); letter-spacing: 1.6px; text-transform: uppercase; color: var(--brand); }
+.sync-info h2 { margin: 6px 0 4px; font-size: 24px; }
+.sync-info > p { margin: 0 0 14px; font-size: 14px; line-height: 1.5; }
+.sync-kv { display: grid; grid-template-columns: 110px 1fr; gap: 6px 14px; margin: 0 0 14px; font-size: 14px; }
+.sync-kv dt { color: var(--muted); }
+.sync-kv dd { margin: 0; font-family: var(--mono); }
+.sync-note { font-size: 13px; color: var(--muted); line-height: 1.5; margin: 0 0 14px; }
+#sb-sync { cursor: pointer; }
+@media (max-width: 1180px) { .sync-card { flex-direction: column; text-align: center; } .sync-kv { text-align: left; } }
