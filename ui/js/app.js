@@ -321,13 +321,14 @@ function paletteItems() {
 async function onboarding() {
   const s = store.get().settings;
   if (s.firstRunDone) return;
-  await modal(`<h2>Welcome to GlobalBoost</h2>
+  await modal(`<div class="brand-band"><img src="assets/brand/globalboost-horizontal.svg" alt="GlobalBoost"></div>
+    <h2>Welcome to GlobalBoost</h2>
     <div style="font-size:14.5px;line-height:1.6">
-      <p>This app is a full GlobalBoost (BSTY) wallet with a built-in CPU miner. Three things to know:</p>
+      <p>This app is a full GlobalBoost (BSTY) wallet, with an optional CPU miner you can add from the Mining page. Three things to know:</p>
       <ol style="padding-left:20px">
         <li><b>The node syncs first.</b> The bottom bar shows progress. Balances appear when it's done.</li>
         <li><b>Back up your wallet.</b> Use <i>Wallets → Backup wallet</i> and keep the file somewhere safe. Encrypt it with a passphrase too.</li>
-        <li><b>Mining is optional.</b> Open <i>Mining</i>, pick a pool and press Start. You'll hear a chime and see a celebration when a reward arrives.</li>
+        <li><b>Mining is optional.</b> Open <i>Mining</i>, download the miner, pick a pool and press Start. <i>Schedule</i> can run it at set times. You'll hear a chime and see a celebration when a reward arrives.</li>
       </ol>
       <p class="muted">Shortcuts: <span class="kbd">Ctrl</span>+<span class="kbd">K</span> search, <span class="kbd">Alt</span>+<span class="kbd">1</span>…<span class="kbd">6</span> switch pages, <span class="kbd">Ctrl</span>+<span class="kbd">H</span> hides balances, <span class="kbd">Ctrl</span>+<span class="kbd">B</span> collapses the menu.</p>
     </div>

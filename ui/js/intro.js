@@ -3,8 +3,8 @@
 // skipped when animations are off (Settings → Display), with the OS
 // "reduce motion" setting, and under automated testing (unless ?intro=1).
 
-// Coin face: a silver rim around the official GlobalBoost logo (ui/assets/logo-coin.png,
-// the full-colour icon from globalboo.st).
+// Coin face: a silver rim around the standalone G from the GlobalBoost brand kit
+// (ui/assets/brand/globalboost-g.svg, a vector, so it stays sharp at any size).
 // No inline event handlers here: the app's Content-Security-Policy blocks them.
 const COIN_FACE = `<div class="coin-face" aria-hidden="true">
   <svg class="coin-rim" viewBox="0 0 100 100">
@@ -15,7 +15,7 @@ const COIN_FACE = `<div class="coin-face" aria-hidden="true">
     <circle cx="50" cy="50" r="50" fill="url(#ci-silver)"/>
     <circle cx="50" cy="50" r="47.5" fill="none" stroke="#7d8696" stroke-width="2.4" stroke-dasharray="1.6 1.4"/>
   </svg>
-  <img class="coin-logo" src="assets/logo-coin.png" alt="" decoding="async">
+  <img class="coin-logo" src="assets/brand/globalboost-g.svg" alt="" decoding="async">
   <svg class="coin-shine" viewBox="0 0 100 100"><circle cx="50" cy="50" r="50" fill="url(#ci-shine)"/></svg>
 </div>`;
 

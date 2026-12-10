@@ -57,6 +57,12 @@ button:focus-visible, select:focus-visible { outline-offset: 1px; }
 .titlebar button, .titlebar .ticker a { -webkit-app-region: no-drag; }
 .tb-brand { display: flex; align-items: center; gap: 8px; min-width: calc(var(--side-w, 196px) - 14px); transition: min-width .18s ease; }
 .tb-brand img { width: 22px; height: 22px; }
+/* Brand standards: the full-colour G sits on white with clear space of 1/8 of its
+   diameter on every side, and is never shown below 24 px. */
+.tb-logo { width: 30px; height: 30px; border-radius: 50%; background: #fff; display: grid; place-items: center; flex: none; }
+.tb-logo img { width: 24px; height: 24px; display: block; }
+.brand-band { margin: -4px 0 14px; padding: 16px 20px; background: #fff; border-radius: var(--radius); display: grid; place-items: center; }
+.brand-band img { width: min(300px, 80%); min-width: 180px; height: auto; display: block; }
 .tb-brand b { font-size: 14.5px; letter-spacing: .2px; }
 .tb-ver { font: 600 10.5px var(--mono); color: var(--dim); }
 :is(.app.rail, .app.auto-rail) .tb-brand b, :is(.app.rail, .app.auto-rail) .tb-ver { display: none; }
