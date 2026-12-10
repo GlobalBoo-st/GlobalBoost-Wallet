@@ -2,7 +2,7 @@
 
 A desktop wallet for GlobalBoost (BSTY) with an optional CPU miner, built with **Tauri 2**: a Rust backend with a web UI in the system's WebView2. It replaces the Qt wallet's front-end. The official `globalboostd` 25.x node and wallet stay untouched underneath.
 
-**Download:** see [Releases](https://github.com/GlobalBoo-st/GlobalBoost-Wallet/releases). The wallet installer contains no miner. Mining is a separate, optional download from the app's Mining page (or the `GlobalBoost-miner-package` zip): the official cpuminer-opt 26.1, checked by SHA-256. Antivirus tools often flag any coin miner as "CoinMiner" or "PUA"; that is a false positive for this official build, and the Mining page explains how to allow it.
+**Download:** see [Releases](https://github.com/GlobalBoo-st/GlobalBoost-Wallet/releases): Windows (`.exe`/`.msi`), Linux (`.AppImage`/`.deb`) and macOS (`.dmg` for Apple Silicon and Intel), each with the GlobalBoost Core 25.x node inside. The wallet installer contains no miner. Mining is a separate, optional download from the app's Mining page (or the `GlobalBoost-miner-package` zip): the official cpuminer-opt 26.1, checked by SHA-256. Antivirus tools often flag any coin miner as "CoinMiner" or "PUA"; that is a false positive for this official build, and the Mining page explains how to allow it.
 
 ```
 ┌──────────── ui/ (HTML/CSS/JS, no build step) ────────────┐
@@ -87,7 +87,7 @@ Not carried over: the Qt *Options → Reset to defaults* window layout (there's 
 
 ## Build the Windows installer
 
-**A. GitHub Actions (nothing to install).** Push this folder to a GitHub repo and run the **build** workflow from the Actions tab. It runs the core and UI tests, downloads cpuminer 26.1 and the Core 25.x installer, checks both SHA-256 hashes, pulls `globalboostd.exe` out of the installer, and builds the NSIS and MSI installers without the miner. They appear as the `GlobalBoost-windows-x64` artifact; the verified miner zip is the separate `GlobalBoost-miner-package` artifact. If the Core installer URL differs from the default, enter it when you run the workflow; the hash check catches a wrong file.
+**A. GitHub Actions (nothing to install).** Push this folder to a GitHub repo and run the **build** workflow from the Actions tab. It runs the core and UI tests, downloads cpuminer 26.1 and the Core 25.x installer, checks both SHA-256 hashes, pulls `globalboostd.exe` out of the installer, and builds the NSIS and MSI installers without the miner. The Linux job (Ubuntu 22.04) and macOS jobs (Apple Silicon and Intel) run `scripts/fetch-vendor.sh`, which stages `globalboostd` as a Tauri sidecar (official Linux tarball, SHA-256 pinned; on macOS built from the v25.x source because the official DMG ships only GlobalBoost-Qt) and build the AppImage, `.deb` and `.dmg`. They appear as the `GlobalBoost-windows-x64` artifact; the verified miner zip is the separate `GlobalBoost-miner-package` artifact. If the Core installer URL differs from the default, enter it when you run the workflow; the hash check catches a wrong file.
 
 **B. Local.** Install Rust (rustup, MSVC), Visual Studio 2022 Build Tools with *Desktop development with C++*, Node.js LTS and 7-Zip. Then run `scripts\build-windows.bat`. It uses `cpuminer-opt-26.1-windows.zip` and `globalboost-25.0.0-win64-setup.exe` from the parent folder if they're there, and logs to `build-desktop.log`.
 
