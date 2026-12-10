@@ -171,6 +171,9 @@ struct PackProgress {
 /// Download the official cpuminer-opt package, verify it and install it.
 #[tauri::command]
 async fn minerpack_download(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<minerpack::Status, String> {
+    if !cfg!(windows) {
+        return Err(minerpack::UNSUPPORTED.into());
+    }
     if state.miner.is_running() {
         return Err("Stop mining first.".into());
     }

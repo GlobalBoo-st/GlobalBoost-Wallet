@@ -438,6 +438,18 @@ export default {
     const minerReady = () => !pack || pack.installed || custom(); // until known, don't block
     const showPack = (st) => {
       pack = st; if (!alive) return;
+      if (st.supported === false) {
+        // Linux / macOS: no official cpuminer-opt build to download
+        el('mpk-h').textContent = 'Choose a miner to start mining';
+        el('mpk').querySelector('.mpk-body p').innerHTML = 'The official cpuminer-opt download is a Windows build. On Linux and macOS, install <b>cpuminer-opt</b> yourself (from your package manager, or build it from <a href="#" id="mpk-gh">github.com/JayDDee/cpuminer-opt</a>), then choose it under <b>Miner build → Browse…</b> below.';
+        el('mpk').querySelector('.mpk-actions').hidden = true;
+        el('mpk-av').hidden = true;
+        el('mpk-gh')?.addEventListener('click', (e) => { e.preventDefault(); openLink('https://github.com/JayDDee/cpuminer-opt'); });
+        el('mpk').hidden = custom();
+        el('mpk-ok').hidden = true;
+        render(store.get());
+        return;
+      }
       el('mpk').hidden = st.installed || custom();
       el('mpk-ok').hidden = !st.installed;
       el('mpk-ver').textContent = st.version || st.officialVersion;

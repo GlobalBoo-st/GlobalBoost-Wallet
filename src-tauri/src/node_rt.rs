@@ -217,8 +217,17 @@ impl NodeRuntime {
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(d) = exe.parent() {
+                // Linux/macOS bundles ship the node as a sidecar next to the app binary
+                candidates.push(d.join(&name));
                 candidates.push(d.join("daemon").join(&name));
             }
+        }
+        // a system-wide GlobalBoost Core install
+        #[cfg(unix)]
+        for dir in
+            ["/usr/local/bin", "/usr/bin", "/opt/homebrew/bin", "/Applications/GlobalBoost-Qt.app/Contents/MacOS"]
+        {
+            candidates.push(Path::new(dir).join(&name));
         }
         #[cfg(windows)]
         for var in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {

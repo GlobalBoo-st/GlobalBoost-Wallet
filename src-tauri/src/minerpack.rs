@@ -28,6 +28,8 @@ pub struct Status {
     pub dir: Option<String>,
     /// Files we expect but can't find (e.g. removed by antivirus).
     pub missing: Vec<String>,
+    /// The official package is a Windows build; elsewhere the user picks their own cpuminer.
+    pub supported: bool,
     pub official_version: &'static str,
     pub download_url: &'static str,
     pub sha256: &'static str,
@@ -51,11 +53,14 @@ pub fn status() -> Status {
         version,
         dir: d.map(|d| d.display().to_string()),
         missing,
+        supported: cfg!(windows),
         official_version: mp::VERSION,
         download_url: mp::URL,
         sha256: mp::SHA256,
     }
 }
+
+pub const UNSUPPORTED: &str = "The official cpuminer-opt package is a Windows build. On Linux and macOS, install cpuminer-opt yourself (your package manager, or build it from github.com/JayDDee/cpuminer-opt) and choose it under Miner build → Browse….";
 
 /// Download the official archive, reporting (bytes so far, total if known).
 pub fn download(progress: impl Fn(u64, Option<u64>)) -> Result<Vec<u8>, String> {
@@ -88,6 +93,9 @@ pub fn download(progress: impl Fn(u64, Option<u64>)) -> Result<Vec<u8>, String> 
 
 /// Verify and unpack `bytes` into the miner folder (replacing an older install).
 pub fn install(bytes: &[u8]) -> Result<Status, String> {
+    if !cfg!(windows) {
+        return Err(UNSUPPORTED.into());
+    }
     mp::verify(bytes)?;
     let d = dir().ok_or("The app's data folder isn't available.")?;
     let parent = d.parent().ok_or("Bad miner folder.")?;
