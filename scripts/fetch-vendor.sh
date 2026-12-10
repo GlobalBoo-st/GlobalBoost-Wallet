@@ -63,6 +63,9 @@ case "$(uname -s)" in
         brew list automake >/dev/null 2>&1 || brew install automake libtool pkg-config
         git clone --depth 1 --branch "$SRC_TAG" https://github.com/GlobalBoost/GlobalBoost-Y.git "$tmp/src"
         cd "$tmp/src"
+        # the repository was committed without executable bits: restore them on scripts
+        git ls-files -z | while IFS= read -r -d '' f; do [ -f "$f" ] && [ "$(head -c2 "$f")" = '#!' ] && chmod +x "$f"; done
+        chmod +x depends/config.guess depends/config.sub depends/gen_id 2>/dev/null || true
         # native depends build (no HOST: building for this Mac with the system clang)
         make -C depends -j"$(sysctl -n hw.ncpu)" NO_QT=1 NO_BDB=1 NO_UPNP=1 NO_NATPMP=1 NO_ZMQ=1 NO_USDT=1 >/dev/null
         site="$(ls -d depends/*-apple-darwin*/share/config.site | head -1)"
