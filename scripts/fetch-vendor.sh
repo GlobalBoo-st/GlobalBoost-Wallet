@@ -68,6 +68,12 @@ case "$(uname -s)" in
         chmod +x depends/config.guess depends/config.sub depends/gen_id 2>/dev/null || true
         # depends' macOS packaging helpers need setuptools
         python3 -m pip install --quiet --user --break-system-packages setuptools 2>/dev/null || python3 -m pip install --quiet --user setuptools
+        # Boost's old download host is gone; fetch the same tarball from its archive
+        # (depends still checks the SHA-256 from depends/packages/boost.mk)
+        bv="$(sed -n 's/^\$(package)_version=//p' depends/packages/boost.mk | head -1)"   # e.g. 1.81.0
+        bf="boost_${bv//./_}.tar.bz2"
+        mkdir -p depends/sources
+        curl -fsSL --retry 3 -o "depends/sources/$bf" "https://archives.boost.io/release/$bv/source/$bf" || echo "boost mirror unavailable; depends will try its own"
         # native depends build (no HOST: building for this Mac with the system clang)
         make -C depends -j"$(sysctl -n hw.ncpu)" NO_QT=1 NO_BDB=1 NO_UPNP=1 NO_NATPMP=1 NO_ZMQ=1 NO_USDT=1 >/dev/null
         site="$(ls -d depends/*-apple-darwin*/share/config.site | head -1)"
