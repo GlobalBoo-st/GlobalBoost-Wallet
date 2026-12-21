@@ -4,6 +4,8 @@ A desktop wallet for GlobalBoost (BSTY) with an optional CPU miner, built with *
 
 **Download:** see [Releases](https://github.com/GlobalBoo-st/GlobalBoost-Wallet/releases): Windows (`.exe`/`.msi`), Linux (`.AppImage`/`.deb`) and macOS (`.dmg` for Apple Silicon and Intel), each with the GlobalBoost Core 25.x node inside. The wallet installer contains no miner. Mining is a separate, optional download from the app's Mining page (or the `GlobalBoost-miner-package` zip): the official cpuminer-opt 26.1, checked by SHA-256. Antivirus tools often flag any coin miner as "CoinMiner" or "PUA"; that is a false positive for this official build, and the Mining page explains how to allow it.
 
+> **Windows will warn you when installing. It's a false flag.** The installer isn't code-signed yet, so SmartScreen shows "Windows protected your PC". Click **More info → Run anyway**, but only for files from this repository's Releases. See [the step-by-step guide with pictures](docs/WINDOWS-WARNING.md).
+
 ```
 ┌──────────── ui/ (HTML/CSS/JS, no build step) ────────────┐
 │ Wallet: Overview · Send · Receive · Transactions · Book  │

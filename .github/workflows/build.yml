@@ -228,10 +228,15 @@ jobs:
           (cd dist/GlobalBoost-miner-package && zip -qr ../../GlobalBoost-miner-package-cpuminer-opt-26.1.zip .)
           mapfile -t files < <(find dist -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' \) | sort)
           files+=(GlobalBoost-miner-package-cpuminer-opt-26.1.zip)
+          # checksums so people can verify a download before clicking "Run anyway"
+          (for f in "${files[@]}"; do (cd "$(dirname "$f")" && sha256sum "$(basename "$f")"); done) > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          files+=(SHA256SUMS.txt)
           printf 'asset: %s\n' "${files[@]}"
           if [ -n "${exists:-}" ]; then gh release upload "$tag" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"; exit; fi
           notes="docs/release-notes/$tag.md"
           if [ -f "$notes" ]; then
+            cat "$notes" docs/release-notes/_windows-warning.md > release-notes.md; notes=release-notes.md
             gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "GlobalBoost Wallet $tag" --notes-file "$notes"
           else
             gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "GlobalBoost Wallet $tag" --generate-notes

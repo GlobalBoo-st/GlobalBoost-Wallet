@@ -1,7 +1,7 @@
 {
   "name": "globalboost-desktop",
   "private": true,
-  "version": "0.8.2",
+  "version": "0.8.3",
   "description": "GlobalBoost (BSTY) desktop wallet front-end with embedded cpuminer (Tauri 2)",
   "scripts": {
     "tauri": "tauri",
