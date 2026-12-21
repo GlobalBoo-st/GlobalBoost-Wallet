@@ -849,3 +849,24 @@ html.no-anim *, html.no-anim *::before, html.no-anim *::after { animation-durati
 .sch-editor-foot .grow { flex: 1; }
 .sch-ov { opacity: .45; }
 .sch-bar.invalid { box-shadow: inset 0 0 0 2px var(--danger); }
+
+/* ── Quick setup (first-run mining questions) ────────────── */
+.qs-step { font-size: 11.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--brand); font-weight: 700; margin-bottom: 4px; }
+.qs-list { margin: 6px 0 10px; padding-left: 20px; line-height: 1.6; }
+.qs-threads { display: flex; align-items: center; gap: 12px; margin: 14px 0 8px; }
+.qs-threads input[type=range] { flex: 1; accent-color: var(--brand); height: 20px; }
+.qs-threads b { min-width: 64px; text-align: right; }
+.qs-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.qs-hint { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+.qs-hint.warn { color: var(--warning); }
+.qs-steps { list-style: none; margin: 10px 0 6px; padding: 0; display: grid; gap: 10px; }
+.qs-s { display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: start; }
+.qs-s b { display: block; }
+.qs-s small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.qs-ico { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 13px; border: 2px solid var(--border-strong); color: var(--dim); }
+.qs-s.done .qs-ico { border-color: var(--positive); background: var(--positive); color: #04121f; }
+.qs-s.fail .qs-ico { border-color: var(--danger); background: var(--danger); color: #fff; }
+.qs-s.busy .qs-ico { border-color: var(--brand); }
+.qs-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--brand); border-right-color: transparent; animation: qs-spin .8s linear infinite; }
+@keyframes qs-spin { to { transform: rotate(360deg); } }
+.qs-s.todo b { color: var(--muted); font-weight: 500; }

@@ -314,6 +314,7 @@ fn settings_reset_now(state: &AppState) -> Result<Settings, String> {
         requests: cur.requests.clone(),
         schedule: cur.schedule.clone(),
         first_run_done: true,
+        quick_setup_done: true,
         ..Default::default()
     };
     fresh.save(&state.settings_path).map_err(|e| e.to_string())?;

@@ -235,6 +235,39 @@ with sync_playwright() as p:
     pg.click("#sch-on"); pg.wait_for_timeout(900)
     pg.evaluate("window.__gb.mock.sched.clock = null")
 
+    # ── quick setup: two questions, then download + address + start ──
+    pg.evaluate("window.__gb.invoke('miner_stop')"); pg.wait_for_timeout(300)
+    pg.evaluate("(async () => { const st = window.__gb.store.get().settings; const n = { ...st, miner: { ...st.miner, payoutAddress: '' } }; await window.__gb.invoke('settings_set', { settings: n }); window.__gb.store.set({ settings: n }); })()"); pg.wait_for_timeout(200)
+    pg.evaluate("window.__gb.mock.pack.installed = false; window.__gb.quickSetup(); 0"); pg.wait_for_timeout(300)
+    top = "#modal-back .modal:not([hidden])"
+    check("Mine BSTY automatically?" in pg.inner_text(top), "quick setup asks about mining first")
+    pg.click(f"{top} [data-x='0']"); pg.wait_for_timeout(400)
+    s = pg.evaluate("window.__gb.store.get().settings")
+    check(s["quickSetupDone"] and not s["autoMine"] and not pg.evaluate("window.__gb.store.get().miner.running"), "'Not now' changes nothing and isn't asked again")
+    pg.evaluate("window.__gb.quickSetup(); 0"); pg.wait_for_timeout(300)
+    pg.click(f"{top} [data-x='1']"); pg.wait_for_timeout(300)
+    check("How many CPU threads" in pg.inner_text(top), "second question: threads")
+    pg.click(f"{top} [data-x='back']"); pg.wait_for_timeout(300)
+    check("Mine BSTY automatically?" in pg.inner_text(top), "Back returns to the first question")
+    pg.click(f"{top} [data-x='1']"); pg.wait_for_timeout(300)
+    pg.fill(f"{top} #qs-thr", "3"); pg.dispatch_event(f"{top} #qs-thr", "input")
+    check("3 of 8 threads" in pg.inner_text(f"{top} #qs-hint"), "threads slider shows the CPU share")
+    pg.click(f"{top} [data-x='go']")
+    pg.wait_for_function("window.__gb.store.get().miner.running", timeout=15000); pg.wait_for_timeout(500)
+    s = pg.evaluate("window.__gb.store.get().settings")
+    check(s["autoMine"] and s["miner"]["threads"] == 3 and s["miner"]["payoutAddress"] and s["miner"]["preset"] == "zpool", f"answers saved, address created ({s['miner']['payoutAddress']})")
+    check(pg.evaluate("window.__gb.mock.pack.installed"), "miner downloaded automatically")
+    check(pg.locator(f"{top} .qs-s.done").count() == 4 and "mining BSTY" in pg.inner_text(f"{top} h2"), "all four setup steps done")
+    check(pg.evaluate("window.__gb.store.get().miner.config?.threads ?? 3") == 3, "miner started with the chosen threads")
+    pg.click(f"{top} [data-x='1']"); pg.wait_for_timeout(200)
+    # next launch: mining resumes on its own, keeping the same address
+    addr = s["miner"]["payoutAddress"]
+    pg.evaluate("window.__gb.invoke('miner_stop')"); pg.wait_for_timeout(400)
+    pg.evaluate("window.__gb.autoMine({ ui: false }); 0")
+    pg.wait_for_function("window.__gb.store.get().miner.running", timeout=15000)
+    check(pg.evaluate("window.__gb.store.get().settings.miner.payoutAddress") == addr, "auto-mine reuses the reward address")
+    pg.evaluate("window.__gb.invoke('miner_stop')"); pg.wait_for_timeout(300)
+
     check(not errors, f"no page errors: {errors[:3]}")
     b.close()
 

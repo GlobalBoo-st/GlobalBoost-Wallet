@@ -41,6 +41,7 @@ export default {
       if (tab === 'main') f.innerHTML = `<div class="settings-grid">
         ${chk('o-login', 'Start GlobalBoost on system login', w.startOnLogin, 'Opens the app (minimized to the tray) when you sign in to Windows.')}
         ${chk('o-autonode', 'Start the node when the app opens', s.autoStartNode)}
+        ${chk('o-automine', 'Mine BSTY automatically when the app opens', !!s.autoMine)}
         ${chk('o-stopexit', 'Shut down the node when the app quits (if this app started it)', s.stopNodeOnExit)}
         <span></span>
         <div class="field"><label for="o-prune">Prune block storage to (GB, 0 = keep everything)${tip('Saves disk space by deleting old blocks. Minimum 0.55 GB. You cannot rescan or serve old blocks while pruned.')}</label><input id="o-prune" class="mono" type="number" min="0" step="0.5" value="${n.pruneMb ? (n.pruneMb / 1000).toFixed(2) : 0}"></div>
@@ -102,7 +103,7 @@ export default {
       const has = (id) => !!v(id);
       // Numbers are kept as typed (empty → default) and checked in validate().
       const num = (id, def) => { const t = v(id).value.trim(); return t === '' ? def : Number(t); };
-      if (has('o-login')) { s.window.startOnLogin = v('o-login').checked; s.autoStartNode = v('o-autonode').checked; s.stopNodeOnExit = v('o-stopexit').checked; s.node.pruneMb = Math.round(num('o-prune', 0) * 1000); s.node.dbcacheMb = num('o-dbcache', NaN); s.node.par = num('o-par', 0); }
+      if (has('o-login')) { s.window.startOnLogin = v('o-login').checked; s.autoStartNode = v('o-autonode').checked; s.autoMine = v('o-automine').checked; s.stopNodeOnExit = v('o-stopexit').checked; s.node.pruneMb = Math.round(num('o-prune', 0) * 1000); s.node.dbcacheMb = num('o-dbcache', NaN); s.node.par = num('o-par', 0); }
       if (has('o-cc')) { s.walletOpts.coinControl = v('o-cc').checked; s.node.spendZeroConfChange = v('o-zeroconf').checked; s.walletOpts.psbtControls = v('o-psbt').checked; s.node.walletRbf = v('o-rbf').checked; s.walletOpts.confTarget = +v('o-target').value; s.walletOpts.unlockSeconds = num('o-unlock', 60); s.walletOpts.autoCreate = v('o-autocreate').checked; s.walletOpts.defaultName = v('o-defname').value.trim(); s.node.signer = v('o-signer').value.trim(); }
       if (has('o-upnp')) { s.node.upnp = v('o-upnp').checked; s.node.natpmp = v('o-natpmp').checked; s.node.listen = v('o-listen').checked; s.node.proxy = v('o-proxy').value.trim(); s.node.onion = v('o-onion').value.trim(); s.node.maxConnections = num('o-maxconn', 125); }
       if (has('o-tray')) { s.window.minimizeToTray = v('o-tray').checked; s.window.minimizeOnClose = v('o-closemin').checked; s.window.startMinimized = v('o-startmin').checked; }

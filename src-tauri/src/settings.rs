@@ -272,6 +272,10 @@ pub struct Settings {
     /// Debug window RPC console (off by default; it can run any node command).
     pub console_enabled: bool,
     pub first_run_done: bool,
+    /// The first-run mining questions were answered.
+    pub quick_setup_done: bool,
+    /// "Mine BSTY automatically": start the miner whenever the app opens.
+    pub auto_mine: bool,
     pub node: NodeOptions,
     pub window: WindowOptions,
     pub display: DisplayOptions,
@@ -367,6 +371,8 @@ impl Default for Settings {
             console_visible: false,
             console_enabled: false,
             first_run_done: false,
+            quick_setup_done: false,
+            auto_mine: false,
             node: NodeOptions::default(),
             window: WindowOptions::default(),
             display: DisplayOptions::default(),

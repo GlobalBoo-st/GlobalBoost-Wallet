@@ -27,7 +27,7 @@ export function createMock() {
 
   const settings = {
     chain: 'main', datadir: '', daemonPath: '', autoStartNode: true, stopNodeOnExit: true, wallet: 'main',
-    animations: true, consoleVisible: false, consoleEnabled: false, firstRunDone: true,
+    animations: true, consoleVisible: false, consoleEnabled: false, firstRunDone: true, quickSetupDone: true, autoMine: false,
     node: { pruneMb: 0, dbcacheMb: 450, par: 0, listen: true, upnp: false, natpmp: false, proxy: '', onion: '', maxConnections: 125, spendZeroConfChange: true, walletRbf: true, signer: '' },
     window: { minimizeToTray: false, minimizeOnClose: false, startOnLogin: false, startMinimized: false },
     display: { unit: 'BSTY', textScale: 1.12, hideBalances: false, txUrls: 'https://bstyexplorer.globalboost.info/tx/%s\nhttps://xxplorer.globalboo.st/tx/%s', animations: true, soundOnReward: true, soundOnShare: false, volume: 0.7, showTicker: true, sidebarCollapsed: false, borderSpark: true, intro: true },
@@ -357,7 +357,7 @@ export function createMock() {
       return to;
     },
     price_ticker: async () => { if (!settings.display.showTicker) throw new Error('The price ticker is turned off in Settings → Display.'); await sleep(150); return priceTicker(); },
-    app_info: () => ({ version: '0.6.0', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: pack.installed ? 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner' : null, variants: pack.installed ? LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })) : [], autoVariant: pack.installed ? 'cpuminer-avx2-sha' : null, presets: PRESETS }),
+    app_info: () => ({ version: '0.7.0', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: pack.installed ? 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner' : null, variants: pack.installed ? LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })) : [], autoVariant: pack.installed ? 'cpuminer-avx2-sha' : null, presets: PRESETS }),
     settings_get: () => structuredClone(settings),
     settings_set: ({ settings: s }) => { const before = JSON.stringify(settings.schedule); Object.assign(settings, structuredClone(s)); if (JSON.stringify(settings.schedule) !== before) setTimeout(schedTick, 0); },
     node_status: () => withPhase(node.external ? { log: { height: node.blocks, headers: node.headers, progress: node.blocks / node.headers, tipTime: (Date.now() / 1000 | 0) - (node.headers - node.blocks) * 600 - 60, tipLoggedAt: Date.now() / 1000 | 0, message: null, stopped: false, loaded: true },
@@ -395,7 +395,7 @@ export function createMock() {
     wallet_restore: () => null,
     psbt_open_file: () => PSBT_UNSIGNED,
     psbt_save_file: () => 'C:\\Users\\you\\transaction.psbt',
-    settings_reset: () => { const keep = settings.wallet, keepSched = settings.schedule; Object.assign(settings, structuredClone(defaults), { wallet: keep, schedule: keepSched, firstRunDone: true }); return structuredClone(settings); },
+    settings_reset: () => { const keep = settings.wallet, keepSched = settings.schedule; Object.assign(settings, structuredClone(defaults), { wallet: keep, schedule: keepSched, firstRunDone: true, quickSetupDone: true }); return structuredClone(settings); },
     set_autostart: ({ enable }) => enable,
     open_link: ({ url }) => { (window.__gbOpened ||= []).push(url); },
     export_text: ({ fileName, contents }) => { window.__gbSaved = { fileName, contents }; return `C:\\Users\\you\\Documents\\${fileName}`; },

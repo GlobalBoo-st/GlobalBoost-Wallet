@@ -7,6 +7,7 @@ import { initWindowControls, startTicker, initPalette } from './chrome.js';
 import { startProgress } from './play.js';
 import { startSyncScreen } from './syncscreen.js';
 import { openPeers } from './peers.js';
+import { quickSetup, resumeAutoMine, autoMine } from './quicksetup.js';
 import { syncInfo, fmtPct, fmtEta, nodePhase } from './syncstate.js';
 import overview from './views/overview.js';
 import send from './views/send.js';
@@ -57,7 +58,7 @@ export const store = createStore({
   miner: { state: 'idle', running: false, hashrate: 0, accepted: 0 },
   log: [], price: null, priceError: null, progress: null,
 });
-const ctx = { store, invoke, toast, saveSettings, applyPrefs, ticker: null, progress: null };
+const ctx = { store, invoke, listen, toast, saveSettings, applyPrefs, ticker: null, progress: null };
 let current = null;
 
 function buildNav() {
@@ -319,8 +320,13 @@ function paletteItems() {
 }
 
 async function onboarding() {
-  const s = store.get().settings;
-  if (s.firstRunDone) return;
+  if (!store.get().settings.firstRunDone) await welcome();
+  // the two mining questions (once; later launches keep mining if chosen)
+  if (!store.get().settings.quickSetupDone) await quickSetup(ctx);
+  else resumeAutoMine(ctx);
+}
+
+async function welcome() {
   await modal(`<div class="brand-band"><img src="assets/brand/globalboost-horizontal.svg" alt="GlobalBoost"></div>
     <h2>Welcome to GlobalBoost</h2>
     <div style="font-size:14.5px;line-height:1.6">
@@ -328,7 +334,7 @@ async function onboarding() {
       <ol style="padding-left:20px">
         <li><b>The node syncs first.</b> The bottom bar shows progress. Balances appear when it's done.</li>
         <li><b>Back up your wallet.</b> Use <i>Wallets → Backup wallet</i> and keep the file somewhere safe. Encrypt it with a passphrase too.</li>
-        <li><b>Mining is optional.</b> Open <i>Mining</i>, download the miner, pick a pool and press Start. <i>Schedule</i> can run it at set times. You'll hear a chime and see a celebration when a reward arrives.</li>
+        <li><b>Mining is optional.</b> Next, two quick questions set it up for you, or skip them and use <i>Mining</i> later. <i>Schedule</i> can run it at set times. You'll hear a chime and see a celebration when a reward arrives.</li>
       </ol>
       <p class="muted">Shortcuts: <span class="kbd">Ctrl</span>+<span class="kbd">K</span> search, <span class="kbd">Alt</span>+<span class="kbd">1</span>…<span class="kbd">6</span> switch pages, <span class="kbd">Ctrl</span>+<span class="kbd">H</span> hides balances, <span class="kbd">Ctrl</span>+<span class="kbd">B</span> collapses the menu.</p>
     </div>
@@ -394,7 +400,7 @@ async function init() {
   route();
 
   if (isMock) {
-    window.__gb = { store, mock, invoke, celebrate, sync: ctx.sync };
+    window.__gb = { store, mock, invoke, celebrate, sync: ctx.sync, quickSetup: () => quickSetup(ctx), autoMine: (o) => autoMine(ctx, o) };
     if (settings.autoStartNode) await invoke('node_start');
   }
   await pollNode();
