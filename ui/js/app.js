@@ -5,6 +5,7 @@ import { $, $$, createStore, toast, int, prefs, esc, LINKS, openLink, human, mod
 import { celebrate, tick, ring } from './celebrate.js';
 import { initWindowControls, startTicker, initPalette } from './chrome.js';
 import { startProgress } from './play.js';
+import { unlockDialog, lockNow, unlockedFor } from './unlock.js';
 import { startSyncScreen } from './syncscreen.js';
 import { openPeers } from './peers.js';
 import { quickSetup, resumeAutoMine, autoMine } from './quicksetup.js';
@@ -196,7 +197,13 @@ function renderChrome(s) {
     : esc(s.settings?.wallet ? `wallet: ${s.settings.wallet}` : 'wallet: default');
   const wi = s.walletInfo;
   const lock = $('#sb-lock');
-  if (!wi) { lock.textContent = ''; } else if (wi.unlocked_until === undefined) { lock.innerHTML = '<span class="warn" title="Wallet is not encrypted. Click to encrypt.">⚠ not encrypted</span>'; } else if (wi.unlocked_until > Date.now() / 1000) { lock.innerHTML = '<span class="ok" title="Wallet unlocked">🔓 unlocked</span>'; } else { lock.innerHTML = '<span title="Wallet encrypted and locked">🔒 locked</span>'; }
+  const left = unlockedFor(wi);
+  lock.dataset.state = !wi ? '' : wi.unlocked_until === undefined ? 'plain' : left > 0 ? 'unlocked' : 'locked';
+  if (!wi) { lock.textContent = ''; lock.removeAttribute('aria-label'); }
+  else if (wi.unlocked_until === undefined) { lock.innerHTML = '<span class="warn">⚠ not encrypted</span>'; lock.title = 'This wallet is not encrypted. Click to encrypt it.'; }
+  else if (left > 0) { lock.innerHTML = `<span class="ok">🔓 unlocked · ${left >= 3600 ? `${Math.floor(left / 3600)}h ${Math.round((left % 3600) / 60)}m` : left >= 60 ? `${Math.round(left / 60)}m` : `${left}s`}</span>`; lock.title = 'Wallet unlocked. Click to lock it now.'; }
+  else { lock.innerHTML = '<span>🔒 locked</span>'; lock.title = 'Wallet encrypted and locked. Click to unlock it.'; }
+  if (wi) lock.setAttribute('aria-label', lock.title);
 
   const m = s.miner;
   const badge = $('#nav-mining-badge');
@@ -390,7 +397,13 @@ async function init() {
   document.addEventListener('keydown', shortcuts);
   $('#privacy').addEventListener('click', togglePrivacy);
   $('#sb-miner').addEventListener('click', () => { location.hash = 'mining'; });
-  $('#sb-lock').addEventListener('click', () => { location.hash = 'wallets'; });
+  $('#sb-lock').addEventListener('click', () => {
+    const st = $('#sb-lock').dataset.state;
+    if (st === 'locked') unlockDialog(ctx);
+    else if (st === 'unlocked') lockNow(ctx);
+    else if (st === 'plain') { sessionStorage.setItem('gb-encrypt', '1'); location.hash = 'wallets'; }
+    else location.hash = 'wallets';
+  });
   $('#sb-wallet').addEventListener('click', () => { location.hash = 'wallets'; });
   // Clickable status-bar items work from the keyboard too.
   for (const id of ['sb-sync', 'sb-wallet', 'sb-lock', 'sb-miner']) {

@@ -550,6 +550,15 @@ fn wallet_mtime(dir: &std::path::Path, name: &str) -> Option<std::time::SystemTi
     std::fs::metadata(f).and_then(|m| m.modified()).ok()
 }
 
+/// An older default wallet (`wallet.dat` straight in the data folder, as GlobalBoost-Qt
+/// made it) that the node no longer lists because a `wallets/` folder exists.
+fn orphan_wallet(ep: &NodeEndpoint) -> Option<PathBuf> {
+    let chain_dir = gbcore::rpc::cookie_path(&ep.datadir, ep.chain).parent().map(PathBuf::from)?;
+    let wdir = wallets_dir(ep);
+    let f = chain_dir.join("wallet.dat");
+    (wdir != chain_dir && f.is_file()).then_some(f)
+}
+
 fn set_active_wallet(st: &AppState, name: &str) {
     let mut s = st.settings.lock().unwrap();
     if s.wallet != name {
@@ -611,7 +620,15 @@ fn ensure_wallet(st: &AppState, ep: &NodeEndpoint) -> Vec<String> {
         applog::log(format!(
             "wallet auto-load: none loaded; last used {last:?}; on disk {on_disk:?}; picked {picked:?}"
         ));
+        let orphan = orphan_wallet(&ep2);
         let note = match picked {
+            None if orphan.is_some() => {
+                applog::log(format!(
+                    "wallet auto-load: found an older wallet at {}; not creating a new one",
+                    orphan.as_ref().unwrap().display()
+                ));
+                Some("Found an older wallet (wallet.dat) in the data folder. Choose what to do with it in the setup or on the Wallets page.".to_string())
+            }
             None if auto_create && gbcore::rpc::valid_wallet_name(&new_name) => {
                 AUTOLOAD.lock().unwrap().note = Some(format!("Creating wallet “{new_name}”…"));
                 // createwallet name disable_private_keys blank passphrase avoid_reuse descriptors load_on_startup
@@ -1192,6 +1209,88 @@ async fn wallet_with_unlock(
             let _ = ep.call("walletlock", json!([]), w);
         }
         res.map_err(|e| e.to_ui())
+    })
+    .await?
+}
+
+/// Existing wallets for the setup to offer: the wallets folder, whether each is open,
+/// encrypted and locked, its balance, and an older wallet.dat the node doesn't list.
+#[tauri::command]
+async fn wallet_scan(state: State<'_, AppState>) -> Result<Value, String> {
+    let ep = state.endpoint();
+    let active = state.settings.lock().unwrap().wallet.clone();
+    blocking(move || {
+        let loaded = ep.call("listwallets", json!([]), None).map(|v| names(&v, None)).map_err(|e| e.to_ui())?;
+        let on_disk =
+            ep.call("listwalletdir", json!([]), None).map(|v| names(&v, Some("wallets"))).map_err(|e| e.to_ui())?;
+        let mut all: Vec<String> = on_disk.clone();
+        for w in &loaded {
+            if !all.contains(w) {
+                all.push(w.clone());
+            }
+        }
+        let wdir = wallets_dir(&ep);
+        let wallets: Vec<Value> = all
+            .iter()
+            .map(|w| {
+                let open = loaded.contains(w);
+                let mut o = json!({ "name": w, "open": open, "active": *w == active });
+                if open {
+                    if let Ok(i) = ep.call("getwalletinfo", json!([]), Some(w)) {
+                        let until = i.get("unlocked_until").and_then(Value::as_i64);
+                        o["encrypted"] = json!(until.is_some());
+                        o["locked"] = json!(until == Some(0));
+                        o["txcount"] = i.get("txcount").cloned().unwrap_or(Value::Null);
+                        o["privateKeys"] = i.get("private_keys_enabled").cloned().unwrap_or(json!(true));
+                    }
+                    if let Ok(b) = ep.call("getbalances", json!([]), Some(w)) {
+                        o["balance"] = b.pointer("/mine/trusted").cloned().unwrap_or(Value::Null);
+                    }
+                }
+                if let Some(t) = wallet_mtime(&wdir, w) {
+                    o["modified"] = json!(t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+                }
+                o
+            })
+            .collect();
+        let orphan = orphan_wallet(&ep).map(|p| {
+            let modified = std::fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
+            json!({ "path": p.display().to_string(), "modified": modified })
+        });
+        Ok(json!({ "walletDir": wdir.display().to_string(), "wallets": wallets, "orphan": orphan }))
+    })
+    .await?
+}
+
+/// Bring an older `wallet.dat` from the data folder into the wallets folder as a named
+/// wallet (a copy: the original stays where it is) and open it.
+#[tauri::command]
+async fn wallet_import_orphan(state: State<'_, AppState>, name: String) -> Result<String, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let ep = st.endpoint();
+        let name = name.trim().to_string();
+        if !gbcore::rpc::valid_wallet_name(&name) {
+            return Err("Use 1–64 letters, digits, spaces, _ - or . for the name.".into());
+        }
+        let src = orphan_wallet(&ep).ok_or("No older wallet.dat was found in the data folder.")?;
+        let dst_dir = wallets_dir(&ep).join(&name);
+        if dst_dir.exists() {
+            return Err(format!("A wallet called “{name}” already exists."));
+        }
+        std::fs::create_dir_all(&dst_dir).map_err(|e| format!("{}: {e}", dst_dir.display()))?;
+        if let Err(e) = std::fs::copy(&src, dst_dir.join("wallet.dat")) {
+            let _ = std::fs::remove_dir_all(&dst_dir);
+            return Err(format!("Couldn't copy {}: {e}", src.display()));
+        }
+        applog::log(format!("imported older wallet {} as {name:?} (original kept)", src.display()));
+        ep.call_raw("loadwallet", json!([name, true]), None, Duration::from_secs(600)).map_err(|e| e.to_ui())?;
+        set_active_wallet(&st, &name);
+        Ok(name)
     })
     .await?
 }
@@ -1982,6 +2081,8 @@ pub fn run() {
             miner_stop,
             price_ticker,
             wallet_rename,
+            wallet_scan,
+            wallet_import_orphan,
             app_log,
             diagnostics,
             node_force_restart,

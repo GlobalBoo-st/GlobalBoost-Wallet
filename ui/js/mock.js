@@ -110,7 +110,8 @@ export function createMock() {
       case 'bumpfee': { needUnlock(); const t = txs.find((x) => x.txid === params[0]); const n2 = hex(64); if (t) t.txid = n2; return { txid: n2, origfee: 0.0000226, fee: 0.0000452 }; }
       case 'abandontransaction': { const i = txs.findIndex((x) => x.txid === params[0]); if (i >= 0) txs[i].confirmations = -1; return null; }
       case 'listreceivedbyaddress': return received;
-      case 'getnewaddress': { const a = params[1] === 'legacy' ? 'Y' + hex(16).replace(/[0lIO]/g, 'k').slice(0, 33).padEnd(33, 'q') : 'gb1q' + hex(38).replace(/[1bio]/g, 'q'); received.unshift({ address: a, amount: 0, confirmations: 0, label: params[0] || '' }); if (params[0]) wallet.labels[a] = [params[0], 'receive']; return a; }
+      case 'getaddressinfo': return { address: params[0], ismine: received.some((r) => r.address === params[0]) || !!wallet.labels[params[0]] };
+      case 'getnewaddress': { if (wallet.keypoolEmpty && wallet.encrypted && wallet.unlockedUntil < Date.now() / 1000) throw new Error('node error -12: Error: Keypool ran out, please call keypoolrefill first'); const a = params[1] === 'legacy' ? 'Y' + hex(16).replace(/[0lIO]/g, 'k').slice(0, 33).padEnd(33, 'q') : 'gb1q' + hex(38).replace(/[1bio]/g, 'q'); received.unshift({ address: a, amount: 0, confirmations: 0, label: params[0] || '' }); if (params[0]) wallet.labels[a] = [params[0], 'receive']; return a; }
       case 'listlabels': return [...new Set(Object.values(wallet.labels).filter(([, p]) => !params[0] || p === params[0]).map(([l]) => l))];
       case 'getaddressesbylabel': { const out = {}; for (const [a, [l, p]] of Object.entries(wallet.labels)) if (l === params[0]) out[a] = { purpose: p }; return out; }
       case 'setlabel': wallet.labels[params[0]] = [params[1], wallet.labels[params[0]]?.[1] || (received.some((r) => r.address === params[0]) ? 'receive' : 'send')]; return null;
@@ -357,7 +358,7 @@ export function createMock() {
       return to;
     },
     price_ticker: async () => { if (!settings.display.showTicker) throw new Error('The price ticker is turned off in Settings → Display.'); await sleep(150); return priceTicker(); },
-    app_info: () => ({ version: '0.8.0', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: pack.installed ? 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner' : null, variants: pack.installed ? LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })) : [], autoVariant: pack.installed ? 'cpuminer-avx2-sha' : null, presets: PRESETS }),
+    app_info: () => ({ version: '0.8.1', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: pack.installed ? 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner' : null, variants: pack.installed ? LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })) : [], autoVariant: pack.installed ? 'cpuminer-avx2-sha' : null, presets: PRESETS }),
     settings_get: () => structuredClone(settings),
     settings_set: ({ settings: s }) => { const before = JSON.stringify(settings.schedule); Object.assign(settings, structuredClone(s)); if (JSON.stringify(settings.schedule) !== before) setTimeout(schedTick, 0); },
     node_status: () => node.bootstrap ? {
@@ -391,6 +392,15 @@ export function createMock() {
       wallet.unlockedUntil = 0;
       return { txid, psbt: null, complete: true };
     },
+    wallet_scan: async () => ({
+      walletDir: 'C:\\Users\\you\\AppData\\Roaming\\GlobalBoost\\wallets',
+      wallets: [...new Set([...wallet.dir, ...wallet.wallets])].map((name, i) => {
+        const open = wallet.wallets.includes(name);
+        return { name, open, active: name === settings.wallet, modified: (Date.now() / 1000 | 0) - i * 86400 * 30, ...(open ? { encrypted: wallet.encrypted, locked: wallet.encrypted && wallet.unlockedUntil < Date.now() / 1000, txcount: txs.length, privateKeys: true, balance: balances().mine.trusted } : {}) };
+      }),
+      orphan: wallet.orphan ? { path: 'C:\\Users\\you\\AppData\\Roaming\\GlobalBoost\\wallet.dat', modified: 1600000000 } : null,
+    }),
+    wallet_import_orphan: async ({ name }) => { if (!wallet.orphan) throw new Error('No older wallet.dat was found in the data folder.'); wallet.dir.push(name); wallet.wallets.push(name); settings.wallet = name; return name; },
     wallet_with_unlock: async ({ method, params, passphrase }) => {
       if (passphrase) rpc('walletpassphrase', [passphrase, 60]);
       try { return rpc(method, params); } finally { wallet.unlockedUntil = 0; }

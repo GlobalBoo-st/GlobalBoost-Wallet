@@ -3,6 +3,7 @@
 // node's own words when it has them), how long it has taken, what comes next
 // as a checklist, the sync progress, and what the user can do.
 import { $, esc, human } from './util.js';
+import { waitArt, startWait } from './gwait.js';
 import { syncInfo, nodePhase, fmtPct, fmtBlocks, fmtTip, fmtSpeed, fmtEta } from './syncstate.js';
 
 const R = 74, C = 2 * Math.PI * R;
@@ -23,6 +24,7 @@ export function startSyncScreen({ store, toast, invoke }) {
         <div class="sync-kicker" id="sy-kicker">GlobalBoost node</div>
         <h2 id="sy-title">Looking for your GlobalBoost node</h2>
         <p id="sy-stage" class="muted"></p>
+        <div id="sy-wait" hidden>${waitArt('Please wait…', { small: true })}</div>
         <ol class="sync-steps" id="sy-steps"></ol>
         <dl class="sync-kv" id="sy-kv">
           <dt>Blocks</dt><dd id="sy-blocks">—</dd>
@@ -94,6 +96,10 @@ export function startSyncScreen({ store, toast, invoke }) {
     el('sy-title').textContent = ph.phase === 'syncing' && si?.pct > 99.9 ? 'Almost there' : ph.title;
     el('sy-stage').textContent = (ph.phase === 'syncing' || ph.phase === 'bootstrap') && si ? si.stage : ph.detail;
     el('sy-steps').innerHTML = steps(n, ph, si);
+    // the rolling coin while there's nothing to count yet (or the snapshot unpacks)
+    const waiting = ['checking', 'launching', 'starting', 'stopping', 'bootstrap'].includes(ph.phase);
+    el('sy-wait').hidden = !waiting;
+    if (waiting) startWait(el('sy-wait'));
 
     const pctKnown = si?.pct != null && ph.phase !== 'checking';
     el('sy-pct').textContent = pctKnown ? fmtPct(si.pct) : ph.tone === 'busy' ? '…' : '!';

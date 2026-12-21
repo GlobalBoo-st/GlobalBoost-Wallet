@@ -4,6 +4,8 @@
 // on, later launches start the miner the same way (unless a schedule is in charge).
 import { $, esc, toast, modal } from './util.js';
 import { rpc } from './backend.js';
+import { unlockDialog, needsUnlock, refreshLock } from './unlock.js';
+import { waitArt, startWait, setWaitLabel } from './gwait.js';
 
 const REWARD_LABEL = 'Mining rewards';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -61,10 +63,79 @@ function askThreads(cores, initial) {
   } });
 }
 
+// ── existing wallets ───────────────────────────────────────
+const fmtBal = (b) => (b == null ? '' : `${Number(b).toLocaleString(undefined, { maximumFractionDigits: 8 })} BSTY`);
+const fmtDay = (t) => (t ? new Date(t * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '');
+const wName = (n) => (n ? n : 'default wallet (wallet.dat)');
+
+/** A wallet name not taken yet: BSTY_Wallet, BSTY_Wallet_2, … */
+const freeName = (base, taken) => { let n = base, i = 2; while (taken.some((t) => t.toLowerCase() === n.toLowerCase())) n = `${base}_${i++}`; return n; };
+
+/**
+ * "We found these wallets: which one should get the mining rewards?"
+ * Resolves { kind: 'use', name } | { kind: 'orphan' } | { kind: 'new' } | null (closed).
+ */
+function askWallet(scan, error = '') {
+  const usable = scan.wallets.filter((w) => w.privateKeys !== false);
+  const pick = (usable.find((w) => w.active && w.open) || usable.find((w) => w.open) || usable.slice().sort((a, b) => (b.modified || 0) - (a.modified || 0))[0])?.name;
+  const opt = (value, checked, title, lines, disabled = false) => `<label class="qs-w${disabled ? ' off' : ''}"><input type="radio" name="qs-w" value="${esc(value)}"${checked ? ' checked' : ''}${disabled ? ' disabled' : ''}><span><b>${title}</b>${lines.filter(Boolean).map((l) => `<small>${l}</small>`).join('')}</span></label>`;
+  const rows = scan.wallets.map((w) => {
+    const lock = w.encrypted == null ? (w.open ? '' : 'not open yet: the app opens it for you') : w.encrypted ? (w.locked ? '🔒 encrypted, locked: you may be asked for its passphrase' : '🔓 encrypted, unlocked') : 'not encrypted';
+    const facts = [w.balance != null ? fmtBal(w.balance) : '', w.txcount != null ? `${w.txcount} transactions` : '', w.modified ? `last used ${fmtDay(w.modified)}` : ''].filter(Boolean).join(' · ');
+    return opt(`w:${w.name}`, w.name === pick, esc(wName(w.name)), [facts, lock, w.privateKeys === false ? 'watch-only: it can\u2019t make addresses' : ''], w.privateKeys === false);
+  });
+  if (scan.orphan) rows.push(opt('orphan', pick == null, 'Older wallet from GlobalBoost-Qt', [`<span class="mono">${esc(scan.orphan.path)}</span>`, scan.orphan.modified ? `last changed ${fmtDay(scan.orphan.modified)}` : '', 'A copy is opened as a named wallet; the original file stays where it is.']));
+  rows.push(opt('new', pick == null && !scan.orphan, 'Create a new wallet for mining', ['A fresh wallet just for mining rewards. You can encrypt it later on the Wallets page.']));
+  return modal(`<div class="qs-step">Your wallet</div>
+    <h2>${scan.wallets.length + (scan.orphan ? 1 : 0) > 1 ? 'We found existing wallets' : 'We found an existing wallet'}</h2>
+    <p>Which wallet should receive your mining rewards? The app creates a receiving address in it.</p>
+    <div class="qs-wallets" role="radiogroup" aria-label="Wallet for mining rewards">${rows.join('')}</div>
+    <div class="err" id="qs-werr" role="alert">${esc(error)}</div>
+    <div class="actions"><button class="btn" data-x="0">Cancel</button><button class="btn primary" data-x="1" autofocus>Use this wallet</button></div>`,
+  { onMount: (box, close) => box.addEventListener('click', (e) => {
+    const x = e.target.closest('[data-x]')?.dataset.x;
+    if (x === '0') close(null);
+    if (x !== '1') return;
+    const v = box.querySelector('input[name="qs-w"]:checked')?.value;
+    if (!v) { $('#qs-werr', box).textContent = 'Pick a wallet.'; return; }
+    close(v === 'new' ? { kind: 'new' } : v === 'orphan' ? { kind: 'orphan' } : { kind: 'use', name: v.slice(2) });
+  }) });
+}
+
+/** A new receiving address; asks for the passphrase when the wallet needs unlocking. */
+async function newAddress(ctx, wallet, ui) {
+  const get = () => rpc('getnewaddress', [REWARD_LABEL, 'legacy'], wallet).catch((e) => { if (needsUnlock(e)) throw e; return rpc('getnewaddress', [REWARD_LABEL], wallet); });
+  try { return await get(); } catch (e) {
+    if (!needsUnlock(e)) throw e;
+    if (!ui) throw new Error('The wallet is locked. Unlock it (click the lock in the status bar) and start mining from the Mining page.');
+  }
+  // Locked, and it needs the passphrase to make a new address: unlock just for this.
+  let existing = [];
+  try { existing = (await rpc('listreceivedbyaddress', [0, true], wallet)).map((r) => ({ address: r.address, label: r.label || '' })); } catch { /* fine */ }
+  // pools take legacy addresses everywhere; offer those when the wallet has any
+  const legacy = existing.filter((a) => !/^[a-z]{1,8}1[02-9ac-hj-np-z]{8,}$/.test(a.address));
+  if (legacy.length) existing = legacy;
+  const once = (pp) => ctx.invoke('wallet_with_unlock', { method: 'getnewaddress', params: [REWARD_LABEL, 'legacy'], passphrase: pp })
+    .catch((e) => (/legacy|address type/i.test(String(e)) ? ctx.invoke('wallet_with_unlock', { method: 'getnewaddress', params: [REWARD_LABEL], passphrase: pp }) : Promise.reject(e)));
+  const r = await unlockDialog(ctx, {
+    wallet,
+    title: `Unlock “${wName(wallet)}”`,
+    why: `<b>${esc(wName(wallet))}</b> is encrypted, so the app needs its passphrase to create a receiving address for your mining rewards.`,
+    once,
+    extra: existing.length ? `<details class="qs-exist"><summary>Or use an address this wallet already has (no passphrase needed)</summary>
+      <select id="qs-exist-sel" aria-label="Existing address">${existing.slice(0, 200).map((a) => `<option value="${esc(a.address)}">${esc(a.address)}${a.label ? ` · ${esc(a.label)}` : ''}</option>`).join('')}</select>
+      <button class="btn small" type="button" id="qs-exist-go">Use this address</button></details>` : '',
+    onMount: (box, close) => $('#qs-exist-go', box)?.addEventListener('click', () => close($('#qs-exist-sel', box).value)),
+  });
+  await refreshLock(ctx);
+  if (!r) throw new Error('The wallet stayed locked, so no address was made. Unlock it from the status bar and start mining from the Mining page.');
+  return r;
+}
+
 // ── the automatic part ─────────────────────────────────────
 const STEPS = [
   ['miner', 'Download the miner'],
-  ['wallet', 'Wait for your wallet'],
+  ['wallet', 'Choose your wallet'],
   ['address', 'Create a receiving address'],
   ['start', 'Start mining'],
 ];
@@ -93,18 +164,28 @@ async function run(ctx, ui) {
       return `<li class="qs-s ${s}"><span class="qs-ico">${icon}</span><span><b>${esc(label)}</b>${note ? `<small>${note}</small>` : ''}</span></li>`;
     }).join('');
   };
-  const set = (k, s, note = '') => { state[k] = { s, note }; draw(); };
+  const set = (k, s, note = '') => {
+    state[k] = { s, note }; draw();
+    const w = box && $('#qs-wait', box);
+    if (w) {
+      const busy = STEPS.find(([x]) => state[x].s === 'busy');
+      w.hidden = !busy;
+      if (busy) setWaitLabel(w, `${busy[1]}… please wait`);
+    }
+  };
   if (ui) {
     modal(`<div class="qs-step">Setting up mining</div>
       <h2>Getting everything ready…</h2>
       <ol class="qs-steps" id="qs-steps" aria-live="polite"></ol>
+      <div id="qs-wait">${waitArt('Please wait…', { small: true })}</div>
       <p class="muted" id="qs-foot">You can close this window; setup carries on in the background.</p>
       <div class="actions"><button class="btn" data-x="1" id="qs-close">Close</button></div>`,
-    { onMount: (b, close) => { box = b; closeFn = close; draw(); b.addEventListener('click', (e) => { if (e.target.closest('[data-x]')) close(); }); } })
+    { onMount: (b, close) => { box = b; closeFn = close; draw(); startWait(b); b.addEventListener('click', (e) => { if (e.target.closest('[data-x]')) close(); }); } })
       .then(() => { box = null; });
   }
   const finish = (ok, msg, link) => {
     if (box) {
+      $('#qs-wait', box).hidden = true;
       $('#qs-foot', box).innerHTML = msg + (link ? ` <a href="#mining" id="qs-go">Open Mining</a>` : '');
       $('#qs-go', box)?.addEventListener('click', () => closeFn?.());
       $('h2', box).textContent = ok ? 'You\u2019re mining BSTY' : 'Mining needs your attention';
@@ -139,29 +220,89 @@ async function run(ctx, ui) {
     }
     set('miner', 'done', pack.version || (custom ? 'Your own build' : ''));
 
-    // 2. wallet (the node may still be starting; the app opens or creates BSTY_Wallet)
+    // 2. wallet: wait for the node, then offer the wallets that are already there
     set('wallet', 'busy', 'Waiting for the node to start…');
     const t0 = Date.now();
     for (;;) {
       const n = store.get().node;
-      if (n?.online && (n.loadedWallets || []).length) break;
+      const opening = /^(Loading|Creating) wallet/.test(n?.walletNote || '');
+      if (n?.online && !opening) break;
       if (Date.now() - t0 > 30 * 60 * 1000) { set('wallet', 'fail', 'The node didn\u2019t start.'); return finish(false, 'Start the node on the Node page, then open Mining.', true); }
-      set('wallet', 'busy', n?.online ? 'Opening your wallet…' : 'Waiting for the node to start…');
+      set('wallet', 'busy', !n?.online ? 'Waiting for the node to start…' : esc(n.walletNote));
       await sleep(1500);
     }
-    const walletName = store.get().node.wallet || store.get().node.loadedWallets[0];
-    set('wallet', 'done', esc(walletName || 'default wallet'));
+    let walletName = null, chosen = false;
+    if (ui) {
+      let scan = null, err = '';
+      for (let tries = 0; ; tries++) {
+        try { scan = await invoke('wallet_scan'); } catch (e) { scan = null; err = String(e); }
+        const created = store.get().node?.walletCreated;
+        const others = (scan?.wallets || []).filter((w) => w.name !== created);
+        // Nothing to choose between: a brand-new install, or only the wallet made just now.
+        if (scan && !others.length && !scan.orphan) {
+          if (scan.wallets.length) { walletName = scan.wallets[0].name; break; }
+          if (tries < 40) { set('wallet', 'busy', 'Creating your wallet…'); await sleep(1500); continue; }
+        }
+        if (!scan) { if (tries < 20) { await sleep(1500); continue; } set('wallet', 'fail', esc(err)); return finish(false, 'The wallets couldn\u2019t be listed. Open the Wallets page.', true); }
+        set('wallet', 'busy', 'Waiting for your choice…');
+        const c = await askWallet(scan, err);
+        if (!c) { set('wallet', 'fail', 'Setup cancelled.'); return finish(false, 'No wallet chosen. Pick one on the Wallets page, then start mining from the Mining page.', true); }
+        const taken = scan.wallets.map((w) => w.name);
+        try {
+          if (c.kind === 'use') {
+            const w = scan.wallets.find((x) => x.name === c.name);
+            if (!w.open) { set('wallet', 'busy', `Opening ${esc(wName(c.name))}… (an older wallet can take a few minutes)`); await rpc('loadwallet', [c.name, true]).catch((e) => { if (!/already loaded/i.test(String(e))) throw e; }); }
+            walletName = c.name;
+          } else if (c.kind === 'orphan') {
+            set('wallet', 'busy', 'Copying the older wallet and opening it…');
+            walletName = await invoke('wallet_import_orphan', { name: freeName('BSTY_Wallet_Qt', taken) });
+          } else {
+            set('wallet', 'busy', 'Creating a new wallet…');
+            walletName = freeName(store.get().settings.walletOpts?.defaultName || 'BSTY_Wallet', taken);
+            await rpc('createwallet', [walletName, false, false, '', false, true, true]);
+          }
+          await saveSettings({ wallet: walletName });
+          chosen = true;
+          break;
+        } catch (e) {
+          // e.g. GlobalBoost-Qt still has the wallet open: say so and ask again
+          err = /in use|lock|another/i.test(String(e)) ? `${e} Close GlobalBoost-Qt (or any other program using this wallet) and try again.` : String(e);
+        }
+      }
+    } else {
+      // later launches: no questions, use the wallet that is open
+      for (;;) {
+        const n = store.get().node;
+        if (n?.online && (n.loadedWallets || []).length) break;
+        if (Date.now() - t0 > 30 * 60 * 1000) { set('wallet', 'fail', 'No wallet opened.'); return finish(false, 'Open a wallet on the Wallets page.', true); }
+        await sleep(1500);
+      }
+      walletName = store.get().node.wallet ?? store.get().node.loadedWallets[0];
+    }
+    await refreshLock(ctx);
+    set('wallet', 'done', esc(wName(walletName)));
 
-    // 3. receiving address (reuse the one from an earlier setup)
+    // 3. receiving address: the one from an earlier setup (if it belongs to this wallet),
+    //    one already labelled "Mining rewards", or a new one
     set('address', 'busy');
     let s = store.get().settings;
     let address = (s.miner?.payoutAddress || '').trim();
     if (address) {
-      try { const v = await rpc('validateaddress', [address]); if (!v?.isvalid) address = ''; } catch { /* keep it */ }
+      try {
+        const v = await rpc('validateaddress', [address]);
+        if (!v?.isvalid) address = '';
+        else if (chosen) { const i = await rpc('getaddressinfo', [address], walletName).catch(() => null); if (!i?.ismine) address = ''; }
+      } catch { /* keep it */ }
     }
     if (!address) {
-      // legacy addresses are accepted by every pool
-      address = await rpc('getnewaddress', [REWARD_LABEL, 'legacy']).catch(() => rpc('getnewaddress', [REWARD_LABEL]));
+      try {
+        const byLabel = await rpc('getaddressesbylabel', [REWARD_LABEL], walletName);
+        address = Object.keys(byLabel || {}).find((a) => byLabel[a]?.purpose !== 'send') || '';
+      } catch { /* no such label yet */ }
+    }
+    if (!address) {
+      set('address', 'busy', 'Creating a new address…');
+      address = await newAddress(ctx, walletName, ui);
     }
     set('address', 'done', `<span class="mono">${esc(address)}</span>`);
 

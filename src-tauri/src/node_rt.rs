@@ -150,7 +150,12 @@ impl NodeEndpoint {
             return Err(RpcError::Other(format!("method {method} is not allowed from the UI")));
         }
         // sendtoaddress can wait on the wallet; everything else is quick.
-        let t = if method == "sendtoaddress" { Duration::from_secs(60) } else { Duration::from_secs(15) };
+        // Opening, creating or unlocking an older wallet can take minutes (rescan, key pool top-up).
+        let t = match method {
+            "loadwallet" | "createwallet" => Duration::from_secs(600),
+            "walletpassphrase" | "keypoolrefill" | "getnewaddress" | "sendtoaddress" => Duration::from_secs(120),
+            _ => Duration::from_secs(15),
+        };
         self.call_raw(method, params, wallet, t)
     }
 

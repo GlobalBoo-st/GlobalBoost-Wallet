@@ -2,6 +2,8 @@
 // Encrypt wallet / Change passphrase, plus lock, rescan and keypool refill).
 import { $, esc, int, ask, tip, modal, toast as toastFn, validWalletName } from '../util.js';
 import { isMock } from '../backend.js';
+import { unlockDialog, lockNow, unlockedFor } from '../unlock.js';
+import { withWait } from '../gwait.js';
 
 export default {
   mount(root, { store, invoke, toast, saveSettings }) {
@@ -21,6 +23,7 @@ export default {
             <button class="btn fixed" id="wl-backup">Backup wallet…</button>
             <button class="btn fixed" id="wl-encrypt">Encrypt wallet…</button>
             <button class="btn fixed" id="wl-pass">Change passphrase…</button>
+            <button class="btn fixed primary" id="wl-unlock">Unlock…</button>
             <button class="btn fixed" id="wl-lock">Lock now</button>
           </div>
           <hr class="divider">
@@ -47,10 +50,13 @@ export default {
       if (!el('wl-name')) return;
       el('wl-name').textContent = info?.walletname || active || '(default)';
       const enc = info && info.unlocked_until !== undefined;
-      el('wl-sec').innerHTML = info ? `<dl class="kv"><dt>Encryption</dt><dd>${enc ? (info.unlocked_until > Date.now() / 1000 ? '🔓 encrypted, unlocked' : '🔒 encrypted, locked') : '<span style="color:var(--warning)">⚠ not encrypted</span>'}</dd>
+      const left = unlockedFor(info);
+      el('wl-sec').innerHTML = info ? `<dl class="kv"><dt>Encryption</dt><dd>${enc ? (left > 0 ? `🔓 encrypted, unlocked for ${left >= 60 ? `${Math.round(left / 60)} more min` : `${left} more s`}` : '🔒 encrypted, locked') : '<span style="color:var(--warning)">⚠ not encrypted</span>'}</dd>
         <dt>Type</dt><dd>${info.descriptors ? 'descriptor wallet' : 'legacy wallet'}${info.private_keys_enabled === false ? ' · watch-only' : ''}</dd><dt>Transactions</dt><dd>${int(info.txcount)}</dd>
         ${info.keypoolsize != null ? `<dt>Key pool</dt><dd>${int(info.keypoolsize)}</dd>` : ''}${info.scanning ? `<dt>Scanning</dt><dd>${Math.round((info.scanning.progress || 0) * 100)}%</dd>` : ''}</dl>` : 'No wallet loaded.';
-      el('wl-encrypt').hidden = !!enc; el('wl-pass').hidden = !enc; el('wl-lock').hidden = !enc;
+      el('wl-encrypt').hidden = !!enc; el('wl-pass').hidden = !enc;
+      el('wl-unlock').hidden = !enc || left > 0; el('wl-lock').hidden = !enc || !(left > 0);
+      if (!enc && info && sessionStorage.getItem('gb-encrypt')) { sessionStorage.removeItem('gb-encrypt'); el('wl-encrypt').click(); }
     }
 
     el('wl-list').addEventListener('click', async (e) => {
@@ -68,7 +74,7 @@ export default {
           toast(`Renamed to “${name}”`, 'ok');
         }
         if (d.use != null) { await saveSettings({ wallet: d.use }); toast(`Using wallet “${d.use || 'default'}”`, 'ok'); }
-        if (d.open != null) { await rpc('loadwallet', [d.open]); await saveSettings({ wallet: d.open }); toast(`Opened “${d.open}”`, 'ok'); }
+        if (d.open != null) { await withWait(`Opening “${d.open || 'default'}”… an older wallet can take a few minutes`, rpc('loadwallet', [d.open])); await saveSettings({ wallet: d.open }); toast(`Opened “${d.open}”`, 'ok'); }
         if (d.close != null) {
           const ok = await ask({ title: `Close wallet “${d.close}”?`, body: 'Closing unloads the wallet from the node. You can open it again any time.', ok: 'Close wallet' });
           if (!ok) return;
@@ -164,7 +170,8 @@ export default {
       if (!r) return;
       try { await rpc('walletpassphrasechange', [r.cur, r.pass]); toast('Passphrase changed', 'ok'); } catch (e) { toast(String(e), 'error'); }
     });
-    el('wl-lock').addEventListener('click', async () => { try { await rpc('walletlock'); toast('Wallet locked', 'ok'); load(); } catch (e) { toast(String(e), 'error'); } });
+    el('wl-lock').addEventListener('click', async () => { if (await lockNow({ store, invoke })) load(); });
+    el('wl-unlock').addEventListener('click', async () => { if (await unlockDialog({ store, invoke }, { wallet: store.get().settings.wallet || '' })) load(); });
     el('wl-rescan').addEventListener('click', async () => {
       const r = await ask({ title: 'Rescan blockchain', body: 'Looks through the chain again for transactions that belong to this wallet. Useful after importing keys. This can take a long time.', ok: 'Rescan', input: { label: 'Start height (empty = from the beginning)' } });
       if (!r) return;
@@ -178,7 +185,7 @@ export default {
     load();
     // Reload when the node opens or closes wallets on its own (auto-load / auto-create).
     let seenKey = JSON.stringify(store.get().node?.loadedWallets || []);
-    const unsub = store.sub((st) => { const k = JSON.stringify(st.node?.loadedWallets || []); if (k !== seenKey) { seenKey = k; load(); } });
+    const unsub = store.sub((st) => { const wi = st.walletInfo, k = JSON.stringify([st.node?.loadedWallets || [], !wi ? '' : wi.unlocked_until === undefined ? 'plain' : unlockedFor(wi) > 0 ? 'open' : 'locked']); if (k !== seenKey) { seenKey = k; load(); } });
     this._cleanup = unsub;
   },
   unmount() { this._cleanup?.(); },
