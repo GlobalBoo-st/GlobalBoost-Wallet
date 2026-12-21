@@ -32,7 +32,7 @@ while kill -0 $pid 2>/dev/null; do
   bc="$(rpc getblockchaininfo || true)"; net="$(rpc getnetworkinfo || true)"
   blocks=$(jq -r '.result.blocks // empty' <<<"$bc" 2>/dev/null || true)
   headers=$(jq -r '.result.headers // empty' <<<"$bc" 2>/dev/null || true)
-  ibd=$(jq -r '.result.initialblockdownload // empty' <<<"$bc" 2>/dev/null || true)
+  ibd=$(jq -r '.result.initialblockdownload | tostring' <<<"$bc" 2>/dev/null || true)
   prog=$(jq -r '.result.verificationprogress // empty' <<<"$bc" 2>/dev/null || true)
   peers=$(jq -r '.result.connections // empty' <<<"$net" 2>/dev/null || true)
   mins=$(( ($(date +%s) - start) / 60 ))
