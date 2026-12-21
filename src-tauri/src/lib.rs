@@ -7,6 +7,7 @@
 //! allow-listed GlobalBoost hosts and the user's explorer URLs.
 
 mod applog;
+mod bootstrap;
 mod miner_rt;
 mod minerpack;
 mod node_rt;
@@ -54,7 +55,22 @@ impl AppState {
         Some(self.settings.lock().unwrap().wallet.clone()).filter(|w| !w.is_empty())
     }
     fn start_node(&self) -> Result<PathBuf, String> {
-        let args = self.settings.lock().unwrap().node.to_args();
+        let (args, chain, datadir) = {
+            let s = self.settings.lock().unwrap();
+            let (chain, datadir) = chain_and_datadir(&s);
+            (s.node.to_args(), chain, datadir)
+        };
+        // A build with a blockchain bootstrap fills a fresh mainnet data folder first,
+        // so the node only syncs what came after the snapshot. (No node lock held:
+        // node_status reports the progress meanwhile.)
+        if bootstrap::progress().is_some() {
+            return Err(
+                "The blockchain snapshot is still being unpacked; the node starts by itself when it's done.".into()
+            );
+        }
+        if chain == Chain::Main {
+            let _ = bootstrap::prepare(self.resource_dir.as_deref(), &datadir);
+        }
         self.node.lock().unwrap().start(self.resource_dir.as_deref(), &args)
     }
 }
@@ -715,6 +731,39 @@ static PHASE: Mutex<Option<(&'static str, std::time::Instant)>> = Mutex::new(Non
 async fn node_status(state: State<'_, AppState>) -> Result<NodeStatus, String> {
     let st = state.inner().clone();
     blocking(move || {
+        // Unpacking the bundled blockchain snapshot before the first start.
+        if let Some(p) = bootstrap::progress() {
+            let s = st.settings.lock().unwrap().clone();
+            let (_, datadir) = chain_and_datadir(&s);
+            let pct = if p.total > 0 { p.done as f64 * 100.0 / p.total as f64 } else { 0.0 };
+            return NodeStatus {
+                online: false,
+                managed: true,
+                chain: s.chain.clone(),
+                datadir: datadir.display().to_string(),
+                daemon_path: None,
+                error: None,
+                blockchain: json!({ "bootstrap": { "stage": p.stage, "done": p.done, "total": p.total, "height": p.height, "percent": pct } }),
+                network: Value::Null,
+                wallet: s.wallet.clone(),
+                loaded_wallets: Vec::new(),
+                wallet_note: None,
+                wallet_created: None,
+                starting: None,
+                running_elsewhere: false,
+                log: None,
+                phase: "bootstrap".into(),
+                detail: format!(
+                    "{} the blockchain snapshot (up to block {}): {:.0}%",
+                    if p.stage == "verify" { "Checking" } else { "Unpacking" },
+                    p.height,
+                    pct
+                ),
+                phase_secs: 0,
+                process: false,
+                port_open: false,
+            };
+        }
         // While the node is being stopped, node_stop holds the node lock: don't wait on it.
         if STOPPING.load(std::sync::atomic::Ordering::SeqCst) {
             let s = st.settings.lock().unwrap().clone();

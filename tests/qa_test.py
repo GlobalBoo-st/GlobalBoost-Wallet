@@ -268,6 +268,21 @@ with sync_playwright() as p:
     check(pg.evaluate("window.__gb.store.get().settings.miner.payoutAddress") == addr, "auto-mine reuses the reward address")
     pg.evaluate("window.__gb.invoke('miner_stop')"); pg.wait_for_timeout(300)
 
+    # ── bundled blockchain snapshot being unpacked before the first start ──
+    pg.evaluate("window.__gb.mock.node.bootstrap = { stage: 'unpack', done: 420, total: 1000, height: 612345, percent: 42 }")
+    pg.wait_for_function("document.querySelector('#sb-sync').textContent.includes('Unpacking')", timeout=8000)
+    pg.evaluate("document.querySelectorAll('.modal-back.show, #modal-back.show').forEach(m => m.querySelector('[data-x]')?.click())")
+    pg.evaluate("window.__gb.sync.suppress(false)"); pg.click("#sb-sync", force=True)
+    try: pg.wait_for_function("(document.querySelector('#sy-title')?.textContent || '').includes('Preparing')", timeout=6000)
+    except Exception: print("   sync box hidden:", pg.evaluate("document.querySelector('#sync-screen, .sync-screen')?.hidden"))
+    t = pg.evaluate("[document.querySelector('#sy-title')?.textContent || '', document.querySelector('#sy-stage')?.textContent || '', document.querySelector('#sy-steps')?.textContent || '']")
+    print("   sync screen:", t)
+    check("Preparing the blockchain" in t[0] and "Unpacking" in pg.inner_text("#sb-sync"), "status shows the snapshot being unpacked")
+    check("612,345" in t[1] and "Unpack the bundled blockchain snapshot" in t[2], "sync screen names the snapshot's block height")
+    pg.evaluate("window.__gb.sync.suppress(true); delete window.__gb.mock.node.bootstrap")
+    pg.wait_for_function("!document.querySelector('#sb-sync').textContent.includes('Unpacking')", timeout=8000)
+    check(True, "back to normal once unpacked")
+
     check(not errors, f"no page errors: {errors[:3]}")
     b.close()
 

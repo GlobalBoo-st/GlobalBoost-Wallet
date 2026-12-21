@@ -60,10 +60,11 @@ export function startSyncScreen({ store, toast, invoke }) {
     const S = (state, text, sub = '') => `<li class="${state}"><i></i><span>${text}${sub ? ` <em>${sub}</em>` : ''}</span></li>`;
     const st = (done, active) => (done ? 'done' : active ? 'now' : 'todo');
     return [
+      ...(ph.phase === 'bootstrap' ? [S(st(ph.phase !== 'bootstrap', ph.phase === 'bootstrap'), 'Unpack the bundled blockchain snapshot', ph.phase === 'bootstrap' && si?.pct != null ? fmtPct(si.pct) : '')] : []),
       S(st(found, ph.phase === 'checking' || ph.phase === 'launching'), 'Find or start globalboostd', found ? (n.managed ? 'started by this app' : 'already running') : ''),
       S(st(dbLoaded, ph.phase === 'starting'), 'Load the blockchain database', ph.phase === 'starting' ? esc(ph.detail) : ''),
       S(st(peers > 0 || ph.phase === 'ready', ph.phase === 'syncing' && !(peers > 0)), 'Connect to the GlobalBoost network', peers > 0 ? `${peers} peers` : si?.source === 'log' ? 'not visible without RPC access' : ''),
-      S(st(ph.phase === 'ready', ph.phase === 'syncing'), 'Download and verify new blocks', si?.pct != null && ph.phase !== 'ready' ? fmtPct(si.pct) : ''),
+      S(st(ph.phase === 'ready', ph.phase === 'syncing'), 'Download and verify new blocks', si?.pct != null && !['ready', 'bootstrap'].includes(ph.phase) ? fmtPct(si.pct) : ''),
       S(st(walletOpen, ph.phase === 'ready' && !walletOpen), 'Open your wallet', walletOpen ? esc(n.wallet || 'default') : n?.walletNote ? esc(n.walletNote) : ''),
     ].join('');
   }
@@ -91,12 +92,12 @@ export function startSyncScreen({ store, toast, invoke }) {
     box.dataset.tone = ph.tone;
     el('sy-kicker').textContent = `GlobalBoost node · ${ph.label}${ph.since}`;
     el('sy-title').textContent = ph.phase === 'syncing' && si?.pct > 99.9 ? 'Almost there' : ph.title;
-    el('sy-stage').textContent = ph.phase === 'syncing' && si ? si.stage : ph.detail;
+    el('sy-stage').textContent = (ph.phase === 'syncing' || ph.phase === 'bootstrap') && si ? si.stage : ph.detail;
     el('sy-steps').innerHTML = steps(n, ph, si);
 
     const pctKnown = si?.pct != null && ph.phase !== 'checking';
     el('sy-pct').textContent = pctKnown ? fmtPct(si.pct) : ph.tone === 'busy' ? '…' : '!';
-    el('sy-pct-l').textContent = pctKnown ? (ph.phase === 'syncing' ? 'synced' : 'last synced') : ph.label.toLowerCase();
+    el('sy-pct-l').textContent = ph.phase === 'bootstrap' ? 'unpacked' : pctKnown ? (ph.phase === 'syncing' ? 'synced' : 'last synced') : ph.label.toLowerCase();
     el('sy-bar').style.strokeDashoffset = String(C * (1 - (pctKnown ? si.pct : 6) / 100));
     box.classList.toggle('spin', !pctKnown && ph.tone === 'busy');
 
@@ -114,6 +115,7 @@ export function startSyncScreen({ store, toast, invoke }) {
     const slow = ph.phase === 'starting' && ph.secs > 120;
     el('sy-note').innerHTML = {
       checking: 'This takes a second.',
+      bootstrap: 'This installer came with a copy of the blockchain, so there is no need to download it all. It is checked against its fingerprint, unpacked once, and then the node only syncs the blocks made since the snapshot. This takes a few minutes.',
       stopping: 'The node is finishing its work and saving the blockchain database so it starts quickly next time. Please wait for it to finish.',
       launching: 'The node runs in the background (you\'ll see globalboostd in Task Manager). It usually answers within a minute.',
       starting: `globalboostd is running and getting ready. ${slow ? `It has been ${human(ph.secs)}: after an update or an unclean shutdown, verifying the database can take several minutes. Leave it running.` : 'This normally takes from a few seconds to a few minutes.'} The app connects automatically as soon as it answers.`,

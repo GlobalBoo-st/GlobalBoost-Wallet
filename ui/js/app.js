@@ -178,6 +178,7 @@ function renderChrome(s) {
   const fromLog = si?.source === 'log' ? ' <span class="muted">(read from node log)</span>' : '';
   const html = {
     checking: `<span class="warn">● ${esc(ph.detail)}</span>`,
+    bootstrap: `<span class="warn">● ${esc(ph.detail)}</span>`,
     launching: `<span class="warn">● Starting the node: ${esc(ph.detail)}${ph.since}</span>`,
     starting: `<span class="warn">● Node starting: ${esc(ph.detail)}${ph.since}</span>${si?.pct != null ? ` · last synced ${fmtPct(si.pct)}${blocksTxt}` : ''}`,
     syncing: `<span class="warn">Syncing ${fmtPct(si?.pct)}${blocksTxt}${si?.eta > 0 ? ` · ${esc(fmtEta(si))} left` : ''}</span>${fromLog}`,

@@ -1,0 +1,62 @@
+name: bootstrap
+
+# Syncs a GlobalBoost node on a GitHub runner and publishes a blockchain snapshot
+# (blocks + chainstate) to the rolling "bootstrap" pre-release. The wallet builds
+# then bundle it, so new installs only sync the blocks made after the snapshot.
+# The synced data directory is kept in the Actions cache, so later runs only
+# sync the newest blocks.
+on:
+  schedule:
+    - cron: "17 6 * * 1"   # every Monday
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/bootstrap.yml", "scripts/make-bootstrap.sh"]
+
+concurrency: { group: bootstrap, cancel-in-progress: false }
+
+jobs:
+  chain:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 345
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify globalboostd
+        run: ./scripts/fetch-vendor.sh
+      - name: Restore the synced chain from the last run
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.gbchain
+          key: chain-main-${{ github.run_id }}
+          restore-keys: chain-main-
+      - name: Sync the node and package the snapshot
+        id: make
+        continue-on-error: true
+        env:
+          GB_SYNC_BUDGET_MIN: "290"
+        run: |
+          export GB_CHAIN_DIR="$HOME/.gbchain"
+          du -sh "$GB_CHAIN_DIR" 2>/dev/null || echo "starting from an empty data directory"
+          ./scripts/make-bootstrap.sh vendor/daemon/globalboostd-x86_64-unknown-linux-gnu bootstrap-out
+      - name: Keep the synced chain for the next run
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.gbchain
+          key: chain-main-${{ github.run_id }}
+      - name: Publish the snapshot
+        if: steps.make.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          m=bootstrap-out/bootstrap.json
+          h=$(jq -r .height $m); d=$(date -u -d @"$(jq -r .time $m)" +%Y-%m-%d)
+          notes=$(printf 'Blockchain snapshot for GlobalBoost Wallet: blocks and chainstate up to **block %s** (%s).\n\nThe wallet builds marked "with-bootstrap" include it; on first start the app checks its SHA-256 (in `bootstrap.json`), unpacks it into a fresh data folder and then only syncs newer blocks. Wallet files are never included.\n\nSHA-256: `%s`' "$h" "$d" "$(jq -r .sha256 $m)")
+          gh release view bootstrap >/dev/null 2>&1 || gh release create bootstrap --prerelease --title "Blockchain bootstrap" --notes "$notes" --target "$GITHUB_SHA"
+          gh release upload bootstrap bootstrap-out/GlobalBoost-bootstrap.zip bootstrap-out/bootstrap.json --clobber
+          gh release edit bootstrap --title "Blockchain bootstrap (block $h, $d)" --notes "$notes" --prerelease
+      - name: Not synced yet
+        if: steps.make.outcome != 'success'
+        run: echo "::warning::The chain isn't fully synced yet; progress is cached. Run this workflow again to continue."

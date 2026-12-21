@@ -92,6 +92,23 @@ jobs:
         with:
           name: GlobalBoost-miner-package
           path: miner-pack/
+      - name: Get the blockchain snapshot (if one is published)
+        id: boot
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: echo "ready=$(./scripts/fetch-bootstrap.sh | tail -n1)" >> "$GITHUB_OUTPUT"
+      - name: Build the installer with the blockchain snapshot included
+        if: steps.boot.outputs.ready == 'yes'
+        shell: bash
+        run: |
+          npx tauri build --bundles nsis --config src-tauri/tauri.bootstrap.conf.json
+          cd target/release/bundle/nsis && for f in *-setup.exe; do mv "$f" "${f%-setup.exe}-with-bootstrap-setup.exe"; done; ls -la
+      - if: steps.boot.outputs.ready == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlobalBoost-windows-x64-with-bootstrap
+          path: target/release/bundle/nsis/*-with-bootstrap-setup.exe
+          compression-level: 0
 
   linux:
     needs: test
@@ -120,6 +137,21 @@ jobs:
           path: |
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage
+      - name: Get the blockchain snapshot (if one is published)
+        id: boot
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: echo "ready=$(./scripts/fetch-bootstrap.sh | tail -n1)" >> "$GITHUB_OUTPUT"
+      - name: Build the AppImage with the blockchain snapshot included
+        if: steps.boot.outputs.ready == 'yes'
+        run: |
+          npx tauri build --bundles appimage --config src-tauri/tauri.bootstrap.conf.json
+          cd target/release/bundle/appimage && for f in *.AppImage; do mv "$f" "${f%.AppImage}-with-bootstrap.AppImage"; done; ls -la
+      - if: steps.boot.outputs.ready == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlobalBoost-linux-x64-with-bootstrap
+          path: target/release/bundle/appimage/*-with-bootstrap.AppImage
+          compression-level: 0
 
   macos:
     needs: test
@@ -154,6 +186,23 @@ jobs:
         with:
           name: GlobalBoost-macos-${{ matrix.label }}
           path: target/release/bundle/dmg/*.dmg
+      - name: Get the blockchain snapshot (if one is published)
+        id: boot
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: echo "ready=$(./scripts/fetch-bootstrap.sh | tail -n1)" >> "$GITHUB_OUTPUT"
+      - name: Build the DMG with the blockchain snapshot included
+        if: steps.boot.outputs.ready == 'yes'
+        run: |
+          b="npx tauri build --bundles dmg --config src-tauri/tauri.bootstrap.conf.json"
+          rm -f target/release/bundle/dmg/*.dmg
+          $b || { echo "::warning::retrying the macOS bundle"; sleep 15; hdiutil info | grep -E '^/dev/disk' | awk '{print $1}' | xargs -n1 hdiutil detach -force 2>/dev/null; $b; }
+          cd target/release/bundle/dmg && for f in *.dmg; do mv "$f" "${f%.dmg}-with-bootstrap.dmg"; done; ls -la
+      - if: steps.boot.outputs.ready == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlobalBoost-macos-${{ matrix.label }}-with-bootstrap
+          path: target/release/bundle/dmg/*-with-bootstrap.dmg
+          compression-level: 0
 
   release:
     # The release tag is the app version in tauri.conf.json: bumping the version on

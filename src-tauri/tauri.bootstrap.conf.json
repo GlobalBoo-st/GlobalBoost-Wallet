@@ -1,0 +1,12 @@
+{
+  "bundle": {
+    "resources": {
+      "../vendor/bootstrap/": "bootstrap/"
+    },
+    "windows": {
+      "nsis": {
+        "compression": "none"
+      }
+    }
+  }
+}

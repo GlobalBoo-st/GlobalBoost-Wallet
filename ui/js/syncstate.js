@@ -25,6 +25,9 @@ function track(blocks, progress) {
  *   bps?:number, eta?:number}}
  */
 export function syncInfo(n) {
+  // Unpacking the bundled snapshot before the node's first start
+  const bs = n?.blockchain?.bootstrap;
+  if (bs) return { source: 'bootstrap', active: true, starting: true, pct: bs.percent ?? null, blocks: null, headers: null, tipTime: null, peers: null, stage: `${bs.stage === 'verify' ? 'Checking' : 'Unpacking'} the blockchain snapshot (up to block ${Number(bs.height).toLocaleString()}). After this the node only syncs newer blocks.` };
   if (!n) return { source: 'rpc', active: true, starting: true, pct: null, blocks: null, headers: null, tipTime: null, peers: null, stage: 'Looking for your GlobalBoost node…' };
   if (n.online && n.blockchain) {
     const bc = n.blockchain;
@@ -88,6 +91,7 @@ export function nodePhase(n) {
   const p = !n ? 'checking' : n.phase || (n.online ? 'ready' : n.starting ? 'starting' : n.runningElsewhere ? 'no_access' : 'stopped');
   const since = secs >= 20 ? ` · ${human(secs)}` : '';
   const M = {
+    bootstrap: { tone: 'busy', label: 'Unpacking', title: 'Preparing the blockchain', detail: n?.detail || 'Unpacking the bundled blockchain snapshot…' },
     checking: { tone: 'busy', label: 'Checking…', title: 'Looking for your GlobalBoost node', detail: 'Checking whether globalboostd is already running…' },
     launching: { tone: 'busy', label: 'Starting', title: 'Starting the GlobalBoost node', detail: n?.detail || 'Launching globalboostd…' },
     starting: { tone: 'busy', label: 'Starting', title: 'The node is starting up', detail: n?.detail || 'Starting up…' },
