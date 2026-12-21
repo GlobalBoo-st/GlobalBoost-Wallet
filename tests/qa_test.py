@@ -342,6 +342,36 @@ with sync_playwright() as p:
     pg.click("#wl-lock"); pg.wait_for_function("!document.querySelector('#wl-unlock').hidden", timeout=8000)
     check(True, "Lock now locks it again")
 
+    # ── switching wallets updates the Overview balance straight away ──
+    pg.evaluate("(async () => { const g = window.__gb; await g.invoke('rpc', { method: 'loadwallet', params: ['cold'] }); })()"); pg.wait_for_timeout(200)
+    def switch(w):
+        pg.evaluate(f"(async () => {{ const g = window.__gb; const n = {{ ...g.store.get().settings, wallet: '{w}' }}; await g.invoke('settings_set', {{ settings: n }}); g.store.set({{ settings: n }}); }})(); 0")
+    switch('main'); pg.evaluate("location.hash = 'overview'")
+    pg.wait_for_function("document.querySelector('#ov-total')?.textContent.includes('1,313')", timeout=10000)
+    switch('cold')
+    pg.wait_for_function("document.querySelector('#ov-total')?.textContent.startsWith('30')", timeout=4000)
+    check(True, "switching to another wallet shows its balance within moments")
+    switch('main')
+    pg.wait_for_function("document.querySelector('#ov-total')?.textContent.includes('1,313')", timeout=4000)
+    check(True, "switching back shows the first wallet's balance again")
+
+    # ── delete a wallet: are-you-sure, backup offer, type the name ──
+    pg.evaluate("location.hash = 'wallets'")
+    pg.wait_for_selector("[data-delete='cold']", timeout=8000)
+    check(pg.locator("[data-delete='']").count() == 0, "the default wallet has no Delete button")
+    pg.click("[data-delete='cold']"); pg.wait_for_selector(f"{top} #del-go")
+    t = pg.inner_text(top)
+    check("Are you sure?" in t and "lost for good" in t and "BSTY" in t and "deleted_wallets" in t, "the dialog warns, shows the balance and says where the files go")
+    check(pg.is_disabled(f"{top} #del-go"), "Delete stays disabled at first")
+    pg.check(f"{top} #del-ok"); pg.fill(f"{top} #del-name", "col")
+    check(pg.is_disabled(f"{top} #del-go"), "…and while the typed name doesn't match")
+    pg.fill(f"{top} #del-name", "cold")
+    check(not pg.is_disabled(f"{top} #del-go"), "enabled once ticked and the name matches")
+    pg.click(f"{top} #del-go")
+    pg.wait_for_function("!document.querySelector(\"[data-delete='cold']\")", timeout=8000)
+    check("cold" not in pg.evaluate("window.__gb.mock.wallet.dir"), "the wallet is gone from the list")
+    check(pg.evaluate("window.__gb.store.get().settings.wallet") == "main", "the active wallet is unchanged")
+
     check(not errors, f"no page errors: {errors[:3]}")
     b.close()
 

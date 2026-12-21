@@ -897,3 +897,12 @@ html.no-anim *, html.no-anim *::before, html.no-anim *::after { animation-durati
 .qs-exist { margin-top: 8px; }
 .qs-exist select { width: 100%; margin: 8px 0; }
 #sb-lock { cursor: pointer; }
+
+/* delete wallet */
+.btn.ghost.danger { border-color: transparent; color: var(--danger); }
+#wl-list .row-actions { flex-wrap: wrap; justify-content: flex-end; }
+.btn.ghost.danger:hover:not(:disabled) { border-color: var(--danger); }
+.del-warn { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); margin: 6px 0 10px; }
+.del-bal b { color: var(--danger); }
+.del-check { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0; cursor: pointer; }
+.del-check input { margin-top: 3px; }

@@ -43,7 +43,7 @@ export default {
         const names = [...new Set([...loaded, ...dir.wallets.map((w) => w.name)])];
         known = names;
         el('wl-list').innerHTML = names.length ? `<table class="data"><tbody>${names.map((n) => `<tr><td><b>${esc(n || '(default)')}</b> ${n === active || (!active && loaded[0] === n) ? '<span class="badge-soft ok">active</span>' : ''} ${loaded.includes(n) ? '<span class="badge-soft">open</span>' : '<span class="badge-soft warn">closed</span>'}</td>
-          <td><div class="row-actions">${n ? `<button class="btn ghost small" data-rename="${esc(n)}" title="Rename this wallet">Rename</button>` : ''}${loaded.includes(n) ? `<button class="btn ghost small" data-use="${esc(n)}">Use</button><button class="btn ghost small" data-close="${esc(n)}">Close</button>` : `<button class="btn ghost small" data-open="${esc(n)}">Open</button>`}</div></td></tr>`).join('')}</tbody></table>`
+          <td><div class="row-actions">${n ? `<button class="btn ghost small" data-rename="${esc(n)}" title="Rename this wallet">Rename</button>` : ''}${loaded.includes(n) ? `<button class="btn ghost small" data-use="${esc(n)}">Use</button><button class="btn ghost small" data-close="${esc(n)}">Close</button>` : `<button class="btn ghost small" data-open="${esc(n)}">Open</button>`}${n ? `<button class="btn ghost small danger" data-delete="${esc(n)}" title="Delete this wallet">Delete…</button>` : ''}</div></td></tr>`).join('')}</tbody></table>`
           : 'No wallets yet. Create one to get started.';
       } catch (e) { if (el('wl-list')) el('wl-list').textContent = String(e); }
       try { info = await rpc('getwalletinfo'); } catch { info = null; }
@@ -59,9 +59,48 @@ export default {
       if (!enc && info && sessionStorage.getItem('gb-encrypt')) { sessionStorage.removeItem('gb-encrypt'); el('wl-encrypt').click(); }
     }
 
+    // Delete: a real "are you sure", with the balance, a backup offer and the name typed out.
+    async function deleteWallet(name) {
+      const open = (store.get().node?.loadedWallets || []).includes(name);
+      let bal = null;
+      if (open) { try { const b = (await invoke('rpc', { method: 'getbalances', wallet: name })).mine; bal = b.trusted + b.untrusted_pending + b.immature; } catch { /* unknown */ } }
+      const isActive = (store.get().settings.wallet || '') === name;
+      const balLine = bal == null ? '<p class="muted">The balance isn\u2019t known because this wallet isn\u2019t open. Open it first to check.</p>'
+        : bal > 0 ? `<p class="del-bal">This wallet holds <b>${esc(bal.toLocaleString(undefined, { maximumFractionDigits: 8 }))} BSTY</b>.</p>` : '<p class="muted">This wallet holds no coins.</p>';
+      const r = await modal(`<h2>Delete wallet “${esc(name)}”?</h2>
+        <div class="del-warn" role="alert"><b>Are you sure?</b> Without a backup, the coins in this wallet are lost for good. Nobody, including GlobalBoost, can get them back.</div>
+        ${balLine}
+        <p>The wallet is closed and its files are moved to the <span class="mono">deleted_wallets</span> folder in your GlobalBoost data folder. The app and the node stop using it. To remove it completely, delete that folder yourself later.</p>
+        ${isActive ? '<p><button class="btn small" type="button" id="del-backup">Back up this wallet first…</button></p>' : '<p class="muted">To back it up first, cancel, click <b>Use</b> on this wallet, then <b>Backup wallet…</b></p>'}
+        <label class="del-check"><input type="checkbox" id="del-ok"> I have a backup of this wallet, or it holds no coins.</label>
+        <div class="field"><label for="del-name">Type <b>${esc(name)}</b> to confirm</label><input id="del-name" autocomplete="off" spellcheck="false"></div>
+        <div class="err" id="del-err" role="alert"></div>
+        <div class="actions"><button class="btn" data-x="0" autofocus>Cancel</button><button class="btn danger" data-x="1" id="del-go" disabled>Delete wallet</button></div>`,
+      { onMount: (box, close) => {
+        const ok = $('#del-ok', box), nm = $('#del-name', box), go = $('#del-go', box);
+        const check = () => { go.disabled = !(ok.checked && nm.value.trim() === name); };
+        ok.addEventListener('change', check); nm.addEventListener('input', check);
+        $('#del-backup', box)?.addEventListener('click', async () => {
+          try { const f = await invoke('wallet_backup'); if (f) { toast(`Backup saved: ${f}`, 'ok'); ok.checked = true; check(); } } catch (e) { $('#del-err', box).textContent = String(e); }
+        });
+        box.addEventListener('click', async (e) => {
+          const x = e.target.closest('[data-x]')?.dataset.x;
+          if (x === '0') close(null);
+          if (x !== '1' || go.disabled) return;
+          go.disabled = true; go.textContent = 'Deleting…';
+          try { close(await invoke('wallet_delete', { name, confirm: nm.value.trim() })); } catch (err) { $('#del-err', box).textContent = String(err); go.textContent = 'Delete wallet'; check(); }
+        });
+      } });
+      if (!r) return;
+      store.set({ settings: await invoke('settings_get') });
+      toast(`Wallet “${name}” deleted. Its files were moved to ${r.movedTo}`, 'ok');
+      load();
+    }
+
     el('wl-list').addEventListener('click', async (e) => {
       const d = e.target.dataset || {};
       try {
+        if (d.delete != null) { await deleteWallet(d.delete); return; }
         if (d.rename != null) {
           const r = await ask({ title: `Rename wallet “${d.rename}”`, body: 'The wallet is closed, its folder renamed, and it is opened again under the new name. Your coins and keys are not changed. Make a backup first if you haven\'t.', ok: 'Rename', input: { label: 'New name', value: d.rename } });
           if (!r) return;

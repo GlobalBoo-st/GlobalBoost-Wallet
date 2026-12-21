@@ -156,7 +156,17 @@ impl NodeEndpoint {
             "walletpassphrase" | "keypoolrefill" | "getnewaddress" | "sendtoaddress" => Duration::from_secs(120),
             _ => Duration::from_secs(15),
         };
-        self.call_raw(method, params, wallet, t)
+        let r = self.call_raw(method, params.clone(), wallet, t);
+        // With several wallets open, the default wallet (wallet.dat, name "") must be
+        // addressed as /wallet/ too, or the node refuses every wallet call.
+        if wallet.is_none() && rpc::is_wallet_method(method) {
+            if let Err(e) = &r {
+                if e.to_ui().contains("Wallet file not specified") {
+                    return self.call_raw(method, params, Some(""), t);
+                }
+            }
+        }
+        r
     }
 
     /// Cookie credentials for solo mining (passed to cpuminer, never to the UI).

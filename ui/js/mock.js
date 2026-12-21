@@ -73,6 +73,7 @@ export function createMock() {
   // Real-world addresses (public DNS / hosting ranges) so the peers map has something to show.
   const MOCK_PEERS = ['8.8.8.8:8226', '1.1.1.1:8226', '81.2.69.160:8226', '95.216.10.20:8226', '139.162.5.6:8226', '[2a01:4f8:c17:1::2]:8226', '177.0.10.10:8226', '51.15.20.30:8226', 'vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd.onion:8226', '192.168.1.20:8226', '185.0.3.4:8226', '8.8.4.4:8226'];
   const WALLET_RPC = new Set(['getbalances', 'listtransactions', 'getwalletinfo', 'getnewaddress', 'listreceivedbyaddress', 'listunspent', 'gettransaction', 'listlabels', 'getaddressesbylabel', 'send', 'sendtoaddress']);
+  let curWallet = null; // the wallet a UI call asked for (mock: only balances differ)
   function rpc(method, params) {
     if (!node.online) throw new Error('offline: could not connect to the node (is it running?)');
     if (Date.now() < (node.warmUntil || 0)) throw new Error('node error -28: Loading block index…');
@@ -104,7 +105,7 @@ export function createMock() {
       case 'walletpassphrasechange': if (params[0] === 'wrong') throw new Error('node error -14: Error: The wallet passphrase entered was incorrect.'); return null;
       case 'rescanblockchain': return { start_height: params[0] || 0, stop_height: node.blocks };
       case 'keypoolrefill': needUnlock(); return null;
-      case 'getbalances': return balances();
+      case 'getbalances': return !curWallet || curWallet === 'main' ? balances() : { mine: { trusted: 7.5 * curWallet.length, untrusted_pending: 0, immature: 0 } };
       case 'listtransactions': { const [, count = 10, skip = 0] = params; return txs.slice(skip, skip + count).reverse(); }
       case 'gettransaction': { const t = txs.find((x) => x.txid === params[0]); if (!t) throw new Error('node error -5: Invalid or non-wallet transaction id'); return { ...t, hex: '0200000001' + hex(120), 'bip125-replaceable': t.confirmations ? 'no' : 'yes', trusted: t.confirmations > 0 }; }
       case 'bumpfee': { needUnlock(); const t = txs.find((x) => x.txid === params[0]); const n2 = hex(64); if (t) t.txid = n2; return { txid: n2, origfee: 0.0000226, fee: 0.0000452 }; }
@@ -358,7 +359,7 @@ export function createMock() {
       return to;
     },
     price_ticker: async () => { if (!settings.display.showTicker) throw new Error('The price ticker is turned off in Settings → Display.'); await sleep(150); return priceTicker(); },
-    app_info: () => ({ version: '0.8.1', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: pack.installed ? 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner' : null, variants: pack.installed ? LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })) : [], autoVariant: pack.installed ? 'cpuminer-avx2-sha' : null, presets: PRESETS }),
+    app_info: () => ({ version: '0.8.2', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: pack.installed ? 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner' : null, variants: pack.installed ? LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })) : [], autoVariant: pack.installed ? 'cpuminer-avx2-sha' : null, presets: PRESETS }),
     settings_get: () => structuredClone(settings),
     settings_set: ({ settings: s }) => { const before = JSON.stringify(settings.schedule); Object.assign(settings, structuredClone(s)); if (JSON.stringify(settings.schedule) !== before) setTimeout(schedTick, 0); },
     node_status: () => node.bootstrap ? {
@@ -378,7 +379,15 @@ export function createMock() {
     })),
     node_start: async () => { if (node.external) throw new Error('A GlobalBoost node (globalboostd) is already running. The app will use it.'); if (node.online) return 'A node is already running; using it.'; await sleep(600 / speed); Object.assign(node, { online: true, managed: true, warmUntil: Date.now() + (node.warmMs || 0), startedAt: Date.now() / 1000 | 0, peers: 4 }); return 'Started globalboostd.exe'; },
     node_stop: async () => { if (m.running && m.cfg?.preset === 'solo') halt('stopped', '-- stopped --'); await sleep(500 / speed); Object.assign(node, { online: false, managed: false, peers: 0 }); auto.done = false; auto.up = 0; },
-    rpc: ({ method, params }) => rpc(method, params || []),
+    rpc: ({ method, params, wallet: w }) => { curWallet = w ?? settings.wallet; return rpc(method, params || []); },
+    wallet_delete: async ({ name, confirm }) => {
+      if (!name) throw new Error("The default wallet (wallet.dat in the data folder) can't be deleted here.");
+      if (confirm !== name) throw new Error("Type the wallet's name exactly to confirm.");
+      if (!wallet.dir.includes(name)) throw new Error(`Wallet “${name}” wasn't found in the wallets folder.`);
+      wallet.dir = wallet.dir.filter((x) => x !== name); wallet.wallets = wallet.wallets.filter((x) => x !== name);
+      if (settings.wallet === name) settings.wallet = wallet.wallets[0] || '';
+      return { movedTo: `C:\\Users\\you\\AppData\\Roaming\\GlobalBoost\\deleted_wallets\\${name}.deleted-1766329260`, active: settings.wallet };
+    },
     wallet_send: async ({ request: r }) => {
       for (const [i, rc] of r.recipients.entries()) {
         if (!ADDR.test(rc.address)) throw new Error(`Recipient ${i + 1}: not a valid GlobalBoost address.`);

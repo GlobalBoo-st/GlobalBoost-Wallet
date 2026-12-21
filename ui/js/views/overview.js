@@ -54,7 +54,15 @@ export default {
     root.querySelectorAll('[data-url]').forEach((c) => c.addEventListener('click', () => openLink(c.dataset.url)));
     el('ov-mine').addEventListener('keydown', (e) => { if (e.key === 'Enter') location.hash = 'mining'; });
 
-    let alive = true, total = null;
+    let alive = true, total = null, seq = 0;
+    const activeWallet = () => store.get().settings?.wallet ?? '';
+    // Blank the numbers (switching wallets, or no wallet answering) so an old balance never lingers.
+    const clearBalances = () => {
+      total = null;
+      el('ov-total').innerHTML = `—<small>${esc(unitLabel())}</small>`;
+      el('ov-avail').textContent = '—'; el('ov-pend').textContent = '—'; el('ov-imm').textContent = '—';
+      fiat();
+    };
     const fiat = () => {
       const t = store.get().price;
       el('ov-px').textContent = t?.lastUsd ? `BSTY ${usd(t.lastUsd)}` : 'Live BSTY price';
@@ -73,18 +81,22 @@ export default {
         return;
       }
       el('ov-banner').classList.remove('show');
+      const w = activeWallet(), my = ++seq;
+      const wallet = w || undefined; // named wallet: ask it directly; default: the backend finds it
       const [bal, txs, mi] = await Promise.allSettled([
-        invoke('rpc', { method: 'getbalances' }),
-        invoke('rpc', { method: 'listtransactions', params: ['*', 8, 0] }),
+        invoke('rpc', { method: 'getbalances', wallet }),
+        invoke('rpc', { method: 'listtransactions', params: ['*', 8, 0], wallet }),
         invoke('rpc', { method: 'getmininginfo' }),
       ]);
-      if (!alive) return;
+      if (!alive || my !== seq) return; // a newer refresh is on its way
+      if (activeWallet() !== w) { refresh(); return; } // switched while asking: ask again
       if (bal.status === 'fulfilled') {
         const b = bal.value.mine;
         el('ov-total').innerHTML = `${esc(bsty(b.trusted + b.untrusted_pending + b.immature, { unit: false }))}<small>${esc(unitLabel())}</small>`;
         total = b.trusted + b.untrusted_pending + b.immature; fiat();
         el('ov-avail').textContent = bsty(b.trusted); el('ov-pend').textContent = bsty(b.untrusted_pending); el('ov-imm').textContent = bsty(b.immature);
       } else {
+        clearBalances();
         const note = store.get().node?.walletNote;
         const loading = note && note.startsWith('Loading');
         el('ov-msg').innerHTML = loading ? esc(note)
@@ -116,7 +128,12 @@ export default {
       el('ov-m-rate').textContent = m.running ? formatRate(m.hashrate) : m.state === 'paused' ? 'Paused' : 'Idle';
       el('ov-m-f').textContent = m.running || m.state === 'paused' ? `${int(m.accepted)} accepted · ${m.stale}/${m.rejected} stale/rej` : 'Open Mining to start';
     };
-    const unsub = store.sub((s) => { render(s); fiat(); });
+    let lastWallet = activeWallet();
+    const unsub = store.sub((s) => {
+      render(s); fiat();
+      const w = s.settings?.wallet ?? '';
+      if (w !== lastWallet) { lastWallet = w; clearBalances(); el('ov-tx').innerHTML = ''; refresh(); }
+    });
     render(store.get());
     refresh();
     const iv = setInterval(() => document.visibilityState === 'visible' && refresh(), 5000);

@@ -1266,6 +1266,73 @@ async fn wallet_scan(state: State<'_, AppState>) -> Result<Value, String> {
     .await?
 }
 
+/// Delete a wallet: close it, then move its folder out of the wallets folder into
+/// `deleted_wallets/` (so the node no longer sees it, but a mistake can still be undone
+/// by moving it back). `confirm` must repeat the wallet's name.
+#[tauri::command]
+async fn wallet_delete(state: State<'_, AppState>, name: String, confirm: String) -> Result<Value, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        struct Renaming;
+        impl Drop for Renaming {
+            fn drop(&mut self) {
+                RENAMING.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        if name.is_empty() {
+            return Err("The default wallet (wallet.dat in the data folder) can't be deleted here. Close the app and the node, then move the file yourself.".into());
+        }
+        if confirm.trim() != name {
+            return Err("Type the wallet's name exactly to confirm.".into());
+        }
+        let ep = st.endpoint();
+        let on_disk = ep.call("listwalletdir", json!([]), None).map(|v| names(&v, Some("wallets"))).map_err(|e| e.to_ui())?;
+        if !on_disk.contains(&name) {
+            return Err(format!("Wallet “{name}” wasn't found in the wallets folder."));
+        }
+        let dir = wallets_dir(&ep);
+        let src = dir.join(&name);
+        if !src.exists() {
+            return Err(format!("Couldn't find “{name}” at {}. Wallets kept elsewhere (-walletdir) must be removed by hand.", src.display()));
+        }
+        RENAMING.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _renaming = Renaming;
+        let loaded = ep.call("listwallets", json!([]), None).map(|v| names(&v, None)).unwrap_or_default();
+        if loaded.contains(&name) {
+            ep.call("unloadwallet", json!([name, false]), Some(&name)).map_err(|e| e.to_ui())?;
+        }
+        let chain_dir = gbcore::rpc::cookie_path(&ep.datadir, ep.chain).parent().map(PathBuf::from).unwrap_or(dir.clone());
+        let bin = chain_dir.join("deleted_wallets");
+        std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let dst = bin.join(format!("{name}.deleted-{stamp}"));
+        // The node may hold the files for a moment after unloading (Windows).
+        let mut moved = Err(std::io::Error::other("not tried"));
+        for _ in 0..20 {
+            moved = std::fs::rename(&src, &dst);
+            if moved.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        if let Err(e) = moved {
+            if loaded.contains(&name) {
+                let _ = ep.call_raw("loadwallet", json!([name, true]), None, Duration::from_secs(600));
+            }
+            return Err(format!("Couldn't move the wallet's files ({e}). Nothing was deleted."));
+        }
+        applog::log(format!("wallet {name:?} deleted: moved to {}", dst.display()));
+        // pick another open wallet, if any
+        let left: Vec<String> = loaded.into_iter().filter(|w| *w != name).collect();
+        let active_was = st.settings.lock().unwrap().wallet.clone();
+        if active_was == name {
+            set_active_wallet(&st, left.first().map(String::as_str).unwrap_or(""));
+        }
+        Ok(json!({ "movedTo": dst.display().to_string(), "active": st.settings.lock().unwrap().wallet.clone() }))
+    })
+    .await?
+}
+
 /// Bring an older `wallet.dat` from the data folder into the wallets folder as a named
 /// wallet (a copy: the original stays where it is) and open it.
 #[tauri::command]
@@ -2083,6 +2150,7 @@ pub fn run() {
             wallet_rename,
             wallet_scan,
             wallet_import_orphan,
+            wallet_delete,
             app_log,
             diagnostics,
             node_force_restart,
