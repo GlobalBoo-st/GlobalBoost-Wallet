@@ -148,7 +148,7 @@ jobs:
         run: |
           npm i --no-save world-atlas@2 world-countries@5
           node scripts/build-geo.mjs
-      - name: Build (retried once: hdiutil on macOS runners is sometimes busy)
+      - name: Build (retried once, as hdiutil on macOS runners is sometimes busy)
         run: npx tauri build || { echo "::warning::retrying the macOS bundle"; sleep 15; hdiutil info | grep -E '^/dev/disk' | awk '{print $1}' | xargs -n1 hdiutil detach -force 2>/dev/null; npx tauri build; }
       - uses: actions/upload-artifact@v4
         with:
