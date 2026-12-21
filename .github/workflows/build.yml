@@ -180,8 +180,8 @@ jobs:
         run: |
           npm i --no-save world-atlas@2 world-countries@5
           node scripts/build-geo.mjs
-      - name: Build (retried once, as hdiutil on macOS runners is sometimes busy)
-        run: npx tauri build || { echo "::warning::retrying the macOS bundle"; sleep 15; hdiutil info | grep -E '^/dev/disk' | awk '{print $1}' | xargs -n1 hdiutil detach -force 2>/dev/null; npx tauri build; }
+      - name: Build (retried, as hdiutil on macOS runners is sometimes busy)
+        run: ./scripts/macos-bundle.sh
       - uses: actions/upload-artifact@v4
         with:
           name: GlobalBoost-macos-${{ matrix.label }}
@@ -193,9 +193,8 @@ jobs:
       - name: Build the DMG with the blockchain snapshot included
         if: steps.boot.outputs.ready == 'yes'
         run: |
-          b="npx tauri build --bundles dmg --config src-tauri/tauri.bootstrap.conf.json"
           rm -f target/release/bundle/dmg/*.dmg
-          $b || { echo "::warning::retrying the macOS bundle"; sleep 15; hdiutil info | grep -E '^/dev/disk' | awk '{print $1}' | xargs -n1 hdiutil detach -force 2>/dev/null; $b; }
+          ./scripts/macos-bundle.sh --bundles dmg --config src-tauri/tauri.bootstrap.conf.json
           cd target/release/bundle/dmg && for f in *.dmg; do mv "$f" "${f%.dmg}-with-bootstrap.dmg"; done; ls -la
       - if: steps.boot.outputs.ready == 'yes'
         uses: actions/upload-artifact@v4
