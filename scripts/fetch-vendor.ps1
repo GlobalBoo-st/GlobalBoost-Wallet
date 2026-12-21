@@ -14,6 +14,10 @@ param(
 $ErrorActionPreference = "Stop"
 $CPUMINER_SHA = "caf59deb12831e40475c5245a76bf42f9ba2ff620065be5386b80ec55c998e9c"  # official cpuminer-opt-26.1-windows.zip
 $SETUP_SHA    = "142d6fc24ec4409d3b58ff47c884215747d7aaeb52a557cb22a08e4b1eab42cd"  # official globalboost-25.0.0-win64-setup.exe
+# Fallback when the official download is unavailable: our own 0.6.0 installer, which
+# carries the same globalboostd.exe (taken from the verified official installer above).
+$MIRROR_URL   = "https://github.com/GlobalBoo-st/GlobalBoost-Wallet/releases/download/v0.6.0/GlobalBoost_0.6.0_x64-setup.exe"
+$MIRROR_SHA   = "c915d8ed97af61659e6c8c72f68f12a2d33cd3236a1ab3fe81efeab01c8f652a"
 $root = Split-Path -Parent $PSScriptRoot
 $tmp = Join-Path $env:TEMP ("gb-vendor-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -46,12 +50,21 @@ foreach ($d in "libcurl-4.dll","libgcc_s_seh-1.dll","libstdc++-6.dll","libwinpth
 }
 
 # globalboostd from the NSIS installer
-$setup = Get-Verified $SetupExe $SetupUrl $SETUP_SHA "globalboost-25.0.0-win64-setup.exe"
 $dae = Join-Path $root "vendor\daemon"
 Get-ChildItem $dae -Exclude README.txt -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
-& $z7 e $setup "-o$dae" -r "globalboostd.exe" -y | Out-Null
-& $z7 e $setup "-o$(Join-Path $root 'vendor\licenses')" -r "COPYING.txt" -y | Out-Null
+try {
+  $setup = Get-Verified $SetupExe $SetupUrl $SETUP_SHA "globalboost-25.0.0-win64-setup.exe"
+  & $z7 e $setup "-o$dae" -r "globalboostd.exe" -y | Out-Null
+  & $z7 e $setup "-o$(Join-Path $root 'vendor\licenses')" -r "COPYING.txt" -y | Out-Null
+} catch {
+  if ($SetupExe) { throw }
+  Write-Warning "Official GlobalBoost Core download unavailable ($($_.Exception.Message)); using globalboostd.exe from GlobalBoost Wallet 0.6.0."
+  $mirror = Get-Verified "" $MIRROR_URL $MIRROR_SHA "GlobalBoost_0.6.0_x64-setup.exe"
+  & $z7 e $mirror "-o$dae" -r "globalboostd.exe" -y | Out-Null
+  & $z7 e $mirror "-o$(Join-Path $root 'vendor\licenses')" -r "COPYING.txt" -y | Out-Null
+}
 if (-not (Test-Path (Join-Path $dae "globalboostd.exe"))) { throw "globalboostd.exe not found inside the installer" }
+Write-Host ("globalboostd.exe SHA-256 " + (Get-FileHash -Algorithm SHA256 (Join-Path $dae "globalboostd.exe")).Hash.ToLower())
 
 Remove-Item -Recurse -Force $tmp
 Write-Host "vendor\ ready:"
