@@ -10,8 +10,8 @@ export default {
   mount(root, { store, invoke, toast, saveSettings, applyPrefs }) {
     let tab = 'main';
     root.innerHTML = `
-      <div class="page-head"><div><h1>Settings</h1><div class="sub">everything from GlobalBoost-Qt's Options, plus this app's extras</div></div><div class="grow"></div>
-        <button class="btn ghost" id="st-reset">Reset options</button><button class="btn primary" id="st-save">Save</button></div>
+      <div class="page-head sticky-head"><div><h1>Settings</h1><div class="sub">app, wallet and network preferences</div></div><div class="ph-actions"><span class="dirty-note" id="st-dirty" hidden>Unsaved changes</span>
+        <button class="btn ghost" id="st-reset">Reset options</button><button class="btn primary" id="st-save">Save</button></div></div>
       <div class="banner" id="st-banner"><div class="msg" id="st-msg"></div></div>
       <div class="tabs" role="tablist">${TABS.map(([id, l]) => `<button role="tab" data-tab="${id}" aria-selected="${id === tab}">${l}</button>`).join('')}</div>
       <form id="st-form" class="card pad" novalidate></form>`;
@@ -54,7 +54,7 @@ export default {
         ${chk('o-psbt', 'Enable PSBT controls', wo.psbtControls, 'Adds “Create unsigned (PSBT)” to Send, for offline signing and multisig.')}
         ${chk('o-rbf', 'Allow fee bumping by default (Replace-By-Fee)', n.walletRbf)}
         <div class="field"><label for="o-target">Default confirmation target</label><select id="o-target">${[2, 6, 12, 24, 144, 1008].map((b) => `<option value="${b}" ${wo.confTarget === b ? 'selected' : ''}>${b} blocks</option>`).join('')}</select></div>
-        <div class="field"><label for="o-unlock">Unlock duration for one-off actions (seconds)</label><input id="o-unlock" class="mono" type="number" min="10" max="600" value="${wo.unlockSeconds}"></div>
+        <div class="field"><label for="o-unlock">Keep the wallet unlocked after a send for (seconds)</label><input id="o-unlock" class="mono" type="number" min="10" max="600" value="${wo.unlockSeconds}"></div>
         ${chk('o-autocreate', 'Create a wallet automatically if none exists', wo.autoCreate !== false, 'When the node starts and there is no wallet at all, one is created and opened for you.')}
         ${fld('o-defname', 'Name for new wallets', wo.defaultName ?? 'BSTY_Wallet', 'Used for the automatic wallet and suggested in Create wallet. Rename existing wallets on the Wallets page.', 'maxlength="64"')}
         ${fld('o-signer', 'External signer script (HWI)', n.signer, 'Full path to hwi.exe to use a hardware wallet. Restart the node after changing.', 'class="mono" placeholder="C:\\\\tools\\\\hwi.exe"')}
@@ -131,6 +131,11 @@ export default {
       const t = e.target.dataset?.tab; if (!t) return;
       collect(); tab = t; root.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === t))); draw();
     });
+    // tell people when there's something to save (Save stays in view at the top)
+    // root is shared by every page: listen only while Settings is shown
+    const markDirty = (e) => { const d = el('st-dirty'); if (!d) { root.removeEventListener('input', markDirty); root.removeEventListener('change', markDirty); return; } if (!e.target.closest('.page-head')) d.hidden = false; };
+    root.addEventListener('input', markDirty);
+    root.addEventListener('change', markDirty);
     el('st-save').addEventListener('click', async () => {
       collect();
       const errs = validate();
@@ -143,6 +148,7 @@ export default {
         await saveSettings(merged(store.get().settings, changes()));
         if (autostartChanged && !isMock) await invoke('set_autostart', { enable: draft.window.startOnLogin });
         draft = structuredClone(store.get().settings); base = structuredClone(draft);
+        el('st-dirty').hidden = true;
         toast(nodeChanged ? 'Saved. Restart the node (Node page) to apply node options.' : 'Settings saved', 'ok');
       } catch (e) { toast(String(e), 'error'); }
     });

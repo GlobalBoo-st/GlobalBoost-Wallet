@@ -48,6 +48,7 @@ export default {
         <button class="btn warn" id="pause">Pause</button>
         <button class="btn primary" id="start" style="min-width:128px">Start mining</button>
       </div>
+      <div class="sch-info" id="sch-info" hidden><span class="sch-info-ic" aria-hidden="true">🗓</span><span id="sch-info-txt" role="status" aria-live="polite"></span><span class="grow"></span><button class="btn small" id="sch-info-resume" hidden>Resume schedule</button><a class="btn ghost small" href="#schedule">Open schedule</a></div>
       <div class="banner" id="banner"><div class="msg" id="banner-msg"></div><button class="btn ghost small" id="banner-x" aria-label="Dismiss">✕</button></div>
       <section class="card minerpack" id="mpk" hidden aria-labelledby="mpk-h">
         <div class="mpk-main">
@@ -83,12 +84,28 @@ export default {
         </details>
       </section>
       <div class="steps" id="steps">
-        <div class="step" data-s="1"><span class="n">1</span><div><b>Choose a pool</b>A pool combines many miners so you're paid regularly.</div></div>
-        <div class="step" data-s="2"><span class="n">2</span><div><b>Payout address</b>Where your BSTY goes. Click <i>From wallet</i>.</div></div>
-        <div class="step" data-s="3"><span class="n">3</span><div><b>CPU threads</b>More threads, more hashes. Leave one free for normal use.</div></div>
-        <div class="step" data-s="4"><span class="n">4</span><div><b>Start</b>Press <i>Start mining</i>. You'll hear a chime when a reward arrives.</div></div>
+        <div class="step" data-s="1" title="A pool combines many miners so you&#39;re paid regularly."><span class="n">1</span><div><b>Choose a pool</b>A pool combines many miners so you're paid regularly.</div></div>
+        <div class="step" data-s="2" title="Where your BSTY goes. Click From wallet."><span class="n">2</span><div><b>Payout address</b>Where your BSTY goes. Click <i>From wallet</i>.</div></div>
+        <div class="step" data-s="3" title="More threads, more hashes. Leave one free for normal use."><span class="n">3</span><div><b>CPU threads</b>More threads, more hashes. Leave one free for normal use.</div></div>
+        <div class="step" data-s="4" title="Press Start mining. You&#39;ll hear a chime when a reward arrives."><span class="n">4</span><div><b>Start</b>Press <i>Start mining</i>. You'll hear a chime when a reward arrives.</div></div>
       </div>
       <div class="card art-hero art-chip mine-hero explain" id="explain"><span class="icon" id="ex-icon" style="font-size:30px"></span><div class="txt"><b id="ex-title"></b><span id="ex-text"></span></div></div>
+      <section class="card thr" id="thr" aria-labelledby="thr-h">
+        <div class="thr-head">
+          <div><h2 id="thr-h">CPU power</h2><div class="muted small" id="thr-note"></div></div>
+          <div class="thr-val"><b id="thr-n">1</b><span> of ${info.cores} threads</span><span class="thr-est" id="thr-est" title="Estimate from your last measured hashrate"></span></div>
+        </div>
+        <div class="thr-row">
+          <button type="button" class="btn ghost thr-step" id="thr-minus" aria-label="One thread less">−</button>
+          <div class="thr-track">
+            <input type="range" id="thr-range" min="1" max="${info.cores}" step="1" aria-label="CPU threads for mining" aria-describedby="thr-note">
+            <div class="thr-ticks" aria-hidden="true">${Array.from({ length: info.cores }, (_, i) => `<i style="left:${info.cores > 1 ? (i / (info.cores - 1)) * 100 : 50}%"></i>`).join('')}</div>
+            <div class="thr-labels"><button type="button" data-thr="1" title="1 thread">Light</button><button type="button" data-thr="${Math.ceil(info.cores / 2)}" title="${Math.ceil(info.cores / 2)} threads">Balanced</button><button type="button" data-thr="${info.cores}" title="${info.cores} threads">Full power</button></div>
+          </div>
+          <button type="button" class="btn ghost thr-step" id="thr-plus" aria-label="One thread more">+</button>
+        </div>
+        <div class="thr-status" id="thr-status" role="status" aria-live="polite"></div>
+      </section>
       <div class="mining">
         <div class="grid" style="gap:12px">
           <div class="stage" id="stage"><canvas id="stage-canvas" aria-label="Mining state animation" role="img"></canvas><button type="button" class="fs" id="stage-fs" title="Full screen (Esc to leave)">⛶ Full screen</button></div>
@@ -103,13 +120,14 @@ export default {
           <div class="card pad odds" id="odds">Network stats load when the node is online.</div>
         </div>
         <form class="card pad config" id="cfg" autocomplete="off" novalidate>
-          <div class="section-label">Configuration<span class="grow"></span><span class="hint" id="lock-hint" hidden>stop to edit</span></div>
-          <div class="field"><label for="preset">Pool / work source${tip("zpool pays out in BSTY automatically. Mining-Dutch needs an account. Solo mines against your own node: big rewards, but rare.")}</label>
+          <div class="section-label">Configuration<span class="grow"></span><span class="hint" id="lock-hint" hidden>stop mining to change the pool or address</span></div>
+          <div class="field"><label for="preset">Mining pool${tip("zpool pays out in BSTY automatically. Mining-Dutch needs an account. Solo mines against your own node: big rewards, but rare.")}</label>
             <select id="preset">${info.presets.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
             <div class="hint" id="preset-hint"></div></div>
           <div class="field" data-f="url"><label for="url">Pool / RPC URL${tip("Filled in by the pool choice. Only change it for a custom pool.")}</label><input id="url" class="mono" type="text" spellcheck="false"><div class="err"></div></div>
           <div class="field" data-f="address"><label for="address">Payout address${tip("A BSTY address in your wallet. From wallet creates a fresh one labelled “Mining payout”.")}</label>
             <div class="row"><input id="address" class="mono" type="text" spellcheck="false"><button type="button" class="btn ghost fixed" id="from-wallet" title="Create a new receiving address labelled “Mining payout”">From wallet</button></div>
+            <button type="button" class="linkish small" id="pool-bal" hidden>Check my pool balance ↗</button>
             <div class="err"></div></div>
           <div class="row">
             <div class="field" data-f="login"><label for="login">Login${tip("Your pool username, e.g. account.worker. zpool uses your payout address instead.")}</label><input id="login" class="mono" type="text" spellcheck="false"><div class="err"></div></div>
@@ -119,7 +137,7 @@ export default {
           <div class="section-label" style="margin:4px 0 0">Engine</div>
           <div class="row">
             <div class="field" data-f="algo"><label for="algo">Algorithm${tip("GlobalBoost uses yescrypt. Leave as is.")}</label><input id="algo" class="mono" type="text" list="algos" spellcheck="false"><datalist id="algos"><option value="yescrypt"></datalist><div class="err"></div></div>
-            <div class="field" data-f="threads"><label for="threads">CPU threads <span class="muted">of ${info.cores}</span>${tip("More threads, more hashrate, but your PC gets busier and warmer. The default leaves one thread free.")}</label><input id="threads" class="mono" type="number" min="1" max="${info.cores}"><div class="err"></div></div>
+            <div class="field" data-f="threads"><label for="threads">CPU threads <span class="muted">of ${info.cores}</span>${tip("More threads, more hashrate, but your PC gets busier and warmer. The default leaves one thread free.")}</label><input id="threads" class="mono" type="number" min="1" max="${info.cores}"><div class="hint">Or drag <b>CPU power</b> above, also while mining.</div><div class="err"></div></div>
           </div>
           <div class="field" data-f="binary"><label for="binary">Miner build${tip("Auto is recommended. Greyed-out builds need CPU features your processor lacks.")}</label><select id="binary" class="mono"></select><div class="err"></div></div>
           <div class="cpu-info">CPU  ${esc(info.cpuBrand || 'unknown')}\n     ${esc(info.cpuSummary)}</div>
@@ -180,6 +198,7 @@ export default {
       el('preset').value = form.preset; el('url').value = form.url; el('address').value = form.payoutAddress;
       el('login').value = form.login; el('password').value = form.password; el('algo').value = form.algo;
       el('threads').value = form.threads; el('extra').value = form.extraArgs; el('lowprio').checked = form.lowPriority;
+      setTimeout(() => syncSlider?.(), 0);
       el('anim').checked = settings.display?.animations !== false;
       el('chime').checked = settings.display?.soundOnReward !== false;
       applyPreset(false);
@@ -250,7 +269,78 @@ export default {
       el(id).addEventListener('input', () => { validateSoon(); saveSettings(); render(store.get()); });
       el(id).addEventListener('blur', () => { touched.add(f); validate(); });
     }
-    el('threads').addEventListener('input', () => stage.setThreads(parseInt(el('threads').value, 10) || 1));
+    el('threads').addEventListener('input', () => { stage.setThreads(parseInt(el('threads').value, 10) || 1); syncSlider(); });
+
+    // ── is the schedule in charge? say so, with what happens next ──
+    const clockIn = (min) => new Date(Date.now() + min * 60000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    let schStatus = null;
+    const drawSchedule = () => {
+      const s = schStatus, box = el('sch-info');
+      if (!box) return;
+      if (!s?.enabled) { box.hidden = true; return; }
+      box.hidden = false;
+      const next = s.nextInMin != null ? (s.nextThreads ? `${s.nextThreads} thread${s.nextThreads === 1 ? '' : 's'} from ${clockIn(s.nextInMin)}` : `off from ${clockIn(s.nextInMin)}`) : '';
+      let t;
+      if (s.lastError) t = `The schedule couldn\u2019t start the miner: ${esc(s.lastError)}`;
+      else if (s.overridden) t = `You took over from the schedule. It takes charge again ${s.nextInMin != null ? `at ${clockIn(s.nextInMin)}` : 'when you press Resume schedule'}.`;
+      else if (s.threads > 0) t = `Your schedule is running the miner${s.windowName ? ` (<b>${esc(s.windowName)}</b>)` : ''} with ${s.threads} thread${s.threads === 1 ? '' : 's'}${s.nextInMin != null ? ` until ${clockIn(s.nextInMin)}` : ''}.${next ? ` Next: ${next}.` : ''} Changing threads or pressing Stop takes over ${s.nextInMin != null ? 'until then' : 'until you press Resume schedule'}.`;
+      else t = `Your schedule keeps the miner off right now.${next ? ` Next: ${next}.` : ''}`;
+      el('sch-info-txt').innerHTML = t;
+      box.dataset.kind = s.lastError ? 'error' : s.overridden ? 'override' : 'on';
+      el('sch-info-resume').hidden = !s.overridden && !s.lastError;
+    };
+    const pollSchedule = () => invoke('schedule_status').then((s) => { schStatus = s; drawSchedule(); }).catch(() => {});
+    pollSchedule();
+    const schTimer = setInterval(() => { if (!el('sch-info')) { clearInterval(schTimer); return; } pollSchedule(); }, 3000);
+    el('sch-info-resume').addEventListener('click', async () => { try { await invoke('schedule_resume'); toast('The schedule is in charge again', 'ok'); pollSchedule(); } catch (e) { toast(String(e), 'error'); } });
+
+    // hashrate per thread from the last real measurement, for the slider's estimate
+    const lastPerThread = () => { try { return +localStorage.getItem('gb-hps-thread') || 0; } catch { return 0; } };
+    // ── CPU power slider: drag to raise or lower the threads, also while mining ──
+    const cores = info.cores || 1;
+    const thrDesc = (n) => {
+      const free = cores - n;
+      if (n >= cores) return 'All threads: fastest, but your computer may feel slow and run warm.';
+      if (n / cores >= 0.75) return `Strong: leaves ${free} thread${free === 1 ? '' : 's'} free, so your computer stays usable.`;
+      if (n / cores >= 0.4) return `Balanced: about half your CPU, leaving ${free} threads for everything else.`;
+      return 'Light: barely noticeable while you work. Good for daytime.';
+    };
+    const paintSlider = (n) => {
+      const r = el('thr-range');
+      r.value = n; el('thr-n').textContent = n;
+      r.setAttribute('aria-valuetext', `${n} of ${cores} threads`);
+      r.style.setProperty('--fill', `${cores > 1 ? ((n - 1) / (cores - 1)) * 100 : 100}%`);
+      el('thr').dataset.level = n >= cores && cores > 1 ? 'max' : n / cores >= 0.4 ? 'mid' : 'low';
+      const per = lastPerThread();
+      el('thr-est').textContent = per ? `≈ ${formatRate(per * n)}` : '';
+      el('thr-note').textContent = thrDesc(n);
+      el('thr-minus').disabled = n <= 1; el('thr-plus').disabled = n >= cores;
+    };
+    function syncSlider() { const v = parseInt(el('threads').value, 10); paintSlider(Math.min(cores, Math.max(1, v || Math.max(1, cores - 1)))); }
+    let applying = 0, applyTimer = 0;
+    const applyThreads = async (n) => {
+      el('threads').value = n; form.threads = n; stage.setThreads(n); validateSoon();
+      const m = store.get().miner;
+      const live = m.running || m.state === 'paused';
+      applyTimer = 0;
+      if (!live) { saveSettings(); el('thr-status').textContent = ''; return; }
+      if ((m.threadsTotal || 0) === n) { el('thr-status').textContent = ''; return; }
+      const my = ++applying;
+      applyTimer = 0;
+      el('thr-status').textContent = `Restarting the miner with ${n} thread${n === 1 ? '' : 's'}…`;
+      try {
+        await invoke('miner_set_threads', { threads: n });
+        if (my === applying) el('thr-status').textContent = `Now mining with ${n} thread${n === 1 ? '' : 's'}.`;
+        setTimeout(() => { if (my === applying && alive) el('thr-status').textContent = ''; }, 4000);
+      } catch (e) { if (my === applying) el('thr-status').textContent = `Couldn't change threads: ${e}`; }
+    };
+    // While dragging, only the number moves; the miner restarts once you let go (or pause on a key).
+    el('thr-range').addEventListener('input', () => { paintSlider(+el('thr-range').value); el('threads').value = el('thr-range').value; stage.setThreads(+el('thr-range').value); clearTimeout(applyTimer); applyTimer = setTimeout(() => applyThreads(+el('thr-range').value), 900); });
+    el('thr-range').addEventListener('change', () => { clearTimeout(applyTimer); applyThreads(+el('thr-range').value); });
+    const step = (d) => { const n = Math.min(cores, Math.max(1, +el('thr-range').value + d)); paintSlider(n); clearTimeout(applyTimer); applyTimer = setTimeout(() => applyThreads(n), 600); };
+    el('thr-minus').addEventListener('click', () => step(-1));
+    root.querySelectorAll('[data-thr]').forEach((b) => b.addEventListener('click', () => { const n = +b.dataset.thr; paintSlider(n); clearTimeout(applyTimer); applyThreads(n); }));
+    el('thr-plus').addEventListener('click', () => step(1));
     el('preset').addEventListener('change', () => { applyPreset(true); validateSoon(); saveSettings(); });
     el('lowprio').addEventListener('change', saveSettings);
     el('anim').addEventListener('change', () => { stage.setAnimations(el('anim').checked); lab?.setAnimations(el('anim').checked); saveSettings(); });
@@ -267,6 +357,13 @@ export default {
       }
       touched.add('binary'); validate(); saveSettings();
     });
+    // "When do I get paid?": the pool's own page for this payout address (zpool)
+    const poolUrl = () => { const a = el('address').value.trim(); return form.preset === 'zpool' && a ? `https://zpool.ca/wallet/${encodeURIComponent(a)}` : ''; };
+    const drawPoolLink = () => { el('pool-bal').hidden = !poolUrl(); };
+    el('address').addEventListener('input', drawPoolLink);
+    el('preset').addEventListener('change', () => setTimeout(drawPoolLink, 0));
+    el('pool-bal').addEventListener('click', () => { const u = poolUrl(); if (u) openLink(u); });
+    setTimeout(drawPoolLink, 0);
     el('from-wallet').addEventListener('click', async () => {
       try {
         // legacy (X/Y) works with every Yescrypt pool and with cpuminer's --coinbase-addr
@@ -340,12 +437,14 @@ export default {
       const done = [true, addrOk, tv === '' || tv === '0' || /^[1-9]\d*$/.test(tv), live]; // empty/0 = automatic
       const now = done.findIndex((d) => !d);
       $$('.step', root).forEach((st, i) => { st.classList.toggle('done', done[i]); st.classList.toggle('now', i === now); });
-      el('steps').hidden = live && m.accepted > 0;
+      el('steps').hidden = live; // setup guide: gone once mining runs
       renderOdds(m);
       el('stage').dataset.state = m.state;
       stage.setState(m.state);
       stage.setHashrate(m.running ? m.hashrate : 0);
       stage.setThreads(m.threadsTotal || parseInt(el('threads').value, 10) || 1);
+      if (m.running && m.threadsTotal && m.hashrate > 0) { try { localStorage.setItem('gb-hps-thread', String(m.hashrate / m.threadsTotal)); } catch { /* fine */ } }
+      if (m.running && m.threadsTotal && document.activeElement !== el('thr-range') && !applyTimer) paintSlider(m.threadsTotal);
       stage.setCaption(m.running || m.state === 'paused' ? (presetOf(form.preset).solo ? 'solo · local node RPC' : form.url) : '');
 
       const paused = m.state === 'paused';
@@ -353,8 +452,11 @@ export default {
       el('start').disabled = pending || m.running || paused || !minerReady();
       el('start').textContent = m.state === 'error' && !m.running ? 'Retry' : 'Start mining';
       el('pause').disabled = pending || !(m.running || paused);
+      el('pause').hidden = !(m.running || paused);
+      el('start').hidden = m.running || paused;
       el('pause').textContent = paused ? 'Resume' : 'Pause';
       el('stop').disabled = pending || !(m.running || paused || m.state === 'error');
+      el('stop').hidden = !(m.running || paused || m.state === 'error');
       const locked = m.running || paused;
       for (const id of ['preset', 'address', 'algo', 'threads', 'binary', 'extra', 'from-wallet']) el(id).disabled = locked;
       el('lock-hint').hidden = !locked;

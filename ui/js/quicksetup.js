@@ -319,7 +319,20 @@ async function run(ctx, ui) {
       try { await invoke('miner_start', { form }); } catch (e) { set('start', 'fail', esc(String(e))); return finish(false, 'Mining couldn\u2019t start. Check the Mining page.', true); }
       set('start', 'done', `${form.threads} thread${form.threads === 1 ? '' : 's'} · zpool`);
     }
-    return finish(true, 'Your miner is working. Watch it live on the Mining page; rewards from the pool arrive at your new address.', true);
+    // Rewards will land in this wallet: if it isn't encrypted, offer to protect it now.
+    let protect = '';
+    if (ui) {
+      try {
+        const wi = await invoke('rpc', { method: 'getwalletinfo' });
+        if (wi.unlocked_until === undefined) protect = ' <div class="qs-protect"><b>Protect your coins.</b> This wallet isn\u2019t encrypted yet: anyone using this computer could spend from it. <button class="btn small primary" type="button" id="qs-enc">Set a passphrase</button> <button class="btn small" type="button" id="qs-bak">Save a backup</button></div>';
+      } catch { /* skip */ }
+    }
+    const ok = finish(true, 'Your miner is working. Watch it live on the Mining page; rewards from the pool arrive at your new address.' + protect, true);
+    if (protect && box) {
+      $('#qs-enc', box)?.addEventListener('click', () => { sessionStorage.setItem('gb-encrypt', '1'); closeFn?.(); location.hash = 'wallets'; });
+      $('#qs-bak', box)?.addEventListener('click', async () => { try { const f = await invoke('wallet_backup'); if (f) toast(`Backup saved: ${f}`, 'ok'); } catch (e) { toast(String(e), 'error'); } });
+    }
+    return ok;
   } catch (e) {
     const k = STEPS.map(([x]) => x).find((x) => state[x].s === 'busy');
     if (k) set(k, 'fail', esc(String(e)));

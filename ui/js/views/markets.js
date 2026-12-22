@@ -33,7 +33,7 @@ export default {
       const W = r.width, H = r.height;
       g.clearRect(0, 0, W, H);
       const pts = history.slice(-240);
-      if (pts.length < 2) { g.fillStyle = '#5b6779'; g.font = '13px Inter, sans-serif'; g.fillText('The chart fills in as prices update (one point a minute).', 4, H / 2); el('mk-span').textContent = ''; return; }
+      if (pts.length < 2) { g.fillStyle = '#94A3B8'; g.font = '13px Inter, sans-serif'; g.fillText('The chart fills in as prices update (one point a minute).', 4, H / 2); el('mk-span').textContent = ''; return; }
       const ys = pts.map((p) => p[1]); let lo = Math.min(...ys), hi = Math.max(...ys);
       if (hi - lo < hi * 0.002) { lo *= 0.999; hi *= 1.001; }
       const X = (i) => 6 + (i / (pts.length - 1)) * (W - 70), Y = (v) => 8 + (1 - (v - lo) / (hi - lo)) * (H - 24);

@@ -2,7 +2,8 @@
 // "subtract fee", address book picker, paste globalboost: URIs, fee target or
 // custom fee rate, Replace-By-Fee, coin control (inputs + custom change address),
 // "Create Unsigned" PSBT, review step and one-shot unlock.
-import { $, $$, esc, bsty, plain, modal, copy, debounce, tip, AMOUNT_RE, ADDR_RE, parseUri, passphraseIfNeeded, txUrls, openLink, short, int } from '../util.js';
+import { $, $$, esc, bsty, plain, modal, copy, debounce, tip, AMOUNT_RE, ADDR_RE, parseUri, txUrls, openLink, short, int } from '../util.js';
+import { unlockDialog, isWrongPass } from '../unlock.js';
 
 const TARGETS = [[2, '~20 min (fast)'], [6, '~1 hour (normal)'], [12, '~2 hours'], [24, '~4 hours'], [144, '~1 day (cheap)'], [1008, '~1 week (cheapest)']];
 
@@ -40,7 +41,7 @@ export default {
             <div class="field" style="flex:0 0 180px"><label for="sd-feerate">or custom fee (sat/vB)</label><input id="sd-feerate" class="mono" type="text" inputmode="decimal" placeholder="auto"></div>
           </div>
           <div class="hint" id="sd-fee-est"></div>
-          <label class="check"><input type="checkbox" id="sd-rbf"> Allow fee bump (Replace-By-Fee)${tip('Lets you raise the fee later from Transactions if it is slow to confirm.')}</label>
+          <label class="check"><input type="checkbox" id="sd-rbf"> Let me speed this up later if it’s slow (Replace-By-Fee)${tip('Lets you raise the fee later from Transactions if it is slow to confirm.')}</label>
           <div id="sd-cc" ${wo.coinControl ? '' : 'hidden'}>
             <hr class="divider">
             <div class="section-label" style="margin:8px 0">Coin control${tip('Choose exactly which coins (inputs) to spend and where change goes. Turn this off in Settings → Wallet.')}<span class="grow"></span><button type="button" class="btn small" id="sd-inputs">Choose inputs…</button></div>
@@ -102,7 +103,7 @@ export default {
             <div class="field" data-f="m${i}"><label>Amount (BSTY)</label><input class="mono" data-k="amount" type="text" inputmode="decimal" placeholder="0.00000000" value="${esc(r.amount)}"><div class="err"></div></div>
             <div class="field"><label>Label (saved to address book)</label><input data-k="label" type="text" maxlength="80" value="${esc(r.label)}"></div>
           </div>
-          <div class="row"><label class="check"><input type="checkbox" data-k="subtractFee" ${r.subtractFee ? 'checked' : ''}> Subtract fee from amount</label>${i === 0 ? '<button type="button" class="btn ghost small fixed" data-max="0">Use available</button>' : '<span></span>'}</div>
+          <div class="row"><label class="check"><input type="checkbox" data-k="subtractFee" ${r.subtractFee ? 'checked' : ''}> Take the fee out of this amount (recipient gets slightly less)</label>${i === 0 ? '<button type="button" class="btn ghost small fixed" data-max="0">Use available</button>' : '<span></span>'}</div>
         </div>`).join('');
     }
     draw();
@@ -133,22 +134,34 @@ export default {
     });
 
     const setErr = (f, m) => { const b = root.querySelector(`[data-f="${f}"]`); if (!b) return; b.classList.toggle('invalid', !!m); $('.err', b).textContent = m || ''; };
+    let strictAt = 0;
     async function check(strict) {
       if (!alive || !el('sd-form')) return false; // page left
       // Errors from an earlier check clear themselves once the input is fixed.
-      if (el('sd-banner').dataset.src === 'check') el('sd-banner').classList.remove('show');
+      // (a background re-check right after Review must not wipe the message Review just showed)
+      if (el('sd-banner').dataset.src === 'check' && (strict || Date.now() - strictAt > 1500)) el('sd-banner').classList.remove('show');
+      if (strict) strictAt = Date.now();
       let ok = true; let total = 0;
       for (const [i, r] of recipients.entries()) {
         const a = r.address.trim();
         if (a || strict) {
           let valid = ADDR_RE.test(a);
-          try { valid = (await rpc('validateaddress', [a])).isvalid; } catch { /* offline: regex */ }
+          let info = null;
+          try { info = await rpc('validateaddress', [a]); valid = info.isvalid; } catch { /* offline: regex */ }
           if (!alive || !el('sd-form')) return false;
           // bech32 (gb1…) is case-insensitive; Base58 addresses are not.
           const norm = (x) => (/^gb1/i.test(x) ? x.toLowerCase() : x);
           const dup = recipients.findIndex((x) => norm(x.address.trim()) === norm(a)) !== i;
           setErr(`a${i}`, !a ? 'Enter an address.' : !valid ? 'Not a valid GlobalBoost address.' : dup ? 'Duplicate address.' : '');
           ok &&= !!a && valid && !dup;
+          // a green confirmation once the address checks out, with its kind
+          const box = root.querySelector(`[data-f="a${i}"]`);
+          if (box) {
+            let note = $('.ok-note', box);
+            if (!note) { note = document.createElement('div'); note.className = 'ok-note'; box.appendChild(note); }
+            const kind = /^gb1p/i.test(a) ? 'Taproot' : /^gb1/i.test(a) ? 'Native SegWit' : /^[xy]/.test(a) ? 'Script (P2SH)' : 'Legacy';
+            note.textContent = a && valid && !dup ? `✓ Valid GlobalBoost address · ${kind}` : '';
+          }
         }
         if (r.amount || strict) {
           const bad = !AMOUNT_RE.test(r.amount.trim()) || !(+r.amount > 0);
@@ -231,11 +244,16 @@ export default {
         box.addEventListener('click', (ev) => { const x = ev.target.closest('[data-x]')?.dataset.x; if (x) close(x === '1'); });
       } });
       if (!go || !alive) return;
-      const pp = await passphraseIfNeeded((m, p) => rpc(m, p), 'send this payment');
-      if (pp === null || !alive) return;
+      // A locked wallet: one passphrase box that sends, and stays open on a wrong passphrase.
+      let info = null;
+      try { info = await rpc('getwalletinfo'); } catch { /* unknown: try without */ }
+      const locked = info && info.unlocked_until !== undefined && info.unlocked_until <= Date.now() / 1000;
       el('sd-go').disabled = true; el('sd-go').textContent = 'Sending…';
       try {
-        const r = await invoke('wallet_send', { request: request(false, pp) });
+        const r = locked
+          ? await unlockDialog({ store, invoke }, { title: 'Unlock to send', why: `Enter your wallet passphrase to send <b>${esc(B(total, { mask: false }))}</b>. The wallet locks again right after.`, once: (pp) => invoke('wallet_send', { request: request(false, pp) }) })
+          : await invoke('wallet_send', { request: request(false, undefined) });
+        if (!r) return; // cancelled at the passphrase
         if (!alive) { toast('Payment sent', 'ok'); return; }
         const links = txUrls(r.txid).map((u, i) => `<button class="btn ghost small" data-open="${esc(u)}">Explorer ${i + 1} ↗</button>`).join('');
         banner(`Sent. Transaction <span class="addr">${esc(r.txid)}</span> <button class="btn ghost small" id="sd-copy">Copy txid</button> ${links}`, 'success');
@@ -244,7 +262,7 @@ export default {
         toast('Payment sent', 'ok');
         recipients = [{ address: '', amount: '', label: '', subtractFee: false }]; selected.clear(); draw();
         loadAvail();
-      } catch (err) { banner(esc(String(err)), 'error'); }
+      } catch (err) { banner(esc(isWrongPass(err) ? 'That passphrase isn\u2019t right. Check Caps Lock and try again.' : String(err)), 'error'); }
     }
 
     // Prefill from a payment link opened elsewhere (Receive page "Pay this", Address book "Send")

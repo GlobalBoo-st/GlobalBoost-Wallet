@@ -7,8 +7,8 @@ export const RUNNING_ELSEWHERE = 'A GlobalBoost node (globalboostd) is already r
 export default {
   mount(root, { store, invoke, toast }) {
     root.innerHTML = `
-      <div class="page-head"><div><h1>Node</h1><div class="sub" id="nd-sub">globalboostd</div></div><span class="pill" id="nd-pill">OFFLINE</span><div class="grow"></div>
-        <a class="btn ghost" href="#settings">Node settings</a><button class="btn danger" id="nd-stop">Stop node</button><button class="btn warn" id="nd-restart" hidden>Restart node</button><button class="btn primary" id="nd-start">Start node</button></div>
+      <div class="page-head"><div><h1>Node</h1><div class="sub" id="nd-sub">globalboostd</div></div><span class="pill" id="nd-pill">OFFLINE</span><div class="ph-actions">
+        <a class="btn ghost" href="#settings">Node settings</a><button class="btn danger" id="nd-stop">Stop node</button><button class="btn warn" id="nd-restart" hidden>Restart node</button><button class="btn primary" id="nd-start">Start node</button></div></div>
       <div class="banner" id="nd-banner"><div class="msg" id="nd-msg"></div></div>
       <div class="card pad" style="margin-bottom:12px">
         <div class="section-label">Sync${tip('Your node downloads and checks every block. Balances and history are complete once it reaches 100%.')}<span class="grow"></span><span class="hint mono" id="nd-sync-t">—</span></div>
@@ -52,6 +52,7 @@ export default {
       el('nd-pill').dataset.state = { ok: 'mining', busy: 'dispatch', warn: 'paused', err: 'error' }[ph.tone];
       const ext = !on && !!n?.runningElsewhere;
       el('nd-start').disabled = !['stopped'].includes(nodePhase(n).phase); el('nd-stop').disabled = !on;
+      el('nd-start').hidden = el('nd-start').disabled && on; el('nd-stop').hidden = !on;
       el('nd-start').hidden = ext; el('nd-restart').hidden = !ext;
 
       el('nd-sub').textContent = `${n?.managed ? 'started by this app' : on ? 'external node' : 'globalboostd'} · ${n?.datadir || ''}`;

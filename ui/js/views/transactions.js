@@ -49,7 +49,13 @@ export default {
       el('tx-sub').textContent = `${rows.length} of ${all.length} shown`;
       el('tx-body').innerHTML = rows.length ? rows.map((t, i) => {
         const [cls, label] = KIND[t.category] || ['', t.category];
-        const conf = t.confirmations > 0 ? int(t.confirmations) : t.confirmations < 0 ? '<span style="color:var(--danger)">conflicted</span>' : '<span style="color:var(--warning)">unconfirmed</span>';
+        // plain words: confirmed, pending (n of 6), or for mined coins when they can be spent
+        const c = t.confirmations;
+        const conf = c < 0 ? '<span style="color:var(--danger)">conflicted</span>'
+          : t.category === 'immature' ? `<span style="color:var(--warning)" title="${int(c)} confirmations">spendable in ${int(Math.max(0, 100 - c))} blocks (~${Math.max(1, Math.round(((100 - c) * 10) / 60))} h)</span>`
+          : c === 0 ? '<span style="color:var(--warning)">pending</span>'
+          : c < 6 ? `<span style="color:var(--warning)" title="${int(c)} confirmations">pending (${int(c)} of 6)</span>`
+          : `<span style="color:var(--positive)" title="${int(c)} confirmations">confirmed ✓</span>`;
         return `<tr class="clickable" data-i="${i}" data-txid="${esc(t.txid)}" tabindex="0" title="Click or press Enter for details"><td class="mono">${when(t.time)}</td><td><span class="${cls}">${label}</span></td>
           <td class="lbl">${t.label ? esc(t.label) + '<div class="muted addr" style="font-size:12px">' + esc(short(t.address, 14)) + '</div>' : `<span class="addr">${esc(short(t.address, 14))}</span>`}</td>
           <td class="num">${conf}</td><td class="num"><span class="${t.amount < 0 ? 'out' : 'in'}">${esc(bsty(t.amount, { sign: true }))}</span></td>
@@ -81,7 +87,7 @@ export default {
       const canAbandon = t.category === 'send' && t.confirmations <= 0 && !d.trusted;
       await modal(`<h2>Transaction details</h2>
         <dl class="kv">
-          <dt>Status</dt><dd>${t.confirmations > 0 ? `${int(t.confirmations)} confirmations` : t.confirmations < 0 ? 'conflicted' : 'unconfirmed'}${t.category === 'immature' ? ' · maturing (needs 100)' : ''}</dd>
+          <dt>Status</dt><dd>${t.confirmations > 0 ? `${int(t.confirmations)} confirmations${t.confirmations >= 6 ? ' · confirmed' : ''}` : t.confirmations < 0 ? 'conflicted' : 'pending (not in a block yet)'}${t.category === 'immature' ? ` · mined coins: spendable after 100 confirmations` : ''}</dd>
           <dt>Date</dt><dd>${when(t.time)}</dd>
           <dt>Type</dt><dd>${(KIND[t.category] || ['', t.category])[1]}</dd>
           <dt>Address</dt><dd>${esc(t.address || '—')}</dd>

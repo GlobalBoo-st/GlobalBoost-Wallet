@@ -16,10 +16,10 @@ export default {
     const rpc = (method, params = []) => invoke('rpc', { method, params });
     const wallet = store.get().settings.wallet || '';
     root.innerHTML = `
-      <div class="page-head"><div><h1>Receive</h1><div class="sub">create an address or payment request</div></div></div>
+      <div class="page-head"><div><h1>Receive</h1><div class="sub">share your address to get paid</div></div></div>
       <div class="grid" style="grid-template-columns:minmax(0,1fr) 300px;align-items:start;margin-bottom:14px">
         <div class="card pad config">
-          <div class="section-label">Request a payment${tip('Creates a fresh address and a payment link with the details below. Share the link or QR code with the payer.')}</div>
+          <div class="section-label">Ask for a specific amount (optional)${tip('Creates a fresh address and a payment link with the details below. Share the link or QR code with the payer. For a plain payment, just share the address on the right.')}</div>
           <div class="row">
             <div class="field"><label for="rc-label">Label</label><input id="rc-label" type="text" maxlength="80" placeholder="Who is paying? e.g. Alice"></div>
             <div class="field" data-f="amt" style="flex:0 0 200px"><label for="rc-amt">Amount (optional)</label><input id="rc-amt" class="mono" type="text" inputmode="decimal" placeholder="0.00000000"><div class="err"></div></div>
@@ -32,10 +32,12 @@ export default {
           </div>
         </div>
         <div class="card pad" id="rc-out" style="display:flex;flex-direction:column;align-items:center;gap:10px">
-          <div class="qr" id="rc-qr"><span class="muted" style="color:#64748b;font-size:13px;text-align:center">QR code appears here</span></div>
+          <div class="rc-cap" id="rc-cap">Your address · share it to get paid</div>
+          <div class="qr empty" id="rc-qr"><span>Loading your address…</span></div>
           <div class="addr" id="rc-addr" style="text-align:center"></div>
           <div class="uri" id="rc-uri" style="text-align:center"></div>
-          <div class="row" style="width:100%"><button class="btn small" id="rc-copy-a" disabled>Copy address</button><button class="btn small" id="rc-copy-u" disabled>Copy link</button></div>
+          <button class="btn primary" id="rc-copy-a" style="width:100%" disabled>Copy address</button>
+          <div class="row" style="width:100%"><button class="btn small" id="rc-copy-u" disabled>Copy link</button><button class="btn small ghost" id="rc-fresh" title="Make a new receiving address">New address</button></div>
         </div>
       </div>
       <div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-tab="req">Requested payments</button><button role="tab" aria-selected="false" data-tab="addr">Receiving addresses</button></div>
@@ -51,13 +53,29 @@ export default {
     const show = (r) => {
       last = r;
       const uri = buildUri(r);
-      el('rc-qr').innerHTML = qrSvg(uri);
+      el('rc-qr').innerHTML = qrSvg(uri); el('rc-qr').classList.remove('empty');
       el('rc-addr').textContent = r.address;
       el('rc-uri').textContent = uri;
       el('rc-copy-a').disabled = false; el('rc-copy-u').disabled = false;
     };
     el('rc-copy-a').addEventListener('click', () => last && copy(last.address));
     el('rc-copy-u').addEventListener('click', () => last && copy(buildUri(last)));
+    // Show an address straight away: an unused one the wallet already has, or a new one.
+    const fresh = async () => {
+      try { const address = await rpc('getnewaddress', ['', el('rc-type').value]); show({ address, amount: '', label: '', message: '' }); el('rc-cap').textContent = 'New address · share it to get paid'; drawTab(); }
+      catch (e) { toast(/keypool|walletpassphrase|-1[23]\b/i.test(String(e)) ? 'Unlock the wallet (click 🔒 in the status bar) to make a new address.' : String(e), 'error'); }
+    };
+    el('rc-fresh').addEventListener('click', fresh);
+    (async () => {
+      try {
+        const list = await rpc('listreceivedbyaddress', [0, true]);
+        const unused = (list || []).filter((r) => !(r.amount > 0) && !/mining/i.test(r.label || ''));
+        const pick = unused.find((r) => !/^[a-z]{1,8}1/.test(r.address) === (el('rc-type').value === 'legacy')) || unused[0];
+        if (!alive || last) return;
+        if (pick) show({ address: pick.address, amount: '', label: pick.label || '', message: '' });
+        else await fresh();
+      } catch { if (alive && !last) { el('rc-qr').innerHTML = '<span>Open a wallet to see your address</span>'; } }
+    })();
     el('rc-clear').addEventListener('click', () => { ['rc-label', 'rc-amt', 'rc-msg'].forEach((i) => { el(i).value = ''; }); });
 
     el('rc-new').addEventListener('click', async () => {

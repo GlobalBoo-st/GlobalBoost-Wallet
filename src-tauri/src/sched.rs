@@ -62,21 +62,36 @@ pub fn decide(
     running: bool,
     paused: bool,
     threads_now: Option<u32>,
+    cores: u32,
 ) -> Action {
     let mut r = RUN.lock().unwrap();
     if !enabled {
+        // switched off: a miner the schedule started stops with it; the user's own keeps going
+        if r.started_by_schedule && (running || paused) && r.last.is_some() {
+            r.last = None;
+            return Action::Stop;
+        }
         r.last = None;
         r.overridden = false;
         r.started_by_schedule = false;
         r.last_error = None;
         return Action::Nothing;
     }
-    let want = gs::desired(windows, outside, week_min);
+    let mut want = gs::desired(windows, outside, week_min);
+    // never ask for more threads than the CPU has (else every tick would restart the miner)
+    if want.threads > 0 {
+        want.threads = want.threads.min(cores.max(1));
+    }
     if r.last.as_ref() != Some(&want) {
+        // a manual Start/Stop/Pause lasts until the schedule wants a different thread count,
+        // not merely until one window hands over to another with the same threads
+        let threads_changed = r.last.as_ref().map(|l| l.threads) != Some(want.threads);
         r.last = Some(want.clone());
-        r.overridden = false;
-        r.last_error = None;
-        r.last_try = None;
+        if threads_changed {
+            r.overridden = false;
+            r.last_error = None;
+            r.last_try = None;
+        }
     }
     if r.overridden {
         return Action::Nothing;
@@ -85,7 +100,8 @@ pub fn decide(
         // only stop what the schedule started; never a session the user runs
         return if (running || paused) && r.started_by_schedule { Action::Stop } else { Action::Nothing };
     }
-    if paused || (running && threads_now == Some(want.threads)) {
+    // (a pause is an override too: once that ends, the schedule takes the miner back)
+    if !paused && running && threads_now == Some(want.threads) {
         return Action::Nothing;
     }
     // after a failed start, try again every 5 minutes (not every tick)
@@ -130,7 +146,8 @@ pub struct Status {
     pub overlaps: Vec<(String, String)>,
 }
 
-pub fn status(enabled: bool, windows: &[gs::Window], outside: u32) -> Status {
+pub fn status(enabled: bool, windows: &[gs::Window], outside: u32, cores: u32) -> Status {
+    let clamp = |t: u32| t.min(cores.max(1));
     let wm = now_week_minute();
     let want = gs::desired(windows, outside, wm);
     let name =
@@ -139,11 +156,11 @@ pub fn status(enabled: bool, windows: &[gs::Window], outside: u32) -> Status {
     let r = RUN.lock().unwrap();
     Status {
         enabled,
-        threads: want.threads,
+        threads: clamp(want.threads),
         window_name: name(&want.window),
         window: want.window,
         next_in_min: next.as_ref().map(|n| n.0),
-        next_threads: next.as_ref().map(|n| n.1.threads),
+        next_threads: next.as_ref().map(|n| clamp(n.1.threads)),
         next_window_name: next.as_ref().and_then(|n| name(&n.1.window)),
         overridden: enabled && r.overridden,
         started_by_schedule: r.started_by_schedule,

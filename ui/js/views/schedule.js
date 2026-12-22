@@ -95,7 +95,15 @@ export default {
       el('sch-on').setAttribute('aria-checked', String(!!sch.enabled));
       el('sch-on-lbl').textContent = sch.enabled ? 'Schedule on' : 'Schedule off';
     };
-    el('sch-on').addEventListener('click', () => {
+    el('sch-on').addEventListener('click', async () => {
+      if (!sch.enabled) {
+        // the schedule can only start the miner once mining is set up
+        const st = store.get();
+        try {
+          const errs = await invoke('miner_validate', { form: { ...st.settings.miner, threads: st.settings.miner.threads || 1 } });
+          if (errs?.length) { toast(`Finish mining setup first: ${errs[0].message}`, 'error'); return; }
+        } catch { /* can't check: let the schedule report it */ }
+      }
       sch.enabled = !sch.enabled;
       if (sch.enabled && !sch.windows.some((w) => w.enabled)) toast('Add a window so the schedule has something to run.');
       drawSwitch(); changed();
@@ -110,6 +118,9 @@ export default {
       if (!sch.enabled) { pill.textContent = 'OFF'; pill.dataset.state = 'idle'; box.textContent = 'The schedule is off. Start and stop the miner on the Mining page.'; return; }
       const wm = nowWeekMinute();
       const now = desired(sch, wm), next = nextChange(sch, wm);
+      // the miner never runs more threads than this PC has (the backend caps it too)
+      const cap = (w) => (w && w.threads > cores ? { ...w, threads: cores } : w);
+      Object.assign(now, cap(now)); if (next) next.want = cap(next.want);
       // "5:00 PM" today, "Sat 12:00 AM (in 2 d 7 h)" further away
       const when = (inMin) => {
         const at = (wm + inMin) % (7 * DAY);
@@ -170,7 +181,7 @@ export default {
         return `<li class="sch-row${d === today ? ' today' : ''}" aria-label="${DAY_NAMES[d]}"><span class="sch-day-lbl">${DAY_SHORT[d]}</span>
           <div class="sch-track" data-day="${d}">${base}${barHtml}${ovHtml}<i class="sch-now" hidden></i></div></li>`;
       }).join('');
-      el('sch-week').innerHTML = sch.windows.length ? rows : `${rows}<li class="sch-empty">No windows yet. Pick a template below or create your own. Until then the schedule never starts the miner.</li>`;
+      el('sch-week').innerHTML = rows;
       drawNow();
     }
     el('sch-hours').innerHTML = Array.from({ length: 9 }, (_, i) => `<span style="left:${(i / 8) * 100}%" class="${i % 2 ? 'odd' : ''}">${String(i * 3).padStart(2, '0')}</span>`).join('');
@@ -179,7 +190,35 @@ export default {
       const d = new Date(), m = d.getHours() * 60 + d.getMinutes();
       root.querySelectorAll('.sch-now').forEach((n) => { n.hidden = +n.parentElement.dataset.day !== d.getDay(); n.style.left = `${(m / DAY) * 100}%`; });
     }
+    // Drag across empty time to draw a window (snapped to 15 minutes); a plain click
+    // still makes a 2-hour window.
+    let drew = false;
+    el('sch-week').addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('.sch-bar')) return;
+      const track = e.target.closest('.sch-track');
+      if (!track) return;
+      const r = track.getBoundingClientRect();
+      // snap down to the quarter hour (like a click, which starts at the hour), right edge = 24:00
+      const at = (x) => { const m = ((x - r.left) / r.width) * DAY; return m >= DAY - 8 ? DAY : Math.max(0, Math.min(DAY, Math.floor(m / 15) * 15)); };
+      const x0 = e.clientX, m0 = at(x0);
+      let ghost = null, a = m0, b = m0;
+      const move = (ev) => {
+        if (!ghost && Math.abs(ev.clientX - x0) < 8) return;
+        if (!ghost) { ghost = document.createElement('div'); ghost.className = 'sch-ghost'; track.appendChild(ghost); try { track.setPointerCapture(e.pointerId); } catch { /* fine */ } }
+        const m = at(ev.clientX); a = Math.min(m0, m); b = Math.max(m0, m);
+        ghost.style.left = `${(a / DAY) * 100}%`; ghost.style.width = `${((b - a) / DAY) * 100}%`;
+        ghost.textContent = b - a >= 60 ? `${fmtHHMM(a)}–${b === DAY ? '24:00' : fmtHHMM(b)}` : '';
+      };
+      const up = () => {
+        window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+        if (!ghost) return;
+        ghost.remove(); drew = true; setTimeout(() => { drew = false; }, 0);
+        if (b - a >= 15) addWindow({ name: '', days: [+track.dataset.day], start: fmtHHMM(a), end: b === DAY ? '24:00' : fmtHHMM(b), threads: free1 });
+      };
+      window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    });
     el('sch-week').addEventListener('click', (e) => {
+      if (drew) return; // that was a drag
       const bar = e.target.closest('.sch-bar');
       if (bar) { selectWindow(bar.dataset.id, e.detail === 0); return; }
       const track = e.target.closest('.sch-track');
@@ -253,6 +292,7 @@ export default {
 
     // ── editor ───────────────────────────────────────────────
     const cpuHint = (t) => {
+      if (t > cores) return { cls: 'warn', txt: `This computer has ${cores} threads, so the miner uses ${cores}.` };
       const pct = Math.round((t / cores) * 100);
       if (t >= cores) return { cls: 'warn', txt: `Uses every thread (${pct}% CPU). The PC may feel slow and run warm.` };
       if (t === cores - 1) return { cls: '', txt: `${t} of ${cores} threads ≈ ${pct}% CPU. Uses all but one thread, so your PC stays usable.` };
@@ -263,7 +303,7 @@ export default {
       const box = el('sch-editor');
       const w = sch.windows.find((x) => x.id === sel);
       if (!w) {
-        box.innerHTML = `<div class="sch-editor-empty"><b>${sch.windows.length ? 'Select a window on the timeline to edit it.' : 'No windows yet.'}</b><span>${sch.windows.length ? 'Or add a new one on the left.' : 'Pick a template on the left or create your own. Until then the schedule never starts the miner.'}</span></div>`;
+        box.innerHTML = `<div class="sch-editor-empty"><b>${sch.windows.length ? 'Select a window on the timeline to edit it.' : 'No windows yet.'}</b><span>${sch.windows.length ? 'Or add a new one on the left.' : 'Pick a template under the week grid, or drag on the grid to draw your own. Until then the schedule never starts the miner.'}</span></div>`;
         return;
       }
       const s = parseHHMM(w.start), e = parseHHMM(w.end);
@@ -327,7 +367,9 @@ export default {
         q('se-allday').checked = a === 0 && b === 96;
       };
       const setRange = (na, nb) => {
+        const pa = a, pb = b;
         a = Math.max(0, Math.min(95, na)); b = Math.max(1, Math.min(96, nb));
+        if (a === b) { if (b !== pb) b = Math.min(96, a + 1); else a = Math.max(0, b - 1); } // never start == end
         w.start = fmtHHMM(a * STEP); w.end = b === 96 ? '24:00' : fmtHHMM(b * STEP);
         drawRange(); showErrs(); changed();
       };

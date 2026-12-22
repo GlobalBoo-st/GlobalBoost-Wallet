@@ -8,7 +8,7 @@ export default {
   mount(root, ctx) {
     const { store, invoke } = ctx;
     root.innerHTML = `
-      <div class="page-head"><div><h1>Overview</h1><div class="sub" id="ov-sub">wallet · node · miner</div></div></div>
+      <div class="page-head"><div><h1>Overview</h1><div class="sub" id="ov-sub">your balance and activity</div></div></div>
       <div class="banner" id="ov-banner"><div class="msg" id="ov-msg"></div></div>
       <div class="card art-hero balance-hero" style="margin-bottom:12px">
         <div class="cap">Total balance</div>
@@ -21,7 +21,7 @@ export default {
       </div>
       <div class="quick" style="margin-bottom:12px">
         <a class="card" href="#send"><span class="ic c-brand"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span><div><b>Send</b><span>Pay someone</span></div></a>
-        <a class="card" href="#receive"><span class="ic c-pos"><svg viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></span><div><b>Receive</b><span>Request a payment</span></div></a>
+        <a class="card" href="#receive"><span class="ic c-pos"><svg viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></span><div><b>Receive</b><span>Show my address</span></div></a>
         <a class="card" href="#mining"><span class="ic c-share"><svg viewBox="0 0 24 24"><path d="M12 2l8.5 5v10L12 22l-8.5-5V7z"/><path d="M12 8l4 2.3v4.4L12 17l-4-2.3v-4.4z"/></svg></span><div><b>Mine BSTY</b><span>Put your CPU to work</span></div></a>
         <a class="card" href="#markets"><span class="ic c-warn"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-7"/></svg></span><div><b>Markets</b><span id="ov-px">Live BSTY price</span></div></a>
       </div>

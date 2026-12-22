@@ -27,6 +27,7 @@ export const fmtDur = (min) => {
 export function winLen(w) {
   const s = parseHHMM(w.start), e = parseHHMM(w.end);
   if (s == null || e == null) return 0;
+  if (e === s) return 0; // start == end: not a window (the scheduler skips it too)
   return e > s ? e - s : DAY - s + e;
 }
 export const crossesMidnight = (w) => parseHHMM(w.start) + winLen(w) > DAY;

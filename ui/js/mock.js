@@ -315,19 +315,30 @@ export function createMock() {
   }
   async function schedTick() {
     const S = settings.schedule;
-    if (!S.enabled) { Object.assign(sched, { last: null, overridden: false, byScheduler: false, lastError: null }); return; }
-    const want = SC.desired(S, sched.now());
-    const key = `${want.threads}:${want.window?.id || ''}`;
-    if (sched.last !== key) Object.assign(sched, { last: key, overridden: false, lastError: null, lastTry: 0 });
-    if (sched.overridden) return;
     const paused = m.state === 'paused';
+    if (!S.enabled) {
+      // switched off: stop what the schedule started, leave the user's own session alone
+      if (sched.byScheduler && sched.last != null && (m.running || paused)) { if (m.running) halt('stopped', '-- schedule turned off --'); else setState('stopped'); }
+      Object.assign(sched, { last: null, overridden: false, byScheduler: false, lastError: null }); return;
+    }
+    const want = SC.desired(S, sched.now());
+    if (want.threads > 0) want.threads = Math.min(8, want.threads); // never more than the CPU has
+    const prevThreads = sched.last == null ? null : +String(sched.last).split(':')[0];
+    const key = `${want.threads}:${want.window?.id || ''}`;
+    if (sched.last !== key) {
+      // an override lasts until the thread count changes, not just the window
+      if (prevThreads !== want.threads) Object.assign(sched, { overridden: false, lastError: null, lastTry: 0 });
+      sched.last = key;
+    }
+    if (sched.overridden) return;
     if (!want.threads) { if ((m.running || paused) && sched.byScheduler) { if (m.running) halt('stopped', '-- stopped by schedule --'); else setState('stopped'); sched.byScheduler = false; } return; }
-    if (paused || (m.running && m.cfg?.threads === want.threads)) return;
+    if (!paused && m.running && m.cfg?.threads === want.threads) return;
     if (sched.lastError && Date.now() - sched.lastTry < 300000) return;
     sched.lastTry = Date.now();
-    if (m.running) { halt('stopped', '-- schedule: changing threads --'); await sleep(50); }
+    if (m.running) { halt('stopped', '-- schedule: changing threads --'); await sleep(50); } else if (paused) setState('stopped');
     try { await startMiner({ ...settings.miner, threads: want.threads }, false); sched.byScheduler = true; sched.lastError = null; } catch (err) { sched.lastError = err.message || String(err); }
   }
+
   setInterval(() => { schedTick(); }, 3000);
   const commands = {
     minerpack_status: () => packStatus(),
@@ -359,7 +370,7 @@ export function createMock() {
       return to;
     },
     price_ticker: async () => { if (!settings.display.showTicker) throw new Error('The price ticker is turned off in Settings → Display.'); await sleep(150); return priceTicker(); },
-    app_info: () => ({ version: '0.8.3', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: pack.installed ? 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner' : null, variants: pack.installed ? LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })) : [], autoVariant: pack.installed ? 'cpuminer-avx2-sha' : null, presets: PRESETS }),
+    app_info: () => ({ version: '0.8.4', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: pack.installed ? 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner' : null, variants: pack.installed ? LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })) : [], autoVariant: pack.installed ? 'cpuminer-avx2-sha' : null, presets: PRESETS }),
     settings_get: () => structuredClone(settings),
     settings_set: ({ settings: s }) => { const before = JSON.stringify(settings.schedule); Object.assign(settings, structuredClone(s)); if (JSON.stringify(settings.schedule) !== before) setTimeout(schedTick, 0); },
     node_status: () => node.bootstrap ? {
@@ -435,10 +446,18 @@ export function createMock() {
     miner_snapshot: () => ({ stats: dto(), log: m.history.slice() }),
     schedule_status: () => {
       const wm = sched.now(); const want = SC.desired(settings.schedule, wm); const next = SC.nextChange(settings.schedule, wm);
-      return { enabled: settings.schedule.enabled, threads: want.threads, window: want.window?.id || null, windowName: want.window?.name || null, nextInMin: next?.inMin ?? null, nextThreads: next?.want.threads ?? null, nextWindowName: next?.want.window?.name || null, overridden: settings.schedule.enabled && sched.overridden, startedBySchedule: sched.byScheduler, lastError: settings.schedule.enabled ? sched.lastError : null, weekMinute: wm, overlaps: [] };
+      return { enabled: settings.schedule.enabled, threads: Math.min(8, want.threads), window: want.window?.id || null, windowName: want.window?.name || null, nextInMin: next?.inMin ?? null, nextThreads: next ? Math.min(8, next.want.threads) : null, nextWindowName: next?.want.window?.name || null, overridden: settings.schedule.enabled && sched.overridden, startedBySchedule: sched.byScheduler, lastError: settings.schedule.enabled ? sched.lastError : null, weekMinute: wm, overlaps: [] };
     },
     schedule_resume: async () => { sched.overridden = false; sched.lastError = null; sched.lastTry = 0; await schedTick(); },
     miner_start: async ({ form }) => { await startMiner(form, true); sched.manual(); },
+    miner_set_threads: async ({ threads }) => {
+      const n = Math.max(1, Math.min(8, threads | 0));
+      settings.miner.threads = n;
+      if (!m.running || m.stats.threadsTotal === n) return false;
+      await new Promise((r) => setTimeout(r, 300));
+      log(`${ts()} restarting with ${n} threads`); Object.assign(m.stats, { threadsStarted: n, threadsTotal: n }); statsOut(); sched.manual();
+      return true;
+    },
     miner_pause: () => { sched.manual(); if (m.running) halt('paused', '-- paused --'); },
     miner_resume: () => {
       sched.manual();

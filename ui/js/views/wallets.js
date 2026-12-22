@@ -27,8 +27,10 @@ export default {
             <button class="btn fixed" id="wl-lock">Lock now</button>
           </div>
           <hr class="divider">
-          <div class="section-label" style="margin:6px 0">Maintenance</div>
-          <div class="row" style="flex-wrap:wrap"><button class="btn fixed" id="wl-rescan">Rescan blockchain…</button><button class="btn fixed" id="wl-keypool">Refill key pool</button><span></span></div>
+          <details class="adv"><summary>Advanced: wallet details and maintenance</summary>
+            <div id="wl-adv" class="muted small" style="margin:8px 0"></div>
+            <div class="row" style="flex-wrap:wrap"><button class="btn fixed" id="wl-rescan" title="Look through the blockchain again for this wallet's transactions (after importing keys)">Rescan blockchain…</button><button class="btn fixed" id="wl-keypool" title="Pre-generate addresses so new ones work while the wallet is locked">Pre-generate addresses</button><span></span></div>
+          </details>
         </div>
       </div>`;
     const el = (id) => $('#' + id, root);
@@ -43,7 +45,7 @@ export default {
         const names = [...new Set([...loaded, ...dir.wallets.map((w) => w.name)])];
         known = names;
         el('wl-list').innerHTML = names.length ? `<table class="data"><tbody>${names.map((n) => `<tr><td><b>${esc(n || '(default)')}</b> ${n === active || (!active && loaded[0] === n) ? '<span class="badge-soft ok">active</span>' : ''} ${loaded.includes(n) ? '<span class="badge-soft">open</span>' : '<span class="badge-soft warn">closed</span>'}</td>
-          <td><div class="row-actions">${n ? `<button class="btn ghost small" data-rename="${esc(n)}" title="Rename this wallet">Rename</button>` : ''}${loaded.includes(n) ? `<button class="btn ghost small" data-use="${esc(n)}">Use</button><button class="btn ghost small" data-close="${esc(n)}">Close</button>` : `<button class="btn ghost small" data-open="${esc(n)}">Open</button>`}${n ? `<button class="btn ghost small danger" data-delete="${esc(n)}" title="Delete this wallet">Delete…</button>` : ''}</div></td></tr>`).join('')}</tbody></table>`
+          <td><div class="row-actions">${n ? `<button class="btn ghost small" data-rename="${esc(n)}" title="Rename this wallet">Rename</button>` : ''}${loaded.includes(n) ? `<button class="btn ghost small" data-use="${esc(n)}" title="Make this the wallet you use">Switch to</button><button class="btn ghost small" data-close="${esc(n)}">Close</button>` : `<button class="btn ghost small" data-open="${esc(n)}">Open</button>`}${n ? `<button class="btn ghost small danger" data-delete="${esc(n)}" title="Delete this wallet">Delete…</button>` : ''}</div></td></tr>`).join('')}</tbody></table>`
           : 'No wallets yet. Create one to get started.';
       } catch (e) { if (el('wl-list')) el('wl-list').textContent = String(e); }
       try { info = await rpc('getwalletinfo'); } catch { info = null; }
@@ -51,9 +53,10 @@ export default {
       el('wl-name').textContent = info?.walletname || active || '(default)';
       const enc = info && info.unlocked_until !== undefined;
       const left = unlockedFor(info);
+      if (el('wl-adv')) el('wl-adv').innerHTML = info ? `Wallet format: ${info.descriptors ? 'descriptor' : 'legacy'}${info.keypoolsize != null ? ` · ${int(info.keypoolsize)} pre-generated addresses (key pool)` : ''}${info.walletversion ? ` · version ${int(info.walletversion)}` : ''}` : '';
       el('wl-sec').innerHTML = info ? `<dl class="kv"><dt>Encryption</dt><dd>${enc ? (left > 0 ? `🔓 encrypted, unlocked for ${left >= 60 ? `${Math.round(left / 60)} more min` : `${left} more s`}` : '🔒 encrypted, locked') : '<span style="color:var(--warning)">⚠ not encrypted</span>'}</dd>
-        <dt>Type</dt><dd>${info.descriptors ? 'descriptor wallet' : 'legacy wallet'}${info.private_keys_enabled === false ? ' · watch-only' : ''}</dd><dt>Transactions</dt><dd>${int(info.txcount)}</dd>
-        ${info.keypoolsize != null ? `<dt>Key pool</dt><dd>${int(info.keypoolsize)}</dd>` : ''}${info.scanning ? `<dt>Scanning</dt><dd>${Math.round((info.scanning.progress || 0) * 100)}%</dd>` : ''}</dl>` : 'No wallet loaded.';
+        ${info.private_keys_enabled === false ? '<dt>Type</dt><dd>watch-only (can\u2019t spend)</dd>' : ''}<dt>Transactions</dt><dd>${int(info.txcount)}</dd>
+        ${info.scanning ? `<dt>Scanning</dt><dd>${Math.round((info.scanning.progress || 0) * 100)}%</dd>` : ''}</dl>` : 'No wallet loaded.';
       el('wl-encrypt').hidden = !!enc; el('wl-pass').hidden = !enc;
       el('wl-unlock').hidden = !enc || left > 0; el('wl-lock').hidden = !enc || !(left > 0);
       if (!enc && info && sessionStorage.getItem('gb-encrypt')) { sessionStorage.removeItem('gb-encrypt'); el('wl-encrypt').click(); }
@@ -71,7 +74,7 @@ export default {
         <div class="del-warn" role="alert"><b>Are you sure?</b> Without a backup, the coins in this wallet are lost for good. Nobody, including GlobalBoost, can get them back.</div>
         ${balLine}
         <p>The wallet is closed and its files are moved to the <span class="mono">deleted_wallets</span> folder in your GlobalBoost data folder. The app and the node stop using it. To remove it completely, delete that folder yourself later.</p>
-        ${isActive ? '<p><button class="btn small" type="button" id="del-backup">Back up this wallet first…</button></p>' : '<p class="muted">To back it up first, cancel, click <b>Use</b> on this wallet, then <b>Backup wallet…</b></p>'}
+        ${isActive ? '<p><button class="btn small" type="button" id="del-backup">Back up this wallet first…</button></p>' : '<p class="muted">To back it up first, cancel, click <b>Switch to</b> on this wallet, then <b>Backup wallet…</b></p>'}
         <label class="del-check"><input type="checkbox" id="del-ok"> I have a backup of this wallet, or it holds no coins.</label>
         <div class="field"><label for="del-name">Type <b>${esc(name)}</b> to confirm</label><input id="del-name" autocomplete="off" spellcheck="false"></div>
         <div class="err" id="del-err" role="alert"></div>
@@ -219,7 +222,7 @@ export default {
       try { toast('Rescan started…'); await rpc('rescanblockchain', h ? [+h] : []); toast('Rescan finished', 'ok'); load(); } catch (e) { toast(String(e), 'error'); }
     });
     el('wl-keypool').addEventListener('click', async () => {
-      try { await rpc('keypoolrefill'); toast('Key pool refilled', 'ok'); load(); } catch (e) { toast(String(e), 'error'); }
+      try { await rpc('keypoolrefill'); toast('Addresses pre-generated', 'ok'); load(); } catch (e) { toast(String(e), 'error'); }
     });
     load();
     // Reload when the node opens or closes wallets on its own (auto-load / auto-create).

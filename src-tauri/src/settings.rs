@@ -332,7 +332,8 @@ impl Schedule {
             .iter()
             .filter_map(|w| {
                 let (start, end) = (parse_hhmm(&w.start)?, parse_hhmm(&w.end)?);
-                (start < DAY).then(|| Window {
+                // start == end would read as 24 hours: the editor never makes one, so skip it
+                (start < DAY && start != end).then(|| Window {
                     id: w.id.clone(),
                     name: w.name.clone(),
                     days: w.days.iter().copied().filter(|d| *d < 7).collect(),

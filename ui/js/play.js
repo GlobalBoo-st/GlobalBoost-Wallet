@@ -35,10 +35,14 @@ function showUnlock(a, volume) {
   const d = document.createElement('div');
   d.className = 'unlock';
   d.setAttribute('role', 'status');
-  d.innerHTML = `<img src="${badgeUrl(a.badge)}" alt=""><div><div class="t">Achievement unlocked</div><b>${esc(a.title)}</b><span class="muted" style="font-size:12.5px">${esc(a.desc)}</span></div>`;
+  d.innerHTML = `<img src="${badgeUrl(a.badge)}" alt=""><div><div class="t">Achievement unlocked</div><b>${esc(a.title)}</b><span class="muted" style="font-size:12.5px">${esc(a.desc)}</span></div><button class="x" type="button" aria-label="Close">✕</button>`;
   document.body.appendChild(d);
   tick({ volume });
-  setTimeout(() => d.remove(), 5200);
+  // stays while the pointer is on it; closes after 5 s otherwise, or with ✕
+  let t = setTimeout(() => d.remove(), 5200);
+  d.addEventListener('mouseenter', () => clearTimeout(t));
+  d.addEventListener('mouseleave', () => { t = setTimeout(() => d.remove(), 2000); });
+  d.querySelector('.x').addEventListener('click', () => d.remove());
 }
 
 /** Lifetime totals + unlock checks. Call once from the app shell. */

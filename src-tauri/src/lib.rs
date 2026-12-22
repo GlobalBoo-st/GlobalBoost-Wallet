@@ -360,8 +360,9 @@ async fn set_autostart(app: tauri::AppHandle, enable: bool) -> Result<bool, Stri
 async fn open_link(app: tauri::AppHandle, state: State<'_, AppState>, url: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let host = https_host(&url).ok_or("Only https:// links can be opened.")?;
-    const ALLOWED: [&str; 8] = [
+    const ALLOWED: [&str; 9] = [
         "globalboo.st",
+        "zpool.ca", // "Check my pool balance" on the Mining page
         "globalboost.info",
         "boostr.live",
         "github.com",
@@ -1541,6 +1542,37 @@ async fn miner_start(state: State<'_, AppState>, form: MinerForm) -> Result<(), 
     .await?
 }
 
+/// The threads slider: save the new count and, if the miner is running, restart it
+/// with that many threads (a manual change, so the schedule waits for its next window).
+#[tauri::command]
+async fn miner_set_threads(state: State<'_, AppState>, threads: u32) -> Result<bool, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let max = st.cpu.logical_cores.max(1) as u32;
+        let threads = threads.clamp(1, max);
+        let form = {
+            let mut s = st.settings.lock().unwrap();
+            s.miner.threads = threads;
+            let _ = s.save(&st.settings_path);
+            s.miner.clone()
+        };
+        let running = st.miner.is_running();
+        if !running || st.miner.threads() == Some(threads) {
+            return Ok(false);
+        }
+        applog::log(format!("threads slider: restarting the miner with {threads} threads"));
+        st.miner.stop();
+        let t0 = std::time::Instant::now();
+        while st.miner.is_running() && t0.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        start_miner(&st, &form, false)?;
+        sched::manual(st.settings.lock().unwrap().schedule.enabled);
+        Ok(true)
+    })
+    .await?
+}
+
 /// Validate and start the miner. `save` keeps the form as the user's settings
 /// (the schedule starts it with other thread counts without saving them).
 fn start_miner(st: &AppState, form: &MinerForm, save: bool) -> Result<(), String> {
@@ -1567,6 +1599,9 @@ fn start_miner(st: &AppState, form: &MinerForm, save: bool) -> Result<(), String
 
 /// One scheduler step: start, restart (other thread count) or stop the miner.
 fn schedule_tick(st: &AppState) {
+    // one tick at a time (the 15 s loop and a settings save can both call this)
+    static TICK: Mutex<()> = Mutex::new(());
+    let _one = TICK.lock().unwrap_or_else(|e| e.into_inner());
     let (sch, form) = {
         let s = st.settings.lock().unwrap();
         (s.schedule.clone(), s.miner.clone())
@@ -1583,6 +1618,7 @@ fn schedule_tick(st: &AppState) {
         running,
         paused,
         st.miner.threads(),
+        st.cpu.logical_cores.max(1) as u32,
     ) {
         sched::Action::Nothing => {}
         sched::Action::Stop => {
@@ -1591,7 +1627,7 @@ fn schedule_tick(st: &AppState) {
             sched::record(None, true);
         }
         sched::Action::Start(threads) => {
-            if running {
+            if running || paused {
                 st.miner.stop();
                 let t0 = std::time::Instant::now();
                 while st.miner.is_running() && t0.elapsed() < Duration::from_secs(8) {
@@ -1611,7 +1647,7 @@ async fn schedule_status(state: State<'_, AppState>) -> Result<sched::Status, St
     let st = state.inner().clone();
     blocking(move || {
         let sch = st.settings.lock().unwrap().schedule.clone();
-        sched::status(sch.enabled, &sch.windows(), sch.outside)
+        sched::status(sch.enabled, &sch.windows(), sch.outside, st.cpu.logical_cores.max(1) as u32)
     })
     .await
 }
@@ -2143,6 +2179,7 @@ pub fn run() {
             miner_validate,
             miner_snapshot,
             miner_start,
+            miner_set_threads,
             miner_pause,
             miner_resume,
             miner_stop,
