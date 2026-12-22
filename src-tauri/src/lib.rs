@@ -324,7 +324,7 @@ fn settings_reset_now(state: &AppState) -> Result<Settings, String> {
     let mut cur = state.settings.lock().unwrap();
     // Achievements, lifetime totals, payment requests and the open wallet survive a
     // reset; they aren't preferences.
-    let fresh = Settings {
+    let mut fresh = Settings {
         wallet: cur.wallet.clone(),
         progress: cur.progress.clone(),
         requests: cur.requests.clone(),
@@ -333,6 +333,7 @@ fn settings_reset_now(state: &AppState) -> Result<Settings, String> {
         quick_setup_done: true,
         ..Default::default()
     };
+    fresh.wallet_opts.backups = cur.wallet_opts.backups.clone(); // backup history isn't a preference
     fresh.save(&state.settings_path).map_err(|e| e.to_string())?;
     *cur = fresh.clone();
     Ok(fresh)
@@ -1182,6 +1183,80 @@ async fn wallet_send(state: State<'_, AppState>, request: SendRequest) -> Result
     .await?
 }
 
+/// What a payment would cost, without sending or unlocking: the node funds it as an
+/// unsigned PSBT (`walletcreatefundedpsbt`) and reports the exact fee for those inputs.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SendQuote {
+    /// fee in BSTY (as the node formats it)
+    fee: Value,
+}
+
+#[tauri::command]
+async fn wallet_quote(state: State<'_, AppState>, request: SendRequest) -> Result<SendQuote, String> {
+    let ep = state.endpoint();
+    let net = state.network();
+    let wallet = state.wallet();
+    blocking(move || {
+        let r = request;
+        if r.recipients.is_empty() || r.recipients.len() > 100 {
+            return Err("Add between 1 and 100 recipients.".to_string());
+        }
+        let mut outputs = Vec::new();
+        let mut subtract = Vec::new();
+        for (i, rc) in r.recipients.iter().enumerate() {
+            let a = rc.address.trim();
+            if !valid_address(&ep, net, a) {
+                return Err(format!("Recipient {}: not a valid GlobalBoost address.", i + 1));
+            }
+            let units = gbcore::fmt::parse_amount(&rc.amount)
+                .filter(|u| *u > 0)
+                .ok_or(format!("Recipient {}: enter an amount greater than 0 with at most 8 decimals.", i + 1))?;
+            let mut o = serde_json::Map::new();
+            o.insert(a.to_string(), Value::String(gbcore::fmt::amount(units)));
+            outputs.push(Value::Object(o));
+            if rc.subtract_fee {
+                subtract.push(json!(i));
+            }
+        }
+        let mut options = serde_json::Map::new();
+        options.insert("replaceable".into(), json!(r.replaceable));
+        options.insert("lockUnspents".into(), json!(false));
+        if !subtract.is_empty() {
+            options.insert("subtractFeeFromOutputs".into(), Value::Array(subtract));
+        }
+        let inputs: Vec<Value> = r.inputs.iter().map(|i| json!({"txid": i.txid, "vout": i.vout})).collect();
+        if !inputs.is_empty() {
+            options.insert("add_inputs".into(), json!(false));
+        }
+        if let Some(c) = r.change_address.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            options.insert("changeAddress".into(), json!(c));
+        }
+        match r.fee_rate.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+            Some(f) => {
+                let v = f
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| *v > 0.0 && *v <= 10_000.0)
+                    .ok_or("Custom fee must be between 0 and 10000 sat/vB.")?;
+                options.insert("fee_rate".into(), json!(v));
+            }
+            None => {
+                options.insert("conf_target".into(), json!(r.conf_target.unwrap_or(6).clamp(1, 1008)));
+            }
+        }
+        let w = wallet.as_deref();
+        let v = ep
+            .call("walletcreatefundedpsbt", json!([inputs, outputs, 0, Value::Object(options), false]), w)
+            .map_err(|e| e.to_ui())?;
+        // (an unsigned PSBT has no signatures yet, so its size would understate the real
+        // one; the fee itself already allows for them, so only the fee is reported)
+        let fee = v.get("fee").cloned().unwrap_or(Value::Null);
+        Ok(SendQuote { fee })
+    })
+    .await?
+}
+
 /// Run one wallet RPC with a one-shot unlock (bump fee, sign message, sign PSBT…).
 #[tauri::command]
 async fn wallet_with_unlock(
@@ -1368,6 +1443,7 @@ async fn wallet_import_orphan(state: State<'_, AppState>, name: String) -> Resul
 async fn wallet_backup(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
     let ep = state.endpoint();
     let wallet = state.wallet();
+    let st = state.inner().clone();
     blocking(move || {
         let name = format!("{}-backup.dat", wallet.clone().unwrap_or_else(|| "wallet".into()));
         let Some(fp) =
@@ -1378,6 +1454,15 @@ async fn wallet_backup(app: tauri::AppHandle, state: State<'_, AppState>) -> Res
         let path = fp.into_path().map_err(|e| e.to_string())?;
         ep.call_raw("backupwallet", json!([path.display().to_string()]), wallet.as_deref(), Duration::from_secs(120))
             .map_err(|e| e.to_ui())?;
+        // remember when, for the security checklist on the Overview page
+        {
+            let mut s = st.settings.lock().unwrap();
+            let key = s.wallet.clone();
+            let now =
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            s.wallet_opts.backups.insert(key, now);
+            let _ = s.save(&st.settings_path);
+        }
         Ok(Some(path.display().to_string()))
     })
     .await?
@@ -2187,6 +2272,7 @@ pub fn run() {
             wallet_rename,
             wallet_scan,
             wallet_import_orphan,
+            wallet_quote,
             wallet_delete,
             app_log,
             diagnostics,

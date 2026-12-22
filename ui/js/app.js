@@ -311,18 +311,19 @@ async function togglePrivacy() {
 
 function paletteItems() {
   const go = (v) => () => { location.hash = v; };
-  const pages = NAV.flatMap(([g, items]) => items.map(([id, label, key]) => ({ label, hint: key || g, icon: id, keywords: g, run: go(id) })));
+  // each item has a group (the palette shows them as sections); `hint` is only a key shortcut
+  const pages = NAV.flatMap(([g, items]) => items.map(([id, label, key]) => ({ label, hint: key || '', group: `Go to · ${g}`, icon: id, keywords: g, run: go(id) })));
   const m = store.get().miner;
   const acts = [
-    m.running ? { label: 'Stop mining', icon: 'mining', keywords: 'miner', run: () => invoke('miner_stop') } : { label: 'Start mining…', icon: 'mining', keywords: 'miner', run: go('mining') },
-    { label: prefs.hide ? 'Show balances' : 'Hide balances', hint: 'Ctrl+H', icon: 'eye', keywords: 'privacy mask', run: togglePrivacy },
-    { label: 'Toggle sidebar', hint: 'Ctrl+B', icon: 'rail', keywords: 'collapse expand menu', run: toggleRail },
-    { label: 'Refresh price', icon: 'markets', keywords: 'ticker freiexchange biconomy', run: () => ctx.ticker?.refresh() },
-    { label: 'Test reward chime', icon: 'play', keywords: 'sound bell', run: () => ring({ volume: store.get().settings.display?.volume ?? 0.7 }) },
-    { label: 'Back up wallet…', icon: 'wallets', keywords: 'backup save', run: go('wallets') },
-    { label: 'Open boostr.live', hint: '↗', icon: 'links', keywords: 'video', run: () => openLink(LINKS.boostr.url) },
-    { label: 'Open globalboo.st', hint: '↗', icon: 'links', keywords: 'website home', run: () => openLink(LINKS.website.url) },
-    ...LINKS.explorers.map((e) => ({ label: `Open ${e.name}`, hint: '↗', icon: 'links', keywords: 'explorer block', run: () => openLink(e.url) })),
+    m.running ? { label: 'Stop mining', icon: 'mining', group: 'Actions', keywords: 'miner', run: () => invoke('miner_stop') } : { label: 'Start mining…', icon: 'mining', group: 'Actions', keywords: 'miner', run: go('mining') },
+    { label: prefs.hide ? 'Show balances' : 'Hide balances', hint: 'Ctrl+H', group: 'Actions', icon: 'eye', keywords: 'privacy mask', run: togglePrivacy },
+    { label: 'Toggle sidebar', hint: 'Ctrl+B', group: 'Actions', icon: 'rail', keywords: 'collapse expand menu', run: toggleRail },
+    { label: 'Refresh price', group: 'Actions', icon: 'markets', keywords: 'ticker freiexchange biconomy', run: () => ctx.ticker?.refresh() },
+    { label: 'Test reward chime', group: 'Actions', icon: 'play', keywords: 'sound bell', run: () => ring({ volume: store.get().settings.display?.volume ?? 0.7 }) },
+    { label: 'Back up wallet…', group: 'Actions', icon: 'wallets', keywords: 'backup save', run: go('wallets') },
+    { label: 'Open boostr.live', hint: '↗', group: 'Websites', icon: 'links', keywords: 'video', run: () => openLink(LINKS.boostr.url) },
+    { label: 'Open globalboo.st', hint: '↗', group: 'Websites', icon: 'links', keywords: 'website home', run: () => openLink(LINKS.website.url) },
+    ...LINKS.explorers.map((e) => ({ label: `Open ${e.name}`, hint: '↗', group: 'Websites', icon: 'links', keywords: 'explorer block', run: () => openLink(e.url) })),
   ];
   return [...pages, ...acts];
 }

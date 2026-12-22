@@ -231,12 +231,28 @@ export default {
       if (!(await check(true))) return;
       const total = recipients.reduce((a, r) => a + +r.amount, 0);
       const fee = el('sd-feerate').value.trim() ? `${el('sd-feerate').value.trim()} sat/vB (custom)` : `target ${el('sd-target').selectedOptions[0].textContent}`;
+      // The exact fee: the node funds the payment without sending it (no passphrase needed).
+      let q = null;
+      el('sd-go').disabled = true; el('sd-go').textContent = 'Working out the fee…';
+      try { q = await invoke('wallet_quote', { request: request(false) }); } catch (e) {
+        if (/insufficient|not enough/i.test(String(e))) { banner(`Not enough spendable BSTY for this payment and its fee. ${esc(String(e).replace(/^node error -?\d+:\s*/i, ''))}`, 'error', 'check'); return; }
+        q = null; // older node or other problem: fall back to the estimate
+      } finally { if (alive && el('sd-go')) el('sd-go').textContent = 'Review payment'; }
+      if (!alive) return;
+      const feeAmt = q && Number.isFinite(+q.fee) ? +q.fee : null;
+      const subN = recipients.filter((r) => r.subtractFee).length;
+      const charged = feeAmt == null ? null : subN ? total : total + feeAmt;
+      const px = store.get().price?.lastUsd;
+      const usd = (n) => (!px ? '' : n * px < 0.01 ? ' <span class="muted">(&lt; $0.01)</span>' : ` <span class="muted">(≈ $${(n * px).toLocaleString(undefined, { maximumFractionDigits: n * px < 1 ? 3 : 2 })})</span>`);
+      const gets = (r) => (feeAmt != null && r.subtractFee ? +r.amount - feeAmt / subN : +r.amount);
       const go = await modal(`
         <h2>Review payment</h2>
         <table class="data"><thead><tr><th>To</th><th class="num">Amount</th></tr></thead><tbody>
-        ${recipients.map((r) => `<tr><td>${r.label ? `<b>${esc(r.label)}</b><br>` : ''}<span class="addr">${esc(r.address.trim())}</span>${r.subtractFee ? '<div class="muted" style="font-size:12px">fee subtracted from this amount</div>' : ''}</td><td class="num">${esc(B(+r.amount, { mask: false }))}</td></tr>`).join('')}
+        ${recipients.map((r) => `<tr><td>${r.label ? `<b>${esc(r.label)}</b><br>` : ''}<span class="addr">${esc(r.address.trim())}</span>${r.subtractFee ? `<div class="muted" style="font-size:12px">fee taken out of this amount${feeAmt != null ? `: they get ${esc(B(gets(r), { mask: false }))}` : ''}</div>` : ''}</td><td class="num">${esc(B(+r.amount, { mask: false }))}</td></tr>`).join('')}
         </tbody></table>
-        <dl class="kv" style="margin-top:12px"><dt>Total</dt><dd>${esc(B(total, { mask: false }))} + fee</dd><dt>Fee</dt><dd>${esc(fee)}</dd><dt>Fee bump</dt><dd>${el('sd-rbf').checked ? 'allowed (RBF)' : 'off'}</dd>${selected.size ? `<dt>Inputs</dt><dd>${selected.size} chosen</dd>` : ''}</dl>
+        <dl class="kv rv-sum" style="margin-top:12px">${feeAmt != null
+          ? `<dt>Network fee</dt><dd><b>${esc(B(feeAmt, { mask: false }))}</b>${usd(feeAmt)}<br><span class="muted small">${esc(fee)}</span></dd><dt>Total charged</dt><dd><b>${esc(B(charged, { mask: false }))}</b>${usd(charged)}</dd>`
+          : `<dt>Total</dt><dd>${esc(B(total, { mask: false }))} + fee</dd><dt>Fee</dt><dd>${esc(fee)} <span class="muted">(exact fee unavailable)</span></dd>`}<dt>Fee bump</dt><dd>${el('sd-rbf').checked ? 'allowed (RBF)' : 'off'}</dd>${selected.size ? `<dt>Inputs</dt><dd>${selected.size} chosen</dd>` : ''}</dl>
         <div class="actions"><button class="btn" data-x="0" autofocus>Cancel</button><button class="btn primary" data-x="1" disabled>Send ${esc(B(total, { mask: false }))}</button></div>`,
       { wide: recipients.length > 1, onMount: (box, close) => {
         // Cancel has focus and Send unlocks after a moment, so a double Enter can't pay.

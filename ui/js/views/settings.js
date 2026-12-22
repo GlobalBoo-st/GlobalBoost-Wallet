@@ -53,7 +53,7 @@ export default {
         ${chk('o-zeroconf', 'Spend unconfirmed change', n.spendZeroConfChange, 'Lets you spend change from your own transactions before it confirms.')}
         ${chk('o-psbt', 'Enable PSBT controls', wo.psbtControls, 'Adds “Create unsigned (PSBT)” to Send, for offline signing and multisig.')}
         ${chk('o-rbf', 'Allow fee bumping by default (Replace-By-Fee)', n.walletRbf)}
-        <div class="field"><label for="o-target">Default confirmation target</label><select id="o-target">${[2, 6, 12, 24, 144, 1008].map((b) => `<option value="${b}" ${wo.confTarget === b ? 'selected' : ''}>${b} blocks</option>`).join('')}</select></div>
+        <div class="field"><label for="o-target">Default fee speed (Send)</label><select id="o-target">${[[2, '~20 min (fast)'], [6, '~1 hour (normal)'], [12, '~2 hours'], [24, '~4 hours'], [144, '~1 day (cheap)'], [1008, '~1 week (cheapest)']].map(([b, l]) => `<option value="${b}" ${wo.confTarget === b ? 'selected' : ''}>${l} · ${b} blocks</option>`).join('')}</select></div>
         <div class="field"><label for="o-unlock">Keep the wallet unlocked after a send for (seconds)</label><input id="o-unlock" class="mono" type="number" min="10" max="600" value="${wo.unlockSeconds}"></div>
         ${chk('o-autocreate', 'Create a wallet automatically if none exists', wo.autoCreate !== false, 'When the node starts and there is no wallet at all, one is created and opened for you.')}
         ${fld('o-defname', 'Name for new wallets', wo.defaultName ?? 'BSTY_Wallet', 'Used for the automatic wallet and suggested in Create wallet. Rename existing wallets on the Wallets page.', 'maxlength="64"')}

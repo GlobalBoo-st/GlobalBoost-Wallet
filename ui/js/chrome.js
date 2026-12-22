@@ -154,10 +154,20 @@ export function initPalette({ items, icons }) {
     const draw = () => {
       const q = input.value.trim().toLowerCase();
       const all = items();
-      list = q ? all.map((it, i) => [score(it, q), i, it]).filter(([sc]) => sc >= 0).sort((x, y) => x[0] - y[0] || x[1] - y[1]).map(([, , it]) => it).slice(0, 12) : all.slice(0, 12);
+      const ranked = q ? all.map((it, i) => [score(it, q), i, it]).filter(([sc]) => sc >= 0).sort((x, y) => x[0] - y[0] || x[1] - y[1]).map(([, , it]) => it).slice(0, 14) : all;
+      // sections: groups in the order their best match appears; items keep their rank inside
+      const order = [];
+      for (const it of ranked) if (!order.includes(it.group || '')) order.push(it.group || '');
+      list = order.flatMap((g) => ranked.filter((it) => (it.group || '') === g));
       sel = Math.min(sel, Math.max(0, list.length - 1));
-      ul.innerHTML = list.length ? list.map((it, i) => `<li role="option" id="pal-${i}" data-i="${i}" aria-selected="${i === sel}"><svg viewBox="0 0 24 24" aria-hidden="true">${icons[it.icon] || icons.links}</svg>${esc(it.label)}<span class="k">${esc(it.hint || '')}</span></li>`).join('')
-        : '<li aria-disabled="true">No matches</li>';
+      let html = '', lastG = null;
+      list.forEach((it, i) => {
+        const g = it.group || '';
+        if (g !== lastG) { if (g) html += `<li class="pal-group" role="presentation" aria-hidden="true">${esc(g)}</li>`; lastG = g; }
+        const k = it.hint ? `<span class="k">${it.hint === '↗' ? '↗' : esc(it.hint).split('+').map((x) => `<kbd>${x}</kbd>`).join('')}</span>` : '';
+        html += `<li role="option" id="pal-${i}" data-i="${i}" aria-selected="${i === sel}"${g ? ` aria-describedby="pal-g-${order.indexOf(g)}"` : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${icons[it.icon] || icons.links}</svg>${esc(it.label)}${k}</li>`;
+      });
+      ul.innerHTML = list.length ? html + order.map((g, i) => `<li hidden id="pal-g-${i}">${esc(g)}</li>`).join('') : '<li aria-disabled="true">No matches</li>';
       if (list.length) { input.setAttribute('aria-activedescendant', `pal-${sel}`); ul.querySelector(`#pal-${sel}`)?.scrollIntoView({ block: 'nearest' }); } else input.removeAttribute('aria-activedescendant');
     };
     const run = (i) => { const it = list[i]; if (!it) return; close(); it.run(); };

@@ -6,7 +6,7 @@ import { nodePhase } from '../syncstate.js';
 
 export default {
   mount(root, ctx) {
-    const { store, invoke } = ctx;
+    const { store, invoke, toast } = ctx;
     root.innerHTML = `
       <div class="page-head"><div><h1>Overview</h1><div class="sub" id="ov-sub">your balance and activity</div></div></div>
       <div class="banner" id="ov-banner"><div class="msg" id="ov-msg"></div></div>
@@ -41,16 +41,81 @@ export default {
             <div class="section-label" style="margin-bottom:8px">Miner</div>
             <div class="big" id="ov-m-rate">Idle</div>
             <div class="muted mono" style="font-size:11px;margin-top:4px" id="ov-m-f">Open Mining to start</div>
+            <div class="ov-mc" id="ov-mc">
+              <button class="btn small primary" id="ov-m-go">▶ Start</button>
+              <span class="ov-thr" role="group" aria-label="CPU threads"><button class="btn small ghost" id="ov-t-minus" aria-label="One thread less">−</button><b id="ov-t-n">–</b><span class="muted small">threads</span><button class="btn small ghost" id="ov-t-plus" aria-label="One thread more">+</button></span>
+            </div>
           </div>
           <span class="pill" id="ov-m-pill" data-state="idle">IDLE</span>
         </div>
       </div>
+      <section class="card pad ov-sec" id="ov-sec" aria-labelledby="ov-sec-h" style="margin-top:12px">
+        <div class="section-label" id="ov-sec-h" style="margin-bottom:8px">Security checklist</div>
+        <ul class="ov-check" id="ov-check"><li class="muted">Checking…</li></ul>
+      </section>
       <div class="grid g2" style="margin-top:12px">
         <div class="card link-card" data-url="${LINKS.boostr.url}"><b>boostr.live ↗</b><span>Private video meetings on the GlobalBoost network</span></div>
         <div class="card link-card" data-url="${LINKS.explorers[0].url}"><b>Block explorer ↗</b><span>Browse blocks, transactions and addresses</span></div>
       </div>`;
     const el = (id) => $('#' + id, root);
-    el('ov-mine').addEventListener('click', () => { location.hash = 'mining'; });
+    el('ov-mine').addEventListener('click', (e) => { if (e.target.closest('.ov-mc')) return; location.hash = 'mining'; });
+    // ── quick miner controls: start/stop and threads without leaving Overview ──
+    const cores = store.get().info?.cores || 1;
+    const curThreads = () => { const m = store.get().miner; return m.running && m.threadsTotal ? m.threadsTotal : (store.get().settings.miner?.threads || Math.max(1, cores - 1)); };
+    let thrBusy = false;
+    const setThreads = async (d) => {
+      if (thrBusy) return;
+      const n = Math.min(cores, Math.max(1, curThreads() + d));
+      thrBusy = true; el('ov-t-n').textContent = n;
+      try {
+        await invoke('miner_set_threads', { threads: n });
+        const st = store.get().settings; store.set({ settings: { ...st, miner: { ...st.miner, threads: n } } });
+      } catch (e) { toast(String(e), 'error'); } finally { thrBusy = false; render(store.get()); }
+    };
+    el('ov-t-minus').addEventListener('click', () => setThreads(-1));
+    el('ov-t-plus').addEventListener('click', () => setThreads(1));
+    el('ov-m-go').addEventListener('click', async () => {
+      const m = store.get().miner, b = el('ov-m-go');
+      b.disabled = true;
+      try {
+        if (m.running || m.state === 'paused') { await invoke('miner_stop'); toast('Mining stopped', 'ok'); }
+        else {
+          const f = store.get().settings.miner;
+          await invoke('miner_start', { form: { ...f, threads: f.threads || Math.max(1, cores - 1) } });
+          toast('Mining started', 'ok');
+        }
+      } catch (e) { toast(`${String(e).replace(/^Error:\s*/, '')} Open the Mining page to finish setting it up.`, 'error'); }
+      finally { b.disabled = false; }
+    });
+
+    // ── security checklist: encrypted? backed up? ──
+    const DAY_S = 86400;
+    const drawSecurity = async () => {
+      const box = el('ov-check'); if (!box) return;
+      let wi = null;
+      try { wi = await invoke('rpc', { method: 'getwalletinfo' }); } catch { /* no wallet */ }
+      if (!el('ov-check')) return;
+      if (!wi) { box.innerHTML = '<li class="muted">Open a wallet to see its checklist.</li>'; return; }
+      const st = store.get().settings, name = st.wallet || '';
+      const at = st.walletOpts?.backups?.[name];
+      const age = at ? Math.floor(Date.now() / 1000 - at) : null;
+      const enc = wi.unlocked_until !== undefined;
+      const recent = age != null && age < 30 * DAY_S;
+      const item = (ok, title, sub, btn) => `<li class="${ok ? 'ok' : 'todo'}"><span class="ck" aria-hidden="true">${ok ? '✓' : '!'}</span><div><b>${title}</b><span class="muted small">${sub}</span></div>${btn || ''}</li>`;
+      box.innerHTML = [
+        item(enc, enc ? 'Wallet encrypted' : 'Wallet not encrypted', enc ? 'A passphrase is needed to spend.' : 'Anyone using this computer could spend your coins.', enc ? '' : '<button class="btn small primary" data-sec="encrypt">Set a passphrase</button>'),
+        item(recent, at ? `Last backup ${age < DAY_S ? 'today' : `${Math.floor(age / DAY_S)} day${Math.floor(age / DAY_S) === 1 ? '' : 's'} ago`}` : 'No backup made from this app', recent ? 'Keep the file somewhere safe, away from this computer.' : at ? 'Back up again: newer addresses may not be in the old file.' : 'Without a backup, a broken disk means lost coins.', `<button class="btn small${recent ? ' ghost' : ' primary'}" data-sec="backup">${recent ? 'Back up again' : 'Back up now'}</button>`),
+      ].join('');
+      el('ov-sec').dataset.state = enc && recent ? 'ok' : 'todo';
+    };
+    el('ov-check').addEventListener('click', async (e) => {
+      const a = e.target.closest('[data-sec]')?.dataset.sec;
+      if (a === 'encrypt') { sessionStorage.setItem('gb-encrypt', '1'); location.hash = 'wallets'; }
+      if (a === 'backup') {
+        try { const f = await invoke('wallet_backup'); if (f) { toast(`Backup saved: ${f}`, 'ok'); store.set({ settings: await invoke('settings_get') }); drawSecurity(); } } catch (err) { toast(String(err), 'error'); }
+      }
+    });
+    drawSecurity();
     root.querySelectorAll('[data-url]').forEach((c) => c.addEventListener('click', () => openLink(c.dataset.url)));
     el('ov-mine').addEventListener('keydown', (e) => { if (e.key === 'Enter') location.hash = 'mining'; });
 
@@ -126,13 +191,17 @@ export default {
       const m = s.miner;
       el('ov-m-pill').dataset.state = m.state; el('ov-m-pill').textContent = m.state.toUpperCase();
       el('ov-m-rate').textContent = m.running ? formatRate(m.hashrate) : m.state === 'paused' ? 'Paused' : 'Idle';
-      el('ov-m-f').textContent = m.running || m.state === 'paused' ? `${int(m.accepted)} accepted · ${m.stale}/${m.rejected} stale/rej` : 'Open Mining to start';
+      el('ov-m-f').textContent = m.running || m.state === 'paused' ? `${int(m.accepted)} accepted · ${m.stale}/${m.rejected} stale/rej` : 'Start here, or open Mining for the details';
+      const live = m.running || m.state === 'paused';
+      const go = el('ov-m-go');
+      go.textContent = live ? '■ Stop' : '▶ Start'; go.classList.toggle('primary', !live); go.classList.toggle('danger', live);
+      if (!thrBusy) { const t = curThreads(); el('ov-t-n').textContent = t; el('ov-t-minus').disabled = t <= 1; el('ov-t-plus').disabled = t >= cores; }
     };
     let lastWallet = activeWallet();
     const unsub = store.sub((s) => {
       render(s); fiat();
       const w = s.settings?.wallet ?? '';
-      if (w !== lastWallet) { lastWallet = w; clearBalances(); el('ov-tx').innerHTML = ''; refresh(); }
+      if (w !== lastWallet) { lastWallet = w; clearBalances(); el('ov-tx').innerHTML = ''; refresh(); drawSecurity(); }
     });
     render(store.get());
     refresh();

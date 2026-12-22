@@ -44,9 +44,9 @@ export default {
         <div><h1>Mining</h1><div class="sub">cpuminer-opt · yescrypt · BSTY</div></div>
         <span class="pill" id="pill" data-state="idle">IDLE</span>
         <div class="grow"></div>
-        <button class="btn danger" id="stop">Stop</button>
-        <button class="btn warn" id="pause">Pause</button>
-        <button class="btn primary" id="start" style="min-width:128px">Start mining</button>
+        <button class="btn ghost" id="pause" title="Pause keeps this session's totals; Resume carries on">Pause</button>
+        <button class="btn danger mine-toggle" id="stop" title="Stop ends this mining session">■ Stop mining</button>
+        <button class="btn primary mine-toggle" id="start">▶ Start mining</button>
       </div>
       <div class="sch-info" id="sch-info" hidden><span class="sch-info-ic" aria-hidden="true">🗓</span><span id="sch-info-txt" role="status" aria-live="polite"></span><span class="grow"></span><button class="btn small" id="sch-info-resume" hidden>Resume schedule</button><a class="btn ghost small" href="#schedule">Open schedule</a></div>
       <div class="banner" id="banner"><div class="msg" id="banner-msg"></div><button class="btn ghost small" id="banner-x" aria-label="Dismiss">✕</button></div>
@@ -110,6 +110,7 @@ export default {
         <div class="grid" style="gap:12px">
           <div class="stage" id="stage"><canvas id="stage-canvas" aria-label="Mining state animation" role="img"></canvas><button type="button" class="fs" id="stage-fs" title="Full screen (Esc to leave)">⛶ Full screen</button></div>
           <div class="grid g3">
+            <div class="card tile earn" data-accent="positive" id="tile-earn"><div class="cap">Estimated earnings${tip("What your current hashrate earns on average at today's difficulty and block reward, before pool fees. Real payouts go up and down with luck, difficulty and the pool.")}</div><div class="val" id="t-earn">—</div><div class="foot" id="t-earn-f">starts once the miner reports a hashrate</div></div>
             <div class="card tile" data-accent="positive"><div class="cap">Hashrate${tip("How many guesses per second your CPU makes. Higher is better. kH/s = thousands per second.")}</div><div class="val" id="t-rate">—</div><div class="foot" id="t-rate-f">waiting for first report</div></div>
             <div class="card tile" data-accent="share" id="tile-acc"><div class="cap">Accepted shares${tip("Proofs of work the pool accepted. Pools pay according to your shares.")}</div><div class="val" id="t-acc">0</div><div class="foot" id="t-acc-f">0 submitted</div></div>
             <div class="card tile" id="tile-rej"><div class="cap">Stale / Rejected${tip("Stale: found just after a new block, so it arrived too late. Rejected: refused by the pool. A few is normal. Many means a network or setup problem.")}</div><div class="val" id="t-rej">0 / 0</div><div class="foot" id="t-rej-f">no errors</div></div>
@@ -450,7 +451,7 @@ export default {
       const paused = m.state === 'paused';
       if (lastState === 'error' && m.state !== 'error') el('banner').classList.remove('show'); // recovered
       el('start').disabled = pending || m.running || paused || !minerReady();
-      el('start').textContent = m.state === 'error' && !m.running ? 'Retry' : 'Start mining';
+      el('start').textContent = m.state === 'error' && !m.running ? '↻ Retry' : '▶ Start mining';
       el('pause').disabled = pending || !(m.running || paused);
       el('pause').hidden = !(m.running || paused);
       el('start').hidden = m.running || paused;
@@ -504,6 +505,16 @@ export default {
       const diff = +mi.difficulty || 0, net = +mi.networkhashps || 0, mine = m.running ? +m.hashrate || 0 : 0;
       const solo = mine > 0 && diff > 0 ? human(diff * 4294967296 / mine) : '—';
       const share = mine > 0 && net > 0 ? `${(100 * mine / net).toPrecision(2)}%` : '—';
+      // expected BSTY/day = blocks/day you'd find on average × block reward (a pool pays the
+      // same on average, in small steady amounts, minus its fee)
+      const height = +mi.blocks || 0;
+      const reward = 25 / 2 ** Math.floor(Math.max(0, height - 1) / 480000); // halves every 480,000 blocks
+      const perDay = mine > 0 && diff > 0 ? (mine * 86400 / (diff * 4294967296)) * reward : 0;
+      const px = store.get().price?.lastUsd;
+      const fmtB = (n) => (n >= 100 ? n.toFixed(0) : n >= 1 ? n.toFixed(2) : n.toPrecision(2));
+      el('t-earn').textContent = perDay ? `≈ ${fmtB(perDay)} BSTY/day` : '—';
+      el('tile-earn').title = perDay ? `Your ${formatRate(mine)} out of the network's ${formatRate(net)}, at difficulty ${diff.toPrecision(4)} and ${reward} BSTY per block, before pool fees.` : '';
+      el('t-earn-f').textContent = perDay ? `≈ ${fmtB(perDay * 7)} a week · ≈ ${fmtB(perDay * 30)} a month${px ? ` · ≈ $${(perDay * px).toFixed(perDay * px < 1 ? 3 : 2)}/day` : ''}` : (m.running ? 'waiting for network stats' : 'starts once the miner reports a hashrate');
       o.innerHTML = `Network: <b>${formatRate(net)}</b> · difficulty <b>${diff.toPrecision(4)}</b> · your share of the network <b>${share}</b> · solo, you'd find a block about every <b>${solo}</b> ${tip('Estimate from your hashrate and the current difficulty. Luck varies a lot. In a pool you get paid for shares instead, so payouts are smaller but regular.')}`;
     }
     // ── learning & play

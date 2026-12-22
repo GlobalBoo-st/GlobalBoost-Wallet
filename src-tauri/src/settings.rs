@@ -225,6 +225,9 @@ pub struct WalletOptions {
     pub auto_create: bool,
     /// Name for that wallet (and the default in "Create wallet").
     pub default_name: String,
+    /// When each wallet was last backed up from this app (wallet name → unix seconds),
+    /// for the security checklist.
+    pub backups: std::collections::BTreeMap<String, u64>,
 }
 
 impl Default for WalletOptions {
@@ -236,6 +239,7 @@ impl Default for WalletOptions {
             conf_target: 6,
             auto_create: true,
             default_name: "BSTY_Wallet".into(),
+            backups: Default::default(),
         }
     }
 }

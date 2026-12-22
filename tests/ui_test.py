@@ -169,7 +169,7 @@ with sync_playwright() as p:
     pg.wait_for_selector("#steps")
     check(pg.locator(".step").count() == 4, "4 quick-start steps")
     check("Ready to mine" in pg.inner_text("#explain"), "idle explainer")
-    check(pg.locator("#cfg .tip").count() >= 8 and pg.locator(".tile .tip").count() == 6, "help tips on fields and tiles")
+    check(pg.locator("#cfg .tip").count() >= 8 and pg.locator(".tile .tip").count() == 7, "help tips on fields and tiles (incl. earnings)")
     check(pg.locator("details.learn").count() == 1, "how-mining-works section")
     check(pg.locator(".step.now").first.get_attribute("data-s") == "2", "step 2 (address) is current")
     pg.click("#start"); pg.wait_for_timeout(400)

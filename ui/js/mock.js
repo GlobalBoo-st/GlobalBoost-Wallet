@@ -32,7 +32,7 @@ export function createMock() {
     window: { minimizeToTray: false, minimizeOnClose: false, startOnLogin: false, startMinimized: false },
     display: { unit: 'BSTY', textScale: 1.12, hideBalances: false, txUrls: 'https://bstyexplorer.globalboost.info/tx/%s\nhttps://xxplorer.globalboo.st/tx/%s', animations: true, soundOnReward: true, soundOnShare: false, volume: 0.7, showTicker: true, sidebarCollapsed: false, borderSpark: true, intro: true },
     schedule: { enabled: false, outside: 0, windows: [] },
-    walletOpts: { coinControl: false, psbtControls: false, unlockSeconds: 60, confTarget: 6, autoCreate: true, defaultName: 'BSTY_Wallet' },
+    walletOpts: { coinControl: false, psbtControls: false, unlockSeconds: 60, confTarget: 6, autoCreate: true, defaultName: 'BSTY_Wallet', backups: {} },
     requests: [],
     progress: { shares: 0, blocks: 0, miningSeconds: 0, hashes: 0, achievements: {} },
     miner: { preset: 'zpool', url: PRESETS[0].url, payoutAddress: '', login: '', password: PRESETS[0].password, algo: 'yescrypt', threads: 0, binary: '', extraArgs: '', lowPriority: true },
@@ -370,7 +370,7 @@ export function createMock() {
       return to;
     },
     price_ticker: async () => { if (!settings.display.showTicker) throw new Error('The price ticker is turned off in Settings → Display.'); await sleep(150); return priceTicker(); },
-    app_info: () => ({ version: '0.8.4', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: pack.installed ? 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner' : null, variants: pack.installed ? LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })) : [], autoVariant: pack.installed ? 'cpuminer-avx2-sha' : null, presets: PRESETS }),
+    app_info: () => ({ version: '0.8.5', platform: 'windows', cpuBrand: 'AMD Ryzen 7 3700X 8-Core Processor', cpuSummary: 'AVX2 SHA AES SSE4.2', cores: 8, bundleDir: pack.installed ? 'C:\\Users\\you\\AppData\\Local\\st.globalboo.desktop\\miner' : null, variants: pack.installed ? LADDER.map((s) => ({ stem: s, supported: SUPPORTED.has(s) })) : [], autoVariant: pack.installed ? 'cpuminer-avx2-sha' : null, presets: PRESETS }),
     settings_get: () => structuredClone(settings),
     settings_set: ({ settings: s }) => { const before = JSON.stringify(settings.schedule); Object.assign(settings, structuredClone(s)); if (JSON.stringify(settings.schedule) !== before) setTimeout(schedTick, 0); },
     node_status: () => node.bootstrap ? {
@@ -399,6 +399,15 @@ export function createMock() {
       if (settings.wallet === name) settings.wallet = wallet.wallets[0] || '';
       return { movedTo: `C:\\Users\\you\\AppData\\Roaming\\GlobalBoost\\deleted_wallets\\${name}.deleted-1766329260`, active: settings.wallet };
     },
+    wallet_quote: async ({ request: r }) => {
+      for (const [i, rc] of r.recipients.entries()) if (!ADDR.test(rc.address)) throw new Error(`Recipient ${i + 1}: not a valid GlobalBoost address.`);
+      const total = r.recipients.reduce((a, x) => a + +x.amount, 0);
+      const rate = r.feeRate ? +r.feeRate : ({ 1: 12, 2: 8, 6: 4, 12: 2, 24: 1, 144: 1 }[r.confTarget] || 4);
+      const fee = +((140 + 34 * r.recipients.length) * rate / 1e8).toFixed(8);
+      if (total + (r.recipients.some((x) => x.subtractFee) ? 0 : fee) > balances().mine.trusted) throw new Error('node error -4: Insufficient funds');
+      await new Promise((ok) => setTimeout(ok, 150));
+      return { fee };
+    },
     wallet_send: async ({ request: r }) => {
       for (const [i, rc] of r.recipients.entries()) {
         if (!ADDR.test(rc.address)) throw new Error(`Recipient ${i + 1}: not a valid GlobalBoost address.`);
@@ -425,7 +434,7 @@ export function createMock() {
       if (passphrase) rpc('walletpassphrase', [passphrase, 60]);
       try { return rpc(method, params); } finally { wallet.unlockedUntil = 0; }
     },
-    wallet_backup: () => 'C:\\Users\\you\\Documents\\main-backup.dat',
+    wallet_backup: () => { settings.walletOpts.backups = { ...(settings.walletOpts.backups || {}), [settings.wallet]: Math.floor(Date.now() / 1000) }; return 'C:\\Users\\you\\Documents\\main-backup.dat'; },
     wallet_restore: () => null,
     psbt_open_file: () => PSBT_UNSIGNED,
     psbt_save_file: () => 'C:\\Users\\you\\transaction.psbt',

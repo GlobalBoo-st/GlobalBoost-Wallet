@@ -123,7 +123,7 @@ with sync_playwright() as p:
 
     # ── palette ranking ───────────────────────────────────────────────
     pg.keyboard.press("Control+k"); pg.keyboard.type("wal"); pg.wait_for_timeout(150)
-    first = pg.locator(".palette li").first.inner_text()
+    first = pg.locator(".palette li[role=option]").first.inner_text()
     check("Wallets" in first, f"palette: 'wal' lists Wallets first ({first!r})")
     pg.keyboard.press("Tab"); pg.keyboard.press("Escape"); pg.wait_for_timeout(150)
     check(pg.locator(".palette").count() == 0, "palette: Esc works after Tab")
@@ -375,6 +375,53 @@ with sync_playwright() as p:
     pg.wait_for_function("!document.querySelector(\"[data-delete='cold']\")", timeout=8000)
     check("cold" not in pg.evaluate("window.__gb.mock.wallet.dir"), "the wallet is gone from the list")
     check(pg.evaluate("window.__gb.store.get().settings.wallet") == "main", "the active wallet is unchanged")
+
+    # ── 0.8.5: palette sections ──
+    pg.evaluate("location.hash = 'overview'"); pg.wait_for_timeout(400)
+    pg.keyboard.press("Control+k"); pg.wait_for_selector(".palette input")
+    groups = pg.locator(".palette li.pal-group").all_inner_texts()
+    check(any("WALLET" in g.upper() for g in groups) and any("ACTIONS" in g.upper() for g in groups) and any("WEBSITES" in g.upper() for g in groups), f"palette shows group headings ({groups[:5]})")
+    check(pg.locator(".palette li[role=option] .k kbd").count() >= 2, "shortcuts shown as key chips")
+    pg.keyboard.press("Escape"); pg.wait_for_timeout(200)
+
+    # ── 0.8.5: security checklist + quick miner controls on Overview ──
+    pg.evaluate("window.__gb.invoke('miner_stop'); 0"); pg.wait_for_timeout(300)
+    pg.evaluate("location.hash = 'transactions'"); pg.wait_for_timeout(200); pg.evaluate("location.hash = 'overview'")
+    pg.wait_for_function("document.querySelectorAll('#ov-check li').length === 2", timeout=8000)
+    t = pg.inner_text("#ov-check")
+    check("Wallet encrypted" in t and ("No backup" in t or "Last backup" in t), f"checklist shows encryption and backup ({t[:80]!r})")
+    pg.click("#ov-check [data-sec='backup']")
+    pg.wait_for_function("document.querySelector('#ov-check').innerText.includes('Last backup today')", timeout=8000)
+    check(True, "backing up from the checklist marks it done")
+    pg.click("#ov-m-go")
+    pg.wait_for_function("window.__gb.store.get().miner.running", timeout=10000); pg.wait_for_timeout(600)
+    check("Stop" in pg.inner_text("#ov-m-go"), "Overview: Start starts the miner and the button becomes Stop")
+    n0 = int(pg.inner_text("#ov-t-n")); pg.click("#ov-t-minus"); pg.wait_for_timeout(900)
+    check(pg.evaluate("window.__gb.store.get().miner.threadsTotal") == n0 - 1, "Overview: − lowers the running miner's threads")
+    pg.click("#ov-m-go"); pg.wait_for_function("!window.__gb.store.get().miner.running", timeout=8000)
+    check(pg.evaluate("location.hash") == "#overview", "Overview controls don't navigate away")
+
+    # ── 0.8.5: Mining earnings tile + single toggle ──
+    pg.evaluate("location.hash = 'mining'"); pg.wait_for_selector("#tile-earn")
+    check(pg.locator("#start").is_visible() and pg.locator("#stop").is_hidden() and pg.locator("#pause").is_hidden(), "idle: only Start shows")
+    pg.evaluate("window.__gb.invoke('miner_start', { form: { ...window.__gb.store.get().settings.miner, threads: 2 } }); 0")
+    pg.wait_for_function("window.__gb.store.get().miner.hashrate > 0", timeout=15000); pg.wait_for_timeout(1200)
+    check(pg.locator("#stop").is_visible() and pg.locator("#start").is_hidden() and pg.locator("#pause").is_visible(), "mining: Stop takes Start's place, Pause beside it")
+    pg.wait_for_function("document.querySelector('#t-earn').textContent.includes('BSTY/day')", timeout=10000)
+    check("a week" in pg.inner_text("#t-earn-f"), f"earnings tile shows BSTY/day and a week ({pg.inner_text('#t-earn')} · {pg.inner_text('#t-earn-f')})")
+    pg.evaluate("window.__gb.invoke('miner_stop'); 0"); pg.wait_for_timeout(300)
+
+    # ── 0.8.5: exact fee on Send review ──
+    pg.evaluate("location.hash = 'send'"); pg.wait_for_selector("#sd-go")
+    pg.locator(".recipient input[data-k=address]").first.fill("YQm4Hk7xF8b2nZr9uVtWc3sLpDeJa1KgEo")
+    pg.locator(".recipient input[data-k=amount]").first.fill("2"); pg.wait_for_timeout(500)
+    pg.click("#sd-go"); pg.wait_for_selector("#modal-back.show .rv-sum", timeout=8000)
+    t = pg.inner_text("#modal-back .modal:not([hidden])")
+    check("Network fee" in t and "Total charged" in t and "+ fee" not in t, f"review shows the exact fee and total ({t[t.find('Network'):t.find('Network')+90]!r})")
+    pg.click("#modal-back .modal:not([hidden]) [data-x='0']"); pg.wait_for_timeout(300)
+    pg.locator(".recipient input[data-k=amount]").first.fill("999999"); pg.wait_for_timeout(500)
+    pg.click("#sd-go"); pg.wait_for_timeout(1500)
+    check(pg.locator("#sd-banner.show").count() == 1 and pg.locator("#modal-back.show").count() == 0, "too much: says so before Review opens")
 
     check(not errors, f"no page errors: {errors[:3]}")
     b.close()

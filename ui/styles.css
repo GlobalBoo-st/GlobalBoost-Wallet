@@ -982,3 +982,34 @@ html.no-anim *, html.no-anim *::before, html.no-anim *::after { animation-durati
 details.adv { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
 details.adv summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .steps[hidden], .sch-info[hidden], .thr[hidden] { display: none; }
+/* Mining: earnings estimate spans the tile row */
+.tile.earn { grid-column: 1 / -1; }
+.tile.earn .val { color: var(--positive); }
+.mine-toggle { min-width: 150px; justify-content: center; }
+/* Overview: quick miner controls + security checklist */
+.ov-mc { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.ov-thr { display: inline-flex; align-items: center; gap: 6px; }
+.ov-thr b { min-width: 1.5em; text-align: center; font-variant-numeric: tabular-nums; }
+.ov-thr .btn { width: 28px; padding: 0; justify-content: center; border: 1px solid var(--border-strong); }
+.ov-check { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
+.ov-check li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); }
+.ov-check li > div { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ov-check .ck { width: 26px; height: 26px; border-radius: 50%; display: grid; place-content: center; font-weight: 700; flex: none; }
+.ov-check li.ok .ck { background: var(--positive-soft); color: var(--positive); }
+.ov-check li.todo { border-color: var(--warning); background: var(--warning-soft); }
+.ov-check li.todo .ck { background: var(--warning); color: var(--window); }
+/* Settings: tick boxes in aligned pairs first, then the fields in aligned pairs */
+.settings-grid { align-items: start; grid-auto-flow: row; gap: 12px 28px; }
+.settings-grid > .check { order: -1; align-self: center; min-height: 32px; display: flex; align-items: center; }
+.settings-grid > span:empty { display: none; }
+.settings-grid > .field, .settings-grid > .row { order: 1; }
+.settings-grid > .full, .settings-grid > .section-label, .settings-grid > hr { grid-column: 1 / -1; }
+.settings-grid > .check:last-of-type { margin-bottom: 6px; }
+@media (max-width: 760px) { .settings-grid { grid-template-columns: minmax(0, 1fr); } }
+.settings-grid::before { content: ''; order: 0; grid-column: 1 / -1; height: 0; border-top: 1px solid var(--border); margin: 2px 0; }
+/* palette sections */
+.palette ul { max-height: 420px; }
+.palette li.pal-group { cursor: default; padding: 10px 12px 4px; font: 700 10.5px var(--font); letter-spacing: 1.2px; text-transform: uppercase; color: var(--dim); background: none !important; }
+.palette li.pal-group:first-child { padding-top: 4px; }
+.palette li .k { display: inline-flex; gap: 3px; }
+.palette li .k kbd { font: 10.5px var(--mono); padding: 1px 5px; border: 1px solid var(--border-strong); border-radius: 4px; color: var(--muted); background: var(--field); }
