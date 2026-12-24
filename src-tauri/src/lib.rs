@@ -1155,7 +1155,10 @@ async fn wallet_send(state: State<'_, AppState>, request: SendRequest) -> Result
         }
         let conf = if fee_rate.is_some() { Value::Null } else { json!(r.conf_target.unwrap_or(6).clamp(1, 1008)) };
         let fee = fee_rate.map(|f| json!(f.parse::<f64>().unwrap_or(1.0))).unwrap_or(Value::Null);
-        let params = json!([outputs, conf, "unset", fee, Value::Object(options)]);
+        // With a confirmation target, name the estimate mode: GlobalBoost Core rejects "unset"
+        // there ("Specify estimate_mode"). With an explicit fee rate it must stay "unset".
+        let mode = if fee_rate.is_some() { "unset" } else { "economical" };
+        let params = json!([outputs, conf, mode, fee, Value::Object(options)]);
 
         let w = wallet.as_deref();
         let unlocked = match r.passphrase.filter(|p| !p.is_empty()).filter(|_| !r.psbt_only) {

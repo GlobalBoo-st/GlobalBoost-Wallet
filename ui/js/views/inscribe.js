@@ -207,7 +207,11 @@ export default {
       $('#in-next', body).addEventListener('click', () => go(2));
       $('#in-copy', body).addEventListener('click', () => copy(address));
       fundState();
-      rpc('getbalances').then((b) => { const t = b?.mine?.trusted; const m = $('#in-main', body); if (m) m.textContent = t == null ? '—' : bsty(t, { mask: false }); }).catch(() => { const m = $('#in-main', body); if (m) m.textContent = 'open a wallet first'; });
+      rpc('getbalances').then((b) => {
+        const t = b?.mine?.trusted; const m = $('#in-main', body); if (!m) return;
+        m.textContent = t == null ? '—' : bsty(t, { mask: false });
+        if (t === 0) { const mv = $('#in-move', body); if (mv) { mv.disabled = true; mv.title = 'Your main wallet has no spendable BSTY'; } m.insertAdjacentHTML('afterend', ' · <span class="muted">add BSTY to your main wallet, or send to the address on the right from another wallet</span>'); }
+      }).catch(() => { const m = $('#in-main', body); if (m) m.textContent = 'open a wallet first'; });
       if (!address) invoke('ord_query', { what: 'receive' }).then((r) => {
         address = (r?.addresses || [])[0] || ''; if (alive && step === 1) draw();
       }).catch((e) => {
