@@ -1,0 +1,14 @@
+{
+  "name": "globalboost-wallet-android",
+  "private": true,
+  "version": "0.1.0",
+  "description": "GlobalBoost Wallet for Android (Tauri 2)",
+  "scripts": {
+    "tauri": "tauri",
+    "ui": "python3 -m http.server -d ui 8766",
+    "test:ui": "python3 tests/ui_test.py http://127.0.0.1:8766/index.html"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

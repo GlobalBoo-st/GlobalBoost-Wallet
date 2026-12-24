@@ -90,7 +90,7 @@ jobs:
         run: |
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          npm i --no-save @tauri-apps/cli@2
+          npm install --no-audit --no-fund
           npx tauri android init --ci
           npx tauri icon src-tauri/icons/icon.png
       - name: Build the APK (arm64 + armv7)
