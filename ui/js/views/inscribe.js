@@ -210,7 +210,11 @@ export default {
       rpc('getbalances').then((b) => { const t = b?.mine?.trusted; const m = $('#in-main', body); if (m) m.textContent = t == null ? '—' : bsty(t, { mask: false }); }).catch(() => { const m = $('#in-main', body); if (m) m.textContent = 'open a wallet first'; });
       if (!address) invoke('ord_query', { what: 'receive' }).then((r) => {
         address = (r?.addresses || [])[0] || ''; if (alive && step === 1) draw();
-      }).catch((e) => banner(esc(msg(e)), 'error'));
+      }).catch((e) => {
+        banner(esc(msg(e)), ['OFFLINE', 'SERVER'].includes(code(e)) ? 'warning' : 'error');
+        const q = $('#in-qr', root); if (q) q.innerHTML = '<span>Couldn\u2019t load the address. <button class="btn ghost small" id="in-retry">Try again</button></span>';
+        $('#in-retry', root)?.addEventListener('click', () => { banner(''); draw(); });
+      });
       $('#in-move', body).addEventListener('click', moveFunds);
     }
 
@@ -434,7 +438,7 @@ export default {
       } catch (e) {
         if (code(e) === 'PENDING') { pending = true; }
         else if (code(e) === 'NOWALLET') { status.walletExists = false; step = 0; draw(); }
-        else banner(esc(msg(e)), code(e) === 'OFFLINE' ? 'warning' : 'error');
+        else banner(esc(msg(e)), ['OFFLINE', 'SERVER'].includes(code(e)) ? 'warning' : 'error');
       }
       if (!alive) return;
       drawWallet(); drawList(); drawSteps();

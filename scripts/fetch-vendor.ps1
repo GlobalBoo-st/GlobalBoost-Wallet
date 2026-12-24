@@ -67,10 +67,10 @@ if (-not (Test-Path (Join-Path $dae "globalboostd.exe"))) { throw "globalboostd.
 Write-Host ("globalboostd.exe SHA-256 " + (Get-FileHash -Algorithm SHA256 (Join-Path $dae "globalboostd.exe")).Hash.ToLower())
 
 # bsty-ord (BSTY Ordinals) for the Inscribe page, from its GitHub release (SHA-256 pinned)
-$ORD_TAG = "v0.3.1"
+$ORD_TAG = "v0.3.2"
 $ORD_DIR = "bsty-ordinals-$ORD_TAG-windows-x86_64"
 $ORD_URL = "https://github.com/globaltoshi/BSTY-Ordinals/releases/download/$ORD_TAG/$ORD_DIR.zip"
-$ORD_SHA = "5b853e5c42f2e660ff652dee77b7279d403d00c1dac17de42fc194a45858e761"
+$ORD_SHA = "20531cc62f70620c0ff2335ecac7c9bbd89d6bc865f5beb2461164c9ebb8caa9"
 $ordZip = Get-Verified "" $ORD_URL $ORD_SHA "$ORD_DIR.zip"
 Expand-Archive -Path $ordZip -DestinationPath (Join-Path $tmp "ord") -Force
 Copy-Item (Join-Path $tmp "ord\$ORD_DIR\bsty-ord.exe") (Join-Path $dae "bsty-ord.exe") -Force

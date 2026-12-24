@@ -149,6 +149,12 @@ pub fn friendly(stderr: &str) -> String {
         "NOWALLET: The inscriptions wallet hasn't been created yet.".into()
     } else if low.contains("already exists") {
         "EXISTS: An inscriptions wallet already exists on this node.".into()
+    } else if low.contains("did not return a block count") || low.contains("failed to retrieve block count") {
+        let detail = s.lines().find(|l| l.contains("HTTP")).map(|l| l.trim().trim_start_matches("error: ").to_string());
+        format!(
+            "SERVER: The inscriptions server (ord-api.globalboo.st) didn't answer as expected, so the wallet can't check which coins hold inscriptions. Try again in a few minutes.{}",
+            detail.map(|d| format!(" Details: {d}")).unwrap_or_default()
+        )
     } else if low.contains("error sending request") || low.contains("connection refused") || low.contains("dns error")
     {
         "OFFLINE: Can't reach the inscriptions server (ord-api.globalboo.st). Check your internet connection and try again."
@@ -182,6 +188,8 @@ mod tests {
         assert!(friendly("error: JSON-RPC error: RPC error response: RpcError { code: -18, message: \"Requested wallet does not exist or is not loaded\" }").starts_with("NOWALLET:"));
         assert!(friendly("error: wallet contains no cardinal utxos").starts_with("FUNDS:"));
         assert_eq!(friendly("error: something odd\n\nbecause:\n- detail here"), "something odd (detail here)");
+        assert!(friendly("thread 'main' panicked at src\\wallet\\wallet_constructor.rs:103:79: wallet failed to retrieve block count from server").starts_with("SERVER:"));
+        assert!(friendly("error: the inscriptions server at https://ord-api.globalboo.st/ did not return a block count (HTTP 403 Forbidden: <!DOCTYPE html>)").contains("HTTP 403"));
     }
 
     #[test]
