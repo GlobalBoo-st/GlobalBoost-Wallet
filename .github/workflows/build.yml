@@ -39,6 +39,7 @@ jobs:
           sleep 1
           python tests/ui_test.py http://127.0.0.1:8765/index.html ui-shots
           python tests/qa_test.py http://127.0.0.1:8765/index.html
+          python tests/inscribe_test.py http://127.0.0.1:8765/index.html ui-shots/inscribe
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: ui-screenshots, path: ui-shots }

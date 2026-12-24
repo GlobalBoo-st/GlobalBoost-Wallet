@@ -13,6 +13,7 @@ const PRESETS = [
 const LADDER = ['cpuminer-avx512-sha-vaes', 'cpuminer-avx512', 'cpuminer-avx2-sha-vaes', 'cpuminer-avx2-sha', 'cpuminer-avx2', 'cpuminer-avx', 'cpuminer-aes-sse42', 'cpuminer-sse2'];
 const SUPPORTED = new Set(['cpuminer-avx2-sha', 'cpuminer-avx2', 'cpuminer-avx', 'cpuminer-aes-sse42', 'cpuminer-sse2']);
 const ADDR = /^([XYxy][1-9A-HJ-NP-Za-km-z]{33}|gb1[02-9ac-hj-np-z]{8,87})$/;
+const WORDS = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split(' ');
 const BLOCKED = ['url', 'user', 'pass', 'userpass', 'algo', 'threads', 'coinbase-addr', 'background', 'syslog', 'config', 'api-remote', 'help', 'version', 'benchmark', 'no-color', 'cert', 'data-file'];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -340,7 +341,34 @@ export function createMock() {
   }
 
   setInterval(() => { schedTick(); }, 3000);
+  const ord = { engine: true, exists: false, sats: 0, pendingSats: 0, confirmAt: 0, items: [], address: 'gb1p' + 'q'.repeat(58) };
   const commands = {
+
+    // Inscriptions (bsty-ord) simulator
+    ord_status: () => ({ engine: ord.engine, mainnet: true, node: true, walletExists: ord.exists, wallet: 'inscriptions', maxBytes: 389000, postageSats: 10000, extensions: ['png', 'jpg', 'txt'] }),
+    ord_create: async () => { if (ord.exists) throw new Error('EXISTS: An inscriptions wallet already exists on this node.'); await sleep(400 / speed); ord.exists = true; return { mnemonic: WORDS.join(' ') }; },
+    ord_restore: async ({ mnemonic }) => { if (mnemonic.split(/\s+/).length !== 12) throw new Error('Enter the 12 (or 24) recovery words, separated by spaces.'); await sleep(400 / speed); ord.exists = true; },
+    ord_query: ({ what }) => {
+      if (!ord.exists) throw new Error('NOWALLET: The inscriptions wallet hasn\u2019t been created yet.');
+      if (ord.pendingSats) {
+        if (Date.now() < ord.confirmAt) throw new Error('PENDING: A payment to the inscriptions wallet is still waiting for its first confirmation (about 10 minutes).');
+        ord.sats += ord.pendingSats; ord.pendingSats = 0;
+      }
+      if (what === 'balance') return { cardinal: ord.sats, ordinal: ord.items.length * 10000, runes: {}, runic: 0, total: ord.sats + ord.items.length * 10000 };
+      if (what === 'receive') return { addresses: [ord.address] };
+      return ord.items.map((id) => ({ inscription: id, location: id.replace(/i0$/, ':0:0'), explorer: `https://ordinals.globalboo.st/inscription/${id}`, postage: 10000 }));
+    },
+    ord_pick_file: () => ({ name: 'boost-rocket.png', size: 18240, media: 'image/png', preview: 'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#38BDF8"/><circle cx="5" cy="5" r="3" fill="#fff"/></svg>') }),
+    ord_inscribe: async ({ request: r }) => {
+      const size = r.source === 'text' ? new TextEncoder().encode(r.text).length : 18240;
+      const fees = Math.round((180 + size / 4) * r.feeRate) + Math.round(150 * r.feeRate);
+      if (fees + 10000 > ord.sats) throw new Error('FUNDS: The inscriptions wallet doesn\u2019t have enough BSTY for this. Add more in step 2.');
+      await sleep((r.dryRun ? 300 : 1200) / speed);
+      const id = hex(64) + 'i0';
+      if (!r.dryRun) { ord.sats -= fees + 10000; ord.items.unshift(id); }
+      return { commit: hex(64), commit_psbt: null, inscriptions: [{ destination: ord.address, id, location: id.replace(/i0$/, ':0:0') }], parents: [], reveal: id.slice(0, 64), reveal_broadcast: !r.dryRun, rune: null, total_fees: fees };
+    },
+    ord_send: async ({ destination, inscription }) => { if (!/^gb1p/.test(destination)) throw new Error('Send inscriptions to a Taproot address (gb1p…), so the receiving wallet can see them.'); await sleep(400 / speed); ord.items = ord.items.filter((i) => i !== inscription); return { txid: hex(64), asset: inscription, fee: 222 }; },
     minerpack_status: () => packStatus(),
     minerpack_download: async () => {
       if (m.running) throw new Error('Stop mining first.');
@@ -417,6 +445,7 @@ export function createMock() {
       if (wallet.encrypted) { if (!r.passphrase) throw new Error('node error -13: Error: Please enter the wallet passphrase with walletpassphrase first.'); rpc('walletpassphrase', [r.passphrase, 60]); }
       await sleep(500 / speed);
       const txid = hex(64);
+      for (const rc of r.recipients) if (rc.address === ord.address) { ord.pendingSats += Math.round(+rc.amount * 1e8); ord.confirmAt = Date.now() + 1500 / speed; }
       for (const rc of r.recipients) { txs.unshift({ address: rc.address, category: 'send', amount: -rc.amount, confirmations: 0, txid, time: Date.now() / 1000 | 0, fee: -0.0000226, label: rc.label || '' }); if (rc.label) wallet.labels[rc.address] = [rc.label, 'send']; }
       wallet.unlockedUntil = 0;
       return { txid, psbt: null, complete: true };
@@ -494,6 +523,6 @@ export function createMock() {
     setSpeed(x) { speed = x; },
     forceShare(kind = 'acc') { if (m.running) share(kind); },
     crash() { if (m.running) { log(`${ts()} SW_ERR: simulated crash`); clearTimers(); m.uptimeCarry += Date.now() - m.runStart; m.running = false; m.stats.lastError = 'SW_ERR: simulated crash'; log('-- miner exited (code 3) --'); setState('error'); emit('miner:message', { text: m.stats.lastError, error: true }); statsOut(); } },
-    node, settings, price: px,
+    node, settings, price: px, ord,
   };
 }

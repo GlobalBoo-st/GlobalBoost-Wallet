@@ -116,6 +116,23 @@ case "$(uname -s)" in
   *) echo "Unsupported OS $(uname -s); on Windows use scripts/fetch-vendor.ps1" >&2; exit 1 ;;
 esac
 
+# bsty-ord (BSTY Ordinals) for the Inscribe page, from its GitHub release (SHA-256 pinned).
+ORD_TAG="v0.3.1"
+ORD_REL="https://github.com/globaltoshi/BSTY-Ordinals/releases/download/$ORD_TAG"
+case "$triple" in
+  x86_64-unknown-linux-gnu) ord_name=linux-x86_64; ord_sha="54f0b174825bac08d484cdf37ccc24e09600ed48d244d3ecdd8851b3033d9f94" ;;
+  aarch64-apple-darwin)     ord_name=macos-arm64;  ord_sha="2755d27f2f66d1607e3991a7288784043a0740c7c43a75ef48dfcd3ea65943f8" ;;
+  x86_64-apple-darwin)      ord_name=macos-x86_64; ord_sha="87a34de05b9fe630d1d164aeba755fb246c1b8c3a12f92ccefe8b1d1deef0997" ;;
+  *) echo "No bsty-ord build for $triple" >&2; exit 1 ;;
+esac
+ord_dir="bsty-ordinals-$ORD_TAG-$ord_name"
+fetch "$ORD_REL/$ord_dir.tar.gz" "$tmp/ord.tgz" "$ord_sha"
+tar -xzf "$tmp/ord.tgz" -C "$tmp"
+install -m 0755 "$tmp/$ord_dir/bsty-ord" "$dae/bsty-ord-$triple"
+cp "$tmp/$ord_dir/LICENSE" "$lic/BSTY-ORDINALS-LICENSE.txt"
+"$dae/bsty-ord-$triple" --version || echo "::warning::bsty-ord did not run on this runner"
+echo "bsty-ord $ORD_TAG staged as bsty-ord-$triple"
+
 # GlobalBoost Core's licence travels with the node
 curl -fsSL --retry 3 -o "$lic/COPYING.txt" "https://raw.githubusercontent.com/GlobalBoost/GlobalBoost-Y/$SRC_TAG/COPYING" \
   || printf 'GlobalBoost Core is released under the MIT licence.\nSee https://github.com/GlobalBoost/GlobalBoost-Y/blob/%s/COPYING\n' "$SRC_TAG" > "$lic/COPYING.txt"

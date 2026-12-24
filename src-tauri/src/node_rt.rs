@@ -63,7 +63,7 @@ impl NodeEndpoint {
         rpc::parse_cookie(&text).ok_or_else(|| RpcError::Offline("unreadable cookie".into()))
     }
 
-    fn credentials(&self) -> Result<(String, String), RpcError> {
+    pub fn credentials(&self) -> Result<(String, String), RpcError> {
         match (self.cookie(), &self.app_auth) {
             (Ok(c), _) => Ok(c),
             (Err(_), Some(a)) => Ok(a.clone()),

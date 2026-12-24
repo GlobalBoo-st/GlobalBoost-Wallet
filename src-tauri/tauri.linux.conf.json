@@ -15,7 +15,8 @@
       "../vendor/licenses/": "licenses/"
     },
     "externalBin": [
-      "../vendor/daemon/globalboostd"
+      "../vendor/daemon/globalboostd",
+      "../vendor/daemon/bsty-ord"
     ],
     "linux": {
       "deb": {

@@ -11,6 +11,7 @@ mod bootstrap;
 mod miner_rt;
 mod minerpack;
 mod node_rt;
+mod ord_rt;
 mod price;
 mod sched;
 mod settings;
@@ -1513,6 +1514,236 @@ async fn psbt_open_file(app: tauri::AppHandle) -> Result<Option<String>, String>
     .await?
 }
 
+// ---------------------------------------------------------------------------
+// Inscriptions (bsty-ord). See ord_rt.rs.
+
+/// File chosen for the next inscription (the page never sends a path).
+static ORD_PICK: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn ord_for(state: &AppState) -> Result<ord_rt::Ord, String> {
+    let bin = ord_rt::locate(state.resource_dir.as_deref())
+        .ok_or("The inscriptions engine (bsty-ord) is missing from this install. Reinstall GlobalBoost.")?;
+    let data_dir = state.settings_path.parent().map(|p| p.join("bsty-ord")).ok_or("No app data folder.")?;
+    Ok(ord_rt::Ord { bin, data_dir, ep: state.endpoint() })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OrdStatus {
+    engine: bool,
+    mainnet: bool,
+    node: bool,
+    wallet_exists: bool,
+    wallet: String,
+    max_bytes: u64,
+    postage_sats: u64,
+    extensions: Vec<&'static str>,
+}
+
+/// What the Inscribe page needs to know before it shows a step.
+#[tauri::command]
+async fn ord_status(state: State<'_, AppState>) -> Result<OrdStatus, String> {
+    let engine = ord_rt::locate(state.resource_dir.as_deref()).is_some();
+    let ep = state.endpoint();
+    let mainnet = matches!(ep.chain, Chain::Main | Chain::Regtest);
+    blocking(move || {
+        let dir = ep.call("listwalletdir", json!([]), None);
+        let node = dir.is_ok();
+        let wallet_exists = dir
+            .ok()
+            .and_then(|v| v.get("wallets").and_then(Value::as_array).cloned())
+            .unwrap_or_default()
+            .iter()
+            .any(|w| w.get("name").and_then(Value::as_str) == Some(ord_rt::WALLET));
+        OrdStatus {
+            engine,
+            mainnet,
+            node,
+            wallet_exists,
+            wallet: ord_rt::WALLET.into(),
+            max_bytes: ord_rt::MAX_BYTES,
+            postage_sats: ord_rt::POSTAGE_SATS,
+            extensions: ord_rt::EXTENSIONS.to_vec(),
+        }
+    })
+    .await
+}
+
+/// Create the inscriptions wallet. Returns its 12-word recovery phrase, which is
+/// shown once and never stored by the app.
+#[tauri::command]
+async fn ord_create(state: State<'_, AppState>) -> Result<Value, String> {
+    let ord = ord_for(&state)?;
+    blocking(move || {
+        let v = ord.wallet(&["create"], None)?;
+        let words = v.get("mnemonic").and_then(Value::as_str).ok_or("bsty-ord did not return a recovery phrase.")?;
+        Ok(json!({ "mnemonic": words }))
+    })
+    .await?
+}
+
+/// Recreate the inscriptions wallet from its recovery phrase.
+#[tauri::command]
+async fn ord_restore(state: State<'_, AppState>, mnemonic: String) -> Result<(), String> {
+    let words: Vec<&str> = mnemonic.split_whitespace().collect();
+    if ![12, 15, 18, 21, 24].contains(&words.len()) || words.iter().any(|w| !w.chars().all(|c| c.is_ascii_lowercase())) {
+        return Err("Enter the 12 (or 24) recovery words, separated by spaces.".into());
+    }
+    let ord = ord_for(&state)?;
+    let phrase = words.join(" ");
+    blocking(move || ord.wallet(&["restore", "--from", "mnemonic"], Some(&format!("{phrase}\n"))).map(|_| ())).await?
+}
+
+/// Read-only wallet queries: balance, a receive address, the inscriptions it holds.
+#[tauri::command]
+async fn ord_query(state: State<'_, AppState>, what: String) -> Result<Value, String> {
+    let args: &[&str] = match what.as_str() {
+        "balance" => &["balance"],
+        "receive" => &["receive"],
+        "inscriptions" => &["inscriptions"],
+        _ => return Err("Unknown query.".into()),
+    };
+    let ord = ord_for(&state)?;
+    blocking(move || ord.wallet(args, None)).await?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OrdPick {
+    name: String,
+    size: u64,
+    media: String,
+    /// data: URL for images, so the page can show a preview.
+    preview: Option<String>,
+}
+
+/// Choose the file to inscribe (native picker). The path stays in the backend.
+#[tauri::command]
+async fn ord_pick_file(app: tauri::AppHandle) -> Result<Option<OrdPick>, String> {
+    blocking(move || {
+        let Some(fp) = app
+            .dialog()
+            .file()
+            .set_title("Choose a file to inscribe")
+            .add_filter("Inscribable files", ord_rt::EXTENSIONS)
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        let path = fp.into_path().map_err(|e| e.to_string())?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let media = ord_rt::media_type(&ext).ok_or(format!(".{ext} files can't be inscribed. Choose an image, text, audio, video or other supported file."))?;
+        let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        if size == 0 {
+            return Err("That file is empty.".into());
+        }
+        if size > ord_rt::MAX_BYTES {
+            return Err(format!("That file is {} KB. The most one inscription can hold is 389 KB.", size.div_ceil(1000)));
+        }
+        let preview = if media.starts_with("image/") {
+            std::fs::read(&path).ok().map(|b| format!("data:{media};base64,{}", gbcore::rpc::base64(&b)))
+        } else {
+            None
+        };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        *ORD_PICK.lock().unwrap() = Some(path);
+        Ok(Some(OrdPick { name, size, media: media.into(), preview }))
+    })
+    .await?
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InscribeRequest {
+    /// "file" (the picked file) or "text".
+    source: String,
+    #[serde(default)]
+    text: String,
+    /// sat/vB
+    fee_rate: f64,
+    dry_run: bool,
+}
+
+/// Inscribe (or, with dry_run, only price) the picked file or the given text.
+#[tauri::command]
+async fn ord_inscribe(state: State<'_, AppState>, request: InscribeRequest) -> Result<Value, String> {
+    let ord = ord_for(&state)?;
+    if !(request.fee_rate.is_finite() && (1.0..=1000.0).contains(&request.fee_rate)) {
+        return Err("Fee rate must be between 1 and 1000 sat/vB.".into());
+    }
+    let file = match request.source.as_str() {
+        "file" => ORD_PICK.lock().unwrap().clone().ok_or("Choose a file first.")?,
+        "text" => {
+            let t = request.text.trim_end();
+            if t.is_empty() {
+                return Err("Type the text to inscribe.".into());
+            }
+            if t.len() as u64 > ord_rt::MAX_BYTES {
+                return Err("That text is longer than 389 KB.".into());
+            }
+            let p = ord.data_dir.join("inscribe-text.txt");
+            std::fs::create_dir_all(&ord.data_dir).map_err(|e| e.to_string())?;
+            std::fs::write(&p, t.as_bytes()).map_err(|e| e.to_string())?;
+            p
+        }
+        _ => return Err("Unknown source.".into()),
+    };
+    let fee = format!("{}", (request.fee_rate * 100.0).round() / 100.0);
+    let path = file.to_string_lossy().into_owned();
+    blocking(move || {
+        let mut args = vec!["inscribe", "--fee-rate", fee.as_str(), "--file", path.as_str()];
+        if request.dry_run {
+            args.push("--dry-run");
+        }
+        let v = ord.wallet(&args, None)?;
+        if !request.dry_run {
+            applog::log(format!(
+                "inscribed {}",
+                v.pointer("/inscriptions/0/id").and_then(Value::as_str).unwrap_or("?")
+            ));
+        }
+        Ok(v)
+    })
+    .await?
+}
+
+/// Send one inscription to an address.
+#[tauri::command]
+async fn ord_send(
+    state: State<'_, AppState>,
+    destination: String,
+    inscription: String,
+    fee_rate: f64,
+) -> Result<Value, String> {
+    let ord = ord_for(&state)?;
+    let net = state.network();
+    let dest = destination.trim().to_string();
+    let id = inscription.trim().to_string();
+    let id_ok = id.is_ascii()
+        && id.len() > 66
+        && id.as_bytes()[64] == b'i'
+        && id[..64].bytes().all(|b| b.is_ascii_hexdigit())
+        && id[65..].bytes().all(|b| b.is_ascii_digit());
+    if !id_ok {
+        return Err("Not an inscription ID.".into());
+    }
+    if !(1.0..=1000.0).contains(&fee_rate) {
+        return Err("Fee rate must be between 1 and 1000 sat/vB.".into());
+    }
+    let ep = state.endpoint();
+    blocking(move || {
+        if !valid_address(&ep, net, &dest) {
+            return Err("Not a valid GlobalBoost address.".to_string());
+        }
+        if !dest.starts_with("gb1p") && !dest.starts_with("gbrt1p") {
+            return Err("Send inscriptions to a Taproot address (gb1p…), so the receiving wallet can see them.".into());
+        }
+        let fee = format!("{}", (fee_rate * 100.0).round() / 100.0);
+        ord.wallet(&["send", "--fee-rate", &fee, &dest, &id], None)
+    })
+    .await?
+}
+
 /// Save a PSBT (base64) as a binary .psbt file.
 #[tauri::command]
 async fn psbt_save_file(app: tauri::AppHandle, psbt: String) -> Result<Option<String>, String> {
@@ -2277,6 +2508,13 @@ pub fn run() {
             app_log,
             diagnostics,
             node_force_restart,
+            ord_status,
+            ord_create,
+            ord_restore,
+            ord_query,
+            ord_pick_file,
+            ord_inscribe,
+            ord_send,
         ])
         .build(tauri::generate_context!())
         .expect("error while building GlobalBoost")

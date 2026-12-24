@@ -66,6 +66,18 @@ try {
 if (-not (Test-Path (Join-Path $dae "globalboostd.exe"))) { throw "globalboostd.exe not found inside the installer" }
 Write-Host ("globalboostd.exe SHA-256 " + (Get-FileHash -Algorithm SHA256 (Join-Path $dae "globalboostd.exe")).Hash.ToLower())
 
+# bsty-ord (BSTY Ordinals) for the Inscribe page, from its GitHub release (SHA-256 pinned)
+$ORD_TAG = "v0.3.1"
+$ORD_DIR = "bsty-ordinals-$ORD_TAG-windows-x86_64"
+$ORD_URL = "https://github.com/globaltoshi/BSTY-Ordinals/releases/download/$ORD_TAG/$ORD_DIR.zip"
+$ORD_SHA = "5b853e5c42f2e660ff652dee77b7279d403d00c1dac17de42fc194a45858e761"
+$ordZip = Get-Verified "" $ORD_URL $ORD_SHA "$ORD_DIR.zip"
+Expand-Archive -Path $ordZip -DestinationPath (Join-Path $tmp "ord") -Force
+Copy-Item (Join-Path $tmp "ord\$ORD_DIR\bsty-ord.exe") (Join-Path $dae "bsty-ord.exe") -Force
+Copy-Item (Join-Path $tmp "ord\$ORD_DIR\LICENSE") (Join-Path $root "vendor\licenses\BSTY-ORDINALS-LICENSE.txt") -Force
+& (Join-Path $dae "bsty-ord.exe") --version
+Write-Host "bsty-ord.exe $ORD_TAG staged"
+
 Remove-Item -Recurse -Force $tmp
 Write-Host "vendor\ ready:"
 Get-ChildItem (Join-Path $root "vendor") -Recurse -File | ForEach-Object { "  {0,-60} {1,10:N0}" -f $_.FullName.Substring($root.Length + 1), $_.Length }
