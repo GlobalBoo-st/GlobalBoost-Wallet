@@ -58,7 +58,7 @@ with sync_playwright() as p:
 
     # money arrives (pending), then confirms
     pg.evaluate("window.__mock.receive(250000000)")
-    pg.click("[data-tab=home]"); pg.wait_for_function("document.querySelector('.pill.warn') && !document.querySelector('#h-ref .spin')")
+    pg.click("[data-tab=home]"); pg.wait_for_function("document.querySelector('.extra .wait') && !document.querySelector('#h-ref .spin')")
     assert "confirming" in pg.inner_text(".balance")
     pg.evaluate("window.__mock.confirmNow = true"); pg.click("#h-ref")
     pg.wait_for_function("document.querySelector('.balance .amount').textContent.includes('2.5')")
@@ -86,7 +86,7 @@ with sync_playwright() as p:
     assert pg.evaluate("window.__mock.spendable") == 0
 
     # inscriptions: empty, then a gallery, details, transfer
-    pg.click("[data-tab=inscriptions]"); pg.wait_for_selector(".card.empty")
+    pg.click("[data-tab=inscriptions]"); pg.wait_for_selector(".empty")
     assert "No inscriptions" in pg.inner_text("#app")
     pg.evaluate("""window.__mock.spendable = 50000000; window.__mock.addInscriptions([{type:'image/png'},{type:'text/plain;charset=utf-8', text:'gm from BSTY'},{type:'application/json', text:'{"p":"brc-20","op":"mint","tick":"bst","amt":"1000"}'},{type:'audio/mpeg'},{type:'image/png', confirmations: 0}])""")
     pg.click("#i-ref"); pg.wait_for_function("document.querySelectorAll('.icard').length === 5")
