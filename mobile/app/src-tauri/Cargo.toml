@@ -1,0 +1,26 @@
+[package]
+name = "gbwallet-mobile"
+description = "GlobalBoost Wallet for Android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "gbwallet_mobile"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+gbwallet = { path = "../../core" }
+gbcore = { path = "../../../crates/gbcore" }
+bitcoin = { version = "0.32", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json", "tls"] }
+scrypt = { version = "0.11", default-features = false }
+chacha20poly1305 = "0.10"
+getrandom = "0.2"

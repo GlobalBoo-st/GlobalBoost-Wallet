@@ -11,6 +11,7 @@
 pub mod api;
 
 use bitcoin::bip32::{ChildNumber, DerivationPath, Xpriv};
+use bitcoin::hashes::Hash;
 use bitcoin::key::{Keypair, Secp256k1, TapTweak, UntweakedPublicKey};
 use bitcoin::secp256k1::{All, Message};
 use bitcoin::sighash::{Prevouts, SighashCache, TapSighashType};
@@ -405,7 +406,7 @@ impl Wallet {
             let sighash = cache
                 .taproot_key_spend_signature_hash(i, &Prevouts::All(&prevouts), TapSighashType::Default)
                 .map_err(|e| Error::Internal(e.to_string()))?;
-            let tweaked = kp.tap_tweak(&self.secp, None).to_inner();
+            let tweaked = kp.tap_tweak(&self.secp, None).to_keypair();
             let msg = Message::from_digest(sighash.to_byte_array());
             let sig = self.secp.sign_schnorr_no_aux_rand(&msg, &tweaked);
             let tap = bitcoin::taproot::Signature { signature: sig, sighash_type: TapSighashType::Default };

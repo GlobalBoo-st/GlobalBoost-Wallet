@@ -1,0 +1,382 @@
+//! GlobalBoost Wallet for Android: the backend behind the phone UI.
+//!
+//! The recovery phrase is stored encrypted (scrypt + ChaCha20-Poly1305) with the
+//! password chosen at setup, in the app's private data folder. While the app is
+//! unlocked the derived wallet keys are held in memory only.
+
+#[path = "../../../../src-tauri/src/price.rs"]
+mod price;
+
+use bitcoin::Network;
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use gbwallet::{api::DEFAULT_SERVER, parse_bsty, Api, Chain, State, Wallet};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::{Manager, State as TState};
+
+const NETWORK: Network = Network::Bitcoin;
+const FILE: &str = "wallet.json";
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Sealed {
+    salt: String,
+    nonce: String,
+    data: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+struct Stored {
+    #[serde(default)]
+    words: Option<Sealed>,
+    #[serde(default)]
+    server: Option<String>,
+    /// Receive addresses handed out so far (shown, maybe not used yet).
+    #[serde(default)]
+    receive_next: u32,
+    #[serde(default)]
+    cache: Option<State>,
+    #[serde(default)]
+    currency: Option<String>,
+}
+
+struct Session {
+    wallet: Wallet,
+}
+
+struct App {
+    dir: PathBuf,
+    stored: Mutex<Stored>,
+    session: Mutex<Option<Session>>,
+    pending_words: Mutex<Option<String>>,
+}
+
+impl App {
+    fn path(&self) -> PathBuf {
+        self.dir.join(FILE)
+    }
+    fn save(&self, s: &Stored) -> Result<(), String> {
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        let tmp = self.dir.join("wallet.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(s).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, self.path()).map_err(|e| e.to_string())
+    }
+    fn server(&self) -> String {
+        self.stored.lock().unwrap().server.clone().unwrap_or_else(|| DEFAULT_SERVER.to_string())
+    }
+    fn api(&self) -> Api {
+        Api::new(&self.server())
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Result<Vec<u8>, String> {
+    if s.len() % 2 != 0 {
+        return Err("bad data".into());
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| "bad data".to_string())).collect()
+}
+
+fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32], String> {
+    let mut key = [0u8; 32];
+    let params = scrypt::Params::new(15, 8, 1, 32).map_err(|e| e.to_string())?;
+    scrypt::scrypt(password.as_bytes(), salt, &params, &mut key).map_err(|e| e.to_string())?;
+    Ok(key)
+}
+
+fn seal(words: &str, password: &str) -> Result<Sealed, String> {
+    let mut salt = [0u8; 16];
+    let mut nonce = [0u8; 12];
+    getrandom::getrandom(&mut salt).map_err(|e| e.to_string())?;
+    getrandom::getrandom(&mut nonce).map_err(|e| e.to_string())?;
+    let key = derive_key(password, &salt)?;
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
+    let data = cipher.encrypt(Nonce::from_slice(&nonce), words.as_bytes()).map_err(|_| "encryption failed".to_string())?;
+    Ok(Sealed { salt: hex(&salt), nonce: hex(&nonce), data: hex(&data) })
+}
+
+fn open(s: &Sealed, password: &str) -> Result<String, String> {
+    let key = derive_key(password, &unhex(&s.salt)?)?;
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
+    let plain = cipher
+        .decrypt(Nonce::from_slice(&unhex(&s.nonce)?), unhex(&s.data)?.as_ref())
+        .map_err(|_| "PASSWORD: That password isn't right.".to_string())?;
+    String::from_utf8(plain).map_err(|_| "bad data".into())
+}
+
+fn e<E: std::fmt::Display>(err: E) -> String {
+    err.to_string()
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(e)
+}
+
+// ------------------------------------------------------------------ commands
+
+#[tauri::command]
+fn status(app: TState<'_, App>) -> Value {
+    let st = app.stored.lock().unwrap();
+    json!({
+        "exists": st.words.is_some(),
+        "unlocked": app.session.lock().unwrap().is_some(),
+        "server": st.server.clone().unwrap_or_else(|| DEFAULT_SERVER.into()),
+        "currency": st.currency.clone().unwrap_or_else(|| "USD".into()),
+        "cache": st.cache.as_ref().map(summary),
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+/// Make a new recovery phrase (kept in memory until the backup is checked).
+#[tauri::command]
+fn new_words(app: TState<'_, App>) -> Result<String, String> {
+    if app.stored.lock().unwrap().words.is_some() {
+        return Err("A wallet already exists on this phone.".into());
+    }
+    let w = gbwallet::new_mnemonic().map_err(e)?;
+    *app.pending_words.lock().unwrap() = Some(w.clone());
+    Ok(w)
+}
+
+/// Save the new wallet, encrypted with the password, and unlock it.
+#[tauri::command]
+async fn create_wallet(app: TState<'_, App>, password: String) -> Result<(), String> {
+    if password.chars().count() < 8 {
+        return Err("PASSWORD: Use at least 8 characters.".into());
+    }
+    let words = app.pending_words.lock().unwrap().clone().ok_or("Start again: no recovery words were made.")?;
+    let (sealed, wallet) = blocking(move || -> Result<_, String> {
+        Ok((seal(&words, &password)?, Wallet::from_mnemonic(&words, NETWORK).map_err(e)?))
+    })
+    .await??;
+    let mut st = app.stored.lock().unwrap().clone();
+    st.words = Some(sealed);
+    st.receive_next = 0;
+    st.cache = None;
+    app.save(&st)?;
+    *app.stored.lock().unwrap() = st;
+    *app.pending_words.lock().unwrap() = None;
+    *app.session.lock().unwrap() = Some(Session { wallet });
+    Ok(())
+}
+
+#[tauri::command]
+async fn unlock(app: TState<'_, App>, password: String) -> Result<(), String> {
+    let sealed = app.stored.lock().unwrap().words.clone().ok_or("No wallet on this phone yet.")?;
+    let wallet = blocking(move || -> Result<Wallet, String> {
+        let words = open(&sealed, &password)?;
+        Wallet::from_mnemonic(&words, NETWORK).map_err(e)
+    })
+    .await??;
+    *app.session.lock().unwrap() = Some(Session { wallet });
+    Ok(())
+}
+
+#[tauri::command]
+fn lock(app: TState<'_, App>) {
+    *app.session.lock().unwrap() = None;
+}
+
+/// Show the recovery words again (needs the password).
+#[tauri::command]
+async fn reveal_words(app: TState<'_, App>, password: String) -> Result<String, String> {
+    let sealed = app.stored.lock().unwrap().words.clone().ok_or("No wallet on this phone yet.")?;
+    blocking(move || open(&sealed, &password)).await?
+}
+
+/// Remove the wallet from this phone (needs the password).
+#[tauri::command]
+async fn delete_wallet(app: TState<'_, App>, password: String) -> Result<(), String> {
+    let sealed = app.stored.lock().unwrap().words.clone().ok_or("No wallet on this phone.")?;
+    blocking(move || open(&sealed, &password)).await??;
+    let st = Stored { server: app.stored.lock().unwrap().server.clone(), ..Default::default() };
+    app.save(&st)?;
+    *app.stored.lock().unwrap() = st;
+    *app.session.lock().unwrap() = None;
+    Ok(())
+}
+
+fn summary(s: &State) -> Value {
+    let inscriptions: Vec<Value> = s
+        .utxos
+        .iter()
+        .filter_map(|u| {
+            u.inscriptions.as_ref().filter(|v| !v.is_empty()).map(|v| {
+                v.iter().map(|id| json!({ "id": id, "outpoint": u.outpoint(), "value": u.value, "confirmations": u.confirmations })).collect::<Vec<_>>()
+            })
+        })
+        .flatten()
+        .collect();
+    json!({
+        "balance": s.balance,
+        "history": s.history,
+        "inscriptions": inscriptions,
+        "tip": s.tip,
+        "historyFrom": s.history_from,
+        "syncedAt": s.synced_at,
+    })
+}
+
+fn with_wallet<T>(app: &App, f: impl FnOnce(&Wallet) -> Result<T, String>) -> Result<T, String> {
+    let g = app.session.lock().unwrap();
+    let s = g.as_ref().ok_or("LOCKED: Unlock the wallet first.")?;
+    f(&s.wallet)
+}
+
+/// Refresh balance, history and inscriptions from the server.
+#[tauri::command]
+async fn sync(app: tauri::AppHandle) -> Result<Value, String> {
+    blocking(move || {
+        let a = app.state::<App>();
+        let api = a.api();
+        let state = with_wallet(&a, |w| w.sync(&api).map_err(e))?;
+        let mut st = a.stored.lock().unwrap().clone();
+        let used_next = state.used_receive.map_or(0, |u| u + 1);
+        st.receive_next = st.receive_next.max(used_next);
+        st.cache = Some(state.clone());
+        let _ = a.save(&st);
+        *a.stored.lock().unwrap() = st;
+        Ok(summary(&state))
+    })
+    .await?
+}
+
+/// The receive address to show: the first unused one, or a fresh one when asked.
+#[tauri::command]
+fn receive_address(app: TState<'_, App>, fresh: bool) -> Result<String, String> {
+    let mut st = app.stored.lock().unwrap().clone();
+    let used_next = st.cache.as_ref().and_then(|c| c.used_receive).map_or(0, |u| u + 1);
+    let mut idx = st.receive_next.max(used_next);
+    if fresh {
+        // stay inside the gap limit so a restore still finds every address
+        idx = (idx + 1).min(used_next + gbwallet::GAP - 1);
+    }
+    st.receive_next = idx;
+    let addr = with_wallet(&app, |w| w.address(Chain::Receive, idx).map(|a| a.to_string()).map_err(e))?;
+    app.save(&st)?;
+    *app.stored.lock().unwrap() = st;
+    Ok(addr)
+}
+
+#[tauri::command]
+async fn fees(app: tauri::AppHandle) -> Result<Value, String> {
+    blocking(move || {
+        let info = app.state::<App>().api().info().map_err(e)?;
+        Ok(json!({ "economy": info.fees.economy, "normal": info.fees.normal, "fast": info.fees.fast, "tip": info.tip }))
+    })
+    .await?
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendReq {
+    to: String,
+    /// BSTY, or "max"
+    amount: String,
+    fee_rate: f64,
+}
+
+fn plan(a: &App, w: &Wallet, r: &SendReq, fresh: bool) -> Result<(State, gbwallet::SendPlan), String> {
+    let state = if fresh {
+        w.sync(&a.api()).map_err(e)?
+    } else {
+        a.stored.lock().unwrap().cache.clone().ok_or("SYNC: Refresh first.")?
+    };
+    let amount = if r.amount.trim().eq_ignore_ascii_case("max") { None } else { Some(parse_bsty(&r.amount).map_err(e)?) };
+    let p = w.plan_send(&state, &r.to, amount, r.fee_rate).map_err(e)?;
+    Ok((state, p))
+}
+
+/// Work out the fee and total for a payment (no signing).
+#[tauri::command]
+async fn preview_send(app: tauri::AppHandle, request: SendReq) -> Result<Value, String> {
+    blocking(move || {
+        let a = app.state::<App>();
+        with_wallet(&a, |w| {
+            let (_, p) = plan(&a, w, &request, false)?;
+            Ok(json!({ "to": p.to, "amount": p.amount, "fee": p.fee, "change": p.change, "total": p.amount + p.fee, "inputs": p.inputs.len() }))
+        })
+    })
+    .await?
+}
+
+/// Sign and broadcast a payment (re-checked against a fresh sync first).
+#[tauri::command]
+async fn send(app: tauri::AppHandle, request: SendReq) -> Result<Value, String> {
+    blocking(move || {
+        let a = app.state::<App>();
+        let (txid, hex, amount, fee) = with_wallet(&a, |w| {
+            let (state, p) = plan(&a, w, &request, true)?;
+            let (txid, hex) = w.sign(&state, &p).map_err(e)?;
+            Ok((txid, hex, p.amount, p.fee))
+        })?;
+        let sent = a.api().broadcast(&hex).map_err(e)?;
+        Ok(json!({ "txid": sent, "localTxid": txid, "amount": amount, "fee": fee }))
+    })
+    .await?
+}
+
+/// Check an address the user typed (for instant feedback).
+#[tauri::command]
+fn check_address(app: TState<'_, App>, address: String) -> Result<Value, String> {
+    with_wallet(&app, |w| {
+        let a = w.parse_address(&address).map_err(e)?;
+        let s = a.to_string();
+        Ok(json!({ "address": s, "taproot": s.starts_with("gb1p") }))
+    })
+}
+
+#[tauri::command]
+async fn ticker() -> Result<Value, String> {
+    blocking(|| serde_json::to_value(price::fetch()).map_err(e)).await?
+}
+
+#[tauri::command]
+fn set_server(app: TState<'_, App>, url: String) -> Result<(), String> {
+    let url = url.trim().trim_end_matches('/').to_string();
+    if !(url.is_empty() || url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://10.0.2.2")) {
+        return Err("Use an https:// address.".into());
+    }
+    let mut st = app.stored.lock().unwrap().clone();
+    st.server = if url.is_empty() || url == DEFAULT_SERVER { None } else { Some(url) };
+    app.save(&st)?;
+    *app.stored.lock().unwrap() = st;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            let stored = std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            app.manage(App { dir, stored: Mutex::new(stored), session: Mutex::new(None), pending_words: Mutex::new(None) });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            status,
+            new_words,
+            create_wallet,
+            unlock,
+            lock,
+            reveal_words,
+            delete_wallet,
+            sync,
+            receive_address,
+            fees,
+            preview_send,
+            send,
+            check_address,
+            ticker,
+            set_server,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running GlobalBoost");
+}

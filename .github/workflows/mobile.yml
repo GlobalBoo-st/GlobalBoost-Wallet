@@ -8,6 +8,9 @@ on:
     paths: ["mobile/**", "vendor-rs/**", ".github/workflows/mobile.yml"]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   core:
     name: wallet core (unit tests + regtest end to end)
@@ -52,3 +55,89 @@ jobs:
           chmod +x mobile/core/tests/regtest-e2e.sh
           mobile/core/tests/regtest-e2e.sh target/release/gbwallet-cli \
             "$RUNNER_TEMP/bsty-ordinals-v0.3.2-linux-x86_64/bsty-ord" /usr/local/bin/globalboostd "$RUNNER_TEMP/bsty-ordinals"
+
+  android:
+    name: Android APK
+    needs: core
+    runs-on: ubuntu-22.04
+    env:
+      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mobile-android
+          workspaces: ". -> target"
+      - name: Phone UI tests (browser, phone size)
+        run: |
+          pip install playwright==1.49.1 && python -m playwright install --with-deps chromium
+          python -m http.server 8766 -d mobile/app/ui >/dev/null 2>&1 &
+          sleep 1
+          python mobile/app/tests/ui_test.py http://127.0.0.1:8766/index.html mobile-shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: mobile-ui-shots, path: mobile-shots, if-no-files-found: ignore }
+      - name: Set up the Android project
+        working-directory: mobile/app
+        run: |
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          npm i --no-save @tauri-apps/cli@2
+          npx tauri android init --ci
+          npx tauri icon src-tauri/icons/icon.png
+      - name: Build the APK (arm64 + armv7)
+        working-directory: mobile/app
+        run: npx tauri android build --apk --target aarch64 armv7 --ci
+      - name: Sign
+        id: sign
+        run: |
+          set -eu
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          APK=$(find mobile/app/src-tauri/gen/android -name '*release*unsigned*.apk' | head -1)
+          [ -n "$APK" ] || { find mobile/app/src-tauri/gen/android -name '*.apk'; exit 1; }
+          VERSION=$(jq -r .version mobile/app/src-tauri/tauri.conf.json)
+          OUT="GlobalBoost-Wallet-Android-$VERSION.apk"
+          "$BT/zipalign" -f -p 4 "$APK" aligned.apk
+          if [ -n "${KEYSTORE_B64:-}" ] && [ -n "${KEYSTORE_PASSWORD:-}" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.jks
+            echo "official=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No release signing key in the repo secrets (ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD). This APK is signed with a throwaway key: fine for testing, but it can't be updated by an officially signed build."
+            KEYSTORE_PASSWORD=throwaway-test-key
+            keytool -genkeypair -keystore release.jks -alias globalboost -keyalg RSA -keysize 2048 -validity 365 \
+              -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" -dname "CN=GlobalBoost test build" >/dev/null 2>&1
+            OUT="GlobalBoost-Wallet-Android-$VERSION-test.apk"
+            echo "official=false" >> "$GITHUB_OUTPUT"
+          fi
+          "$BT/apksigner" sign --ks release.jks --ks-pass "pass:$KEYSTORE_PASSWORD" --ks-key-alias globalboost --out "$OUT" aligned.apk
+          "$BT/apksigner" verify --print-certs "$OUT" | head -3
+          rm -f release.jks aligned.apk
+          sha256sum "$OUT" > "$OUT.sha256"
+          ls -la "$OUT"
+          echo "apk=$OUT" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: |
+            ${{ steps.sign.outputs.apk }}
+            ${{ steps.sign.outputs.apk }}.sha256
+      - name: Publish (officially signed builds, new version only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sign.outputs.official == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="android-v${{ steps.sign.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG already exists; nothing to publish"; exit 0; fi
+          NOTES=mobile/release-notes/$TAG.md
+          [ -f "$NOTES" ] || NOTES=/dev/null
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "GlobalBoost Wallet for Android ${{ steps.sign.outputs.version }}" \
+            --notes-file "$NOTES" "${{ steps.sign.outputs.apk }}" "${{ steps.sign.outputs.apk }}.sha256"
