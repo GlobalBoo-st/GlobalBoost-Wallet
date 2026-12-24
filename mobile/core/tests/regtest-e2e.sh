@@ -71,7 +71,7 @@ MINER=$(WALLET_PATH=wallet/miner rpc getnewaddress '""' '"bech32"' | jq -r .)
 WALLET_PATH=wallet/miner rpc generatetoaddress 1 "\"$MINER\"" >/dev/null
 ord --index-addresses --index-runes server --http-port "$ORD_PORT" > "$WORK/ord.log" 2>&1 & ORD_PID=$!
 ORD_URL="http://127.0.0.1:$ORD_PORT" NODE_RPC_URL="http://127.0.0.1:$RPC_PORT" RPC_USER="$USER" RPC_PASSWORD="$PASS" \
-  WALLET_API_START=1 SITE_PORT=$SITE_PORT DATA_DIR="$WORK/site" SYNC_SECONDS=5 python3 "$BO/site/server.py" > "$WORK/site.log" 2>&1 & SITE_PID=$!
+  WALLET_API_START=1 WALLET_API_RATE=100000 SITE_PORT=$SITE_PORT DATA_DIR="$WORK/site" SYNC_SECONDS=5 python3 "$BO/site/server.py" > "$WORK/site.log" 2>&1 & SITE_PID=$!
 wait_all
 
 step "phone wallet addresses (BIP86, gbrt1p…)"
