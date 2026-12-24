@@ -199,3 +199,106 @@ mod tests {
         assert!(EXTENSIONS.iter().all(|e| media_type(e).is_some()));
     }
 }
+
+// ---------------------------------------------------------------------------
+// Inscription details and thumbnails for the Inscriptions page. Details come from
+// the indexer's JSON API; content comes from the public site, which hides anything
+// its moderators have hidden. Content is returned as data, never loaded by the page
+// from the network, so the app's content-security policy stays strict.
+
+pub const API_URL: &str = "https://ord-api.globalboo.st";
+pub const SITE_URL: &str = "https://ordinals.globalboo.st";
+const THUMB_MAX: u64 = 400_000;
+const TEXT_PREVIEW: usize = 600;
+
+static CACHE: Mutex<Option<std::collections::HashMap<String, Value>>> = Mutex::new(None);
+
+pub fn valid_id(id: &str) -> bool {
+    id.is_ascii()
+        && id.len() > 65
+        && id.len() < 80
+        && id.as_bytes()[64] == b'i'
+        && id[..64].bytes().all(|b| b.is_ascii_hexdigit())
+        && id[65..].bytes().all(|b| b.is_ascii_digit())
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(8))
+        .timeout(std::time::Duration::from_secs(25))
+        .user_agent(concat!("GlobalBoost-Wallet/", env!("CARGO_PKG_VERSION")))
+        .build()
+}
+
+fn cached(key: &str) -> Option<Value> {
+    CACHE.lock().ok()?.as_ref()?.get(key).cloned()
+}
+
+fn remember(key: String, v: &Value) {
+    if let Ok(mut c) = CACHE.lock() {
+        let map = c.get_or_insert_with(Default::default);
+        if map.len() > 400 {
+            map.clear();
+        }
+        map.insert(key, v.clone());
+    }
+}
+
+/// Number, type, size, height and time of one inscription.
+pub fn details(id: &str) -> Result<Value, String> {
+    let key = format!("d:{id}");
+    if let Some(v) = cached(&key) {
+        return Ok(v);
+    }
+    let r = agent()
+        .get(&format!("{API_URL}/inscription/{id}"))
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|e| format!("Couldn't load inscription details: {e}"))?;
+    let j: Value = r.into_json().map_err(|e| e.to_string())?;
+    let v = serde_json::json!({
+        "id": id,
+        "number": j.get("number"),
+        "contentType": j.get("content_type"),
+        "contentLength": j.get("content_length"),
+        "height": j.get("height"),
+        "timestamp": j.get("timestamp"),
+        "address": j.get("address"),
+        "value": j.get("value"),
+    });
+    remember(key, &v);
+    Ok(v)
+}
+
+/// A preview: an image as a data: URL, or the start of a text, or just the type.
+pub fn thumb(id: &str) -> Result<Value, String> {
+    let key = format!("t:{id}");
+    if let Some(v) = cached(&key) {
+        return Ok(v);
+    }
+    let r = match agent().get(&format!("{SITE_URL}/content/{id}")).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(404 | 410 | 451, _)) => {
+            let v = serde_json::json!({ "kind": "hidden" });
+            remember(key, &v);
+            return Ok(v);
+        }
+        Err(e) => return Err(format!("Couldn't load the preview: {e}")),
+    };
+    let ctype = r.content_type().to_ascii_lowercase();
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    r.into_reader().take(THUMB_MAX + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    let too_big = bytes.len() as u64 > THUMB_MAX;
+    let v = if ctype.starts_with("image/") && !too_big {
+        serde_json::json!({ "kind": "image", "src": format!("data:{ctype};base64,{}", gbcore::rpc::base64(&bytes)) })
+    } else if ctype.starts_with("text/") || ctype.contains("json") || ctype.contains("yaml") || ctype.contains("javascript") {
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(TEXT_PREVIEW * 4)]);
+        let snippet: String = text.chars().take(TEXT_PREVIEW).collect();
+        serde_json::json!({ "kind": "text", "text": snippet, "type": ctype })
+    } else {
+        serde_json::json!({ "kind": "other", "type": ctype })
+    };
+    remember(key, &v);
+    Ok(v)
+}

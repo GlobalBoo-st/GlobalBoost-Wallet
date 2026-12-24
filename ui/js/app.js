@@ -26,6 +26,7 @@ import settingsView from './views/settings.js';
 import links from './views/links.js';
 import markets from './views/markets.js';
 import inscribe from './views/inscribe.js';
+import inscriptions from './views/inscriptions.js';
 
 const ICON = {
   overview: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
@@ -41,6 +42,7 @@ const ICON = {
   wallets: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M16 12h2M3 9h18"/>',
   node: '<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l2.8 2.8M16.2 16.2L19 19M5 19l2.8-2.8M16.2 7.8L19 5"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  inscriptions: '<rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><path d="M14 17.25h6.5M17.25 14v6.5"/>',
   inscribe: '<path d="M12 3l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4-4.5 2.4.9-5L4.8 8.3l5-.7z"/><path d="M5 21h14"/>',
   markets: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-7"/><path d="M16 7h4v4"/>',
   play: '<path d="M6 4l14 8-14 8z"/>',
@@ -49,12 +51,12 @@ const ICON = {
   links: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
 };
 const NAV = [
-  ['Wallet', [['overview', 'Overview', 'Alt+1'], ['send', 'Send', 'Alt+2'], ['receive', 'Receive', 'Alt+3'], ['transactions', 'Transactions', 'Alt+4'], ['addressbook', 'Address book', ''], ['inscribe', 'Inscribe', 'Alt+7'], ['markets', 'Markets', 'Alt+6']]],
+  ['Wallet', [['overview', 'Overview', 'Alt+1'], ['send', 'Send', 'Alt+2'], ['receive', 'Receive', 'Alt+3'], ['transactions', 'Transactions', 'Alt+4'], ['addressbook', 'Address book', ''], ['inscriptions', 'Inscriptions', 'Alt+8'], ['inscribe', 'Inscribe', 'Alt+7'], ['markets', 'Markets', 'Alt+6']]],
   ['Mining', [['mining', 'Mining', 'Alt+5'], ['schedule', 'Schedule', '']]],
   ['Tools', [['signverify', 'Sign / Verify', ''], ['psbt', 'PSBT', ''], ['debug', 'Debug window', '']]],
   ['System', [['wallets', 'Wallets', ''], ['node', 'Node', ''], ['settings', 'Settings', ''], ['links', 'Links', '']]],
 ];
-const VIEWS = { overview, send, receive, transactions, addressbook, inscribe, markets, mining, schedule, signverify, psbt, debug, wallets, node: nodeView, settings: settingsView, links };
+const VIEWS = { overview, send, receive, transactions, addressbook, inscriptions, inscribe, markets, mining, schedule, signverify, psbt, debug, wallets, node: nodeView, settings: settingsView, links };
 
 export const store = createStore({
   info: null, settings: null, node: null, walletInfo: null,
@@ -293,8 +295,8 @@ function shortcuts(e) {
   const typing = t instanceof Element && (t.matches('textarea, input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit])') || t.isContentEditable);
   if (modalOpen() || $('#palette.show, .palette.show')) return;
   if (typing && !(e.ctrlKey && ['b', 'h'].includes(e.key.toLowerCase()))) return;
-  if (e.altKey && !e.ctrlKey && /^[1-7]$/.test(e.key)) {
-    location.hash = ['overview', 'send', 'receive', 'transactions', 'mining', 'markets', 'inscribe'][+e.key - 1];
+  if (e.altKey && !e.ctrlKey && /^[1-8]$/.test(e.key)) {
+    location.hash = ['overview', 'send', 'receive', 'transactions', 'mining', 'markets', 'inscribe', 'inscriptions'][+e.key - 1];
     e.preventDefault();
   } else if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'b') {
     toggleRail(); e.preventDefault();

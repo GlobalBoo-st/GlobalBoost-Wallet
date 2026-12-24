@@ -1722,12 +1722,7 @@ async fn ord_send(
     let net = state.network();
     let dest = destination.trim().to_string();
     let id = inscription.trim().to_string();
-    let id_ok = id.is_ascii()
-        && id.len() > 66
-        && id.as_bytes()[64] == b'i'
-        && id[..64].bytes().all(|b| b.is_ascii_hexdigit())
-        && id[65..].bytes().all(|b| b.is_ascii_digit());
-    if !id_ok {
+    if !ord_rt::valid_id(&id) {
         return Err("Not an inscription ID.".into());
     }
     if !(1.0..=1000.0).contains(&fee_rate) {
@@ -1745,6 +1740,51 @@ async fn ord_send(
         ord.wallet(&["send", "--fee-rate", &fee, &dest, &id], None)
     })
     .await?
+}
+
+/// Details for up to 60 inscriptions (number, type, size, height, time).
+#[tauri::command]
+async fn ord_details(ids: Vec<String>) -> Result<Vec<Value>, String> {
+    if ids.len() > 60 || !ids.iter().all(|i| ord_rt::valid_id(i)) {
+        return Err("Bad inscription list.".into());
+    }
+    blocking(move || {
+        ids.iter()
+            .map(|id| ord_rt::details(id).unwrap_or_else(|e| json!({ "id": id, "error": e })))
+            .collect::<Vec<Value>>()
+    })
+    .await
+}
+
+/// A thumbnail for one inscription: image data, a text snippet, or just its type.
+#[tauri::command]
+async fn ord_thumb(id: String) -> Result<Value, String> {
+    if !ord_rt::valid_id(&id) {
+        return Err("Not an inscription ID.".into());
+    }
+    blocking(move || ord_rt::thumb(&id)).await?
+}
+
+/// Inscription-capable addresses to send to: Taproot (gb1p) entries in the address book.
+#[tauri::command]
+async fn ord_contacts(state: State<'_, AppState>) -> Result<Vec<Value>, String> {
+    let ep = state.endpoint();
+    let wallet = state.wallet();
+    blocking(move || {
+        let w = wallet.as_deref();
+        let labels = ep.call("listlabels", json!(["send"]), w).unwrap_or(json!([]));
+        let mut out = Vec::new();
+        for l in labels.as_array().cloned().unwrap_or_default() {
+            let Some(label) = l.as_str() else { continue };
+            if let Ok(Value::Object(m)) = ep.call("getaddressesbylabel", json!([label]), w) {
+                for a in m.keys().filter(|a| a.starts_with("gb1p") || a.starts_with("gbrt1p")) {
+                    out.push(json!({ "label": label, "address": a }));
+                }
+            }
+        }
+        out
+    })
+    .await
 }
 
 /// Save a PSBT (base64) as a binary .psbt file.
@@ -2518,6 +2558,9 @@ pub fn run() {
             ord_pick_file,
             ord_inscribe,
             ord_send,
+            ord_details,
+            ord_thumb,
+            ord_contacts,
         ])
         .build(tauri::generate_context!())
         .expect("error while building GlobalBoost")

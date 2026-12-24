@@ -72,8 +72,11 @@ try:
         # send dialog
         pg.wait_for_function("document.querySelectorAll('#in-list [data-send]').length === 2", timeout=6000)
         pg.locator("#in-list [data-send]").first.click()
-        pg.fill("#in-sd", "Y123"); pg.click("#in-sgo"); assert "gb1p" in pg.inner_text("#in-serr")
-        pg.fill("#in-sd", "gb1p" + "z"*58); pg.click("#in-sgo")
+        pg.wait_for_selector("#xf-to")
+        pg.fill("#xf-to", "Y123"); pg.click("#xf-next"); assert "gb1p" in pg.inner_text("#xf-err")
+        pg.fill("#xf-to", "gb1p" + "z"*58); pg.click("#xf-next")
+        pg.wait_for_selector("#xf-go", timeout=4000); pg.click("#xf-go")
+        pg.wait_for_selector(".xfer-done", timeout=5000); pg.click(".modal [data-x='1']")
         pg.wait_for_function("document.querySelectorAll('#in-list [data-send]').length === 1", timeout=6000)
         # narrow window
         pg.set_viewport_size({"width": 960, "height": 700}); pg.wait_for_timeout(300)

@@ -10,6 +10,7 @@ import { $, $$, esc, bsty, copy, tip, short, ask, modal, txUrls, openLink } from
 import { unlockDialog, isWrongPass } from '../unlock.js';
 import { waitArt, startWait } from '../gwait.js';
 import qrcode from '../vendor/qrcode.js';
+import { transferDialog } from '../inscription-transfer.js';
 
 const SITE = 'https://ordinals.globalboo.st';
 const STEPS = ['Wallet', 'Fund', 'Choose', 'Review', 'Done'];
@@ -402,34 +403,16 @@ export default {
       if (!status?.walletExists) { l.innerHTML = '<div class="empty">Your inscriptions will appear here.</div>'; return; }
       if (items == null) { l.innerHTML = `<div class="empty">${pending ? 'Waiting for a confirmation before the list can load…' : 'Loading your inscriptions…'}</div>`; return; }
       if (!items.length) { l.innerHTML = '<div class="empty">No inscriptions yet. Make your first one above.</div>'; return; }
-      l.innerHTML = `<table class="data"><thead><tr><th>My inscriptions (${items.length})</th><th style="width:1%"></th></tr></thead><tbody>${items.map((it) => `
+      l.innerHTML = `<table class="data"><thead><tr><th>My inscriptions (${items.length}) · <a href="#inscriptions">thumbnail view</a></th><th style="width:1%"></th></tr></thead><tbody>${items.map((it) => `
         <tr><td><span class="mono" title="${esc(it.inscription)}">${esc(short(it.inscription, 14))}</span></td>
-          <td class="row-actions" style="white-space:nowrap"><button class="btn ghost small" data-view="${esc(it.inscription)}">View ↗</button><button class="btn ghost small" data-send="${esc(it.inscription)}">Send</button></td></tr>`).join('')}</tbody></table>`;
+          <td class="row-actions" style="white-space:nowrap"><button class="btn ghost small" data-view="${esc(it.inscription)}">View ↗</button><button class="btn ghost small" data-send="${esc(it.inscription)}">Transfer</button></td></tr>`).join('')}</tbody></table>`;
       $$('[data-view]', l).forEach((b) => b.addEventListener('click', () => openLink(`${SITE}/inscription/${encodeURIComponent(b.dataset.view)}`)));
       $$('[data-send]', l).forEach((b) => b.addEventListener('click', () => sendDialog(b.dataset.send)));
     }
 
-    function sendDialog(id) {
-      modal(`<h2>Send inscription</h2>
-        <p class="mono small" style="word-break:break-all">${esc(id)}</p>
-        <div class="field"><label for="in-sd">To address (gb1p…)</label><input id="in-sd" class="mono" type="text" spellcheck="false" autocomplete="off" placeholder="gb1p…"><div class="err" id="in-serr" role="alert"></div>
-          <div class="hint">Use a Taproot address (starts with gb1p) from a wallet that supports inscriptions.</div></div>
-        <div class="field" style="max-width:160px"><label for="in-sf">Fee (sat/vB)</label><input id="in-sf" class="mono" type="text" inputmode="decimal" value="${esc(String(fees?.normal || 2))}"></div>
-        <div class="actions"><button class="btn" data-x="0">Cancel</button><button class="btn primary" id="in-sgo">Send</button></div>`,
-      { onMount: (box, close) => {
-        box.addEventListener('click', (e) => { if (e.target.closest('[data-x="0"]')) close(null); });
-        $('#in-sgo', box).addEventListener('click', async (ev) => {
-          const dest = $('#in-sd', box).value.trim(), rate = +$('#in-sf', box).value;
-          if (!/^gb(rt)?1p/.test(dest)) { $('#in-serr', box).textContent = 'Enter a gb1p… address.'; return; }
-          ev.currentTarget.disabled = true; ev.currentTarget.textContent = 'Sending…';
-          try {
-            const r = await invoke('ord_send', { destination: dest, inscription: id, feeRate: rate });
-            close(true); toast('Inscription sent', 'ok');
-            banner(`Sent. Transaction <span class="mono">${esc(short(r?.txid || '', 12))}</span>. It leaves your list after the next block.`, 'success');
-            refresh();
-          } catch (e) { $('#in-serr', box).textContent = msg(e); ev.currentTarget.disabled = false; ev.currentTarget.textContent = 'Send'; }
-        });
-      } });
+    async function sendDialog(id) {
+      const r = await transferDialog({ invoke, toast }, { id, ownAddress: address });
+      if (r) { banner(`Sent. It leaves your list after the next block. <a href="#inscriptions">See all inscriptions</a>`, 'success'); refresh(); }
     }
 
     // ── data ────────────────────────────────────────────────────────────────

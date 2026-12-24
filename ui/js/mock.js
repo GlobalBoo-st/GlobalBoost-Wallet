@@ -341,7 +341,7 @@ export function createMock() {
   }
 
   setInterval(() => { schedTick(); }, 3000);
-  const ord = { engine: true, exists: false, sats: 0, pendingSats: 0, confirmAt: 0, items: [], address: 'gb1p' + 'q'.repeat(58) };
+  const ord = { engine: true, exists: false, sats: 0, pendingSats: 0, confirmAt: 0, items: [], meta: {}, address: 'gb1p' + 'q'.repeat(58) };
   const commands = {
 
     // Inscriptions (bsty-ord) simulator
@@ -365,9 +365,20 @@ export function createMock() {
       if (fees + 10000 > ord.sats) throw new Error('FUNDS: The inscriptions wallet doesn\u2019t have enough BSTY for this. Add more in step 2.');
       await sleep((r.dryRun ? 300 : 1200) / speed);
       const id = hex(64) + 'i0';
-      if (!r.dryRun) { ord.sats -= fees + 10000; ord.items.unshift(id); }
+      if (!r.dryRun) { ord.sats -= fees + 10000; ord.items.unshift(id); ord.meta[id] = r.source === 'text' ? { type: 'text/plain;charset=utf-8', text: r.text, size } : { type: 'image/png', size }; }
       return { commit: hex(64), commit_psbt: null, inscriptions: [{ destination: ord.address, id, location: id.replace(/i0$/, ':0:0') }], parents: [], reveal: id.slice(0, 64), reveal_broadcast: !r.dryRun, rune: null, total_fees: fees };
     },
+
+    ord_details: ({ ids }) => ids.map((id) => { const m = ord.meta[id] || { type: 'image/png' }; return { id, number: m.number ?? (11298 + ord.items.indexOf(id)), contentType: m.type, contentLength: m.size || 18240, height: 613900, timestamp: Math.floor(Date.now() / 1000) - 3600, value: 10000 }; }),
+    ord_thumb: async ({ id }) => {
+      await sleep(150 / speed);
+      const m = ord.meta[id] || { type: 'image/png' };
+      if (m.type.startsWith('text/') || m.type.includes('json')) return { kind: 'text', text: m.text || 'Hello from BSTY', type: m.type };
+      if (!m.type.startsWith('image/')) return { kind: 'other', type: m.type };
+      const hue = parseInt(id.slice(0, 2), 16) * 1.4;
+      return { kind: 'image', src: 'data:image/svg+xml;base64,' + btoa(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8" shape-rendering="crispEdges"><rect width="8" height="8" fill="hsl(${hue},70%,45%)"/><rect x="2" y="2" width="4" height="4" fill="#fff"/><rect x="3" y="3" width="2" height="2" fill="hsl(${hue},70%,25%)"/></svg>`) };
+    },
+    ord_contacts: () => [{ label: 'Alice (inscriptions)', address: 'gb1p' + 'a'.repeat(58) }],
     ord_send: async ({ destination, inscription }) => { if (!/^gb1p/.test(destination)) throw new Error('Send inscriptions to a Taproot address (gb1p…), so the receiving wallet can see them.'); await sleep(400 / speed); ord.items = ord.items.filter((i) => i !== inscription); return { txid: hex(64), asset: inscription, fee: 222 }; },
     minerpack_status: () => packStatus(),
     minerpack_download: async () => {
