@@ -85,9 +85,30 @@ with sync_playwright() as p:
     pg.wait_for_selector("#c-send"); pg.click("#c-send"); pg.wait_for_selector(".done .tick")
     assert pg.evaluate("window.__mock.spendable") == 0
 
-    # markets
-    pg.click("[data-tab=markets]"); pg.wait_for_selector(".mkt"); shot("11-markets")
+    # inscriptions: empty, then a gallery, details, transfer
+    pg.click("[data-tab=inscriptions]"); pg.wait_for_selector(".card.empty")
+    assert "No inscriptions" in pg.inner_text("#app")
+    pg.evaluate("""window.__mock.spendable = 50000000; window.__mock.addInscriptions([{type:'image/png'},{type:'text/plain;charset=utf-8', text:'gm from BSTY'},{type:'application/json', text:'{"p":"brc-20","op":"mint","tick":"bst","amt":"1000"}'},{type:'audio/mpeg'},{type:'image/png', confirmations: 0}])""")
+    pg.click("#i-ref"); pg.wait_for_function("document.querySelectorAll('.icard').length === 5")
+    pg.wait_for_function("document.querySelectorAll('.icard img, .icard .ttext, .icard .ttype').length >= 4", timeout=8000)
+    pg.wait_for_function("[...document.querySelectorAll('.imeta b')].some(b => b.textContent.startsWith('#2,00'))")
+    assert "Confirming" in pg.inner_text(".igrid")
+    shot("11-gallery")
+    pg.locator(".icard:not(:has(.ibadge))").first.click(); pg.wait_for_selector(".ibig"); shot("12-ins-detail")
+    pg.click("#is-xfer"); pg.wait_for_selector("#x-to")
+    pg.fill("#x-to", "Y" + "1"*33); pg.click("#x-next"); assert "gb1p" in pg.inner_text("#x-err")
+    pg.fill("#x-to", GB); pg.click("[data-xfee=fast]"); shot("13-ins-transfer"); pg.click("#x-next")
+    pg.wait_for_selector("#x-go"); shot("14-ins-confirm"); pg.click("#x-go")
+    pg.wait_for_selector(".done .tick"); pg.click("#d-back")
+    pg.wait_for_function("document.querySelectorAll('.icard').length === 4")
+    # a confirming inscription can't be transferred yet
+    pg.locator(".icard", has_text="Confirming").first.click(); pg.wait_for_selector("#is-xfer")
+    assert pg.locator("#is-xfer").is_disabled(); pg.click(".scrim", position={"x": 10, "y": 10})
+
+    # markets (under More)
+    pg.click("[data-tab=settings]"); pg.click("#st-mkt"); pg.wait_for_selector(".mkt"); shot("15-markets")
     assert pg.locator(".mkt").count() == 2
+    pg.click("#m-back"); pg.wait_for_selector("#st-words")
 
     # settings: reveal words (wrong then right password), server, lock + unlock
     pg.click("[data-tab=settings]"); pg.click("#st-words"); pg.fill("#pw", "wrong"); pg.click("#pw-ok")
@@ -105,11 +126,11 @@ with sync_playwright() as p:
 
     # no sideways scrolling on a small phone
     pg.set_viewport_size({"width": 320, "height": 640})
-    for tab in ["home", "send", "receive", "markets", "settings"]:
+    for tab in ["home", "send", "receive", "inscriptions", "settings"]:
         pg.click(f"[data-tab={tab}]"); pg.wait_for_timeout(250)
         sw = pg.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
         assert sw <= 0, f"{tab} scrolls sideways by {sw}px at 320px"
-    shot("15-small-phone")
+    shot("16-small-phone")
 
     # remove wallet
     pg.click("[data-tab=settings]"); pg.click("#st-del"); pg.fill("#pw", "correct horse"); pg.click("#pw-ok")

@@ -7,14 +7,14 @@ const ADDR = (i) => 'gb1p' + 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'.repeat(2).slice(
 
 const m = {
   exists: false, unlocked: false, password: '', pending: null, server: 'https://ordinals.globalboo.st',
-  receiveNext: 0, spendable: 0, pendingIn: 0, inAssets: 0, history: [], speed: 1, fail: {},
+  receiveNext: 0, spendable: 0, pendingIn: 0, inAssets: 0, history: [], speed: 1, fail: {}, ins: [],
 };
 window.__mock = m;
 
 function summary() {
   return {
     balance: { spendable: m.spendable, pending: m.pendingIn, inAssets: m.inAssets },
-    history: m.history, inscriptions: [], tip: 614200, historyFrom: 614000, syncedAt: Math.floor(Date.now() / 1000),
+    history: m.history, inscriptions: m.ins.map((i) => ({ id: i.id, outpoint: i.id.slice(0, 64) + ':0', value: 10000, confirmations: i.confirmations ?? 3 })), tip: 614200, historyFrom: 614000, syncedAt: Math.floor(Date.now() / 1000),
   };
 }
 
@@ -66,10 +66,32 @@ const cmds = {
       { exchange: 'FreiExchange', pair: 'BSTY/BTC', quote: 'BTC', last: 0.000000175, changePct: -0.6, volumeBsty: 712, url: 'https://freiexchange.com/market/BSTY/BTC' },
     ],
   }),
+  ins_details: ({ ids }) => ids.map((id) => { const i = m.ins.find((x) => x.id === id) || {}; return { id, number: i.number ?? 1, contentType: i.type || 'image/png', contentLength: 1200, height: 614100, timestamp: Math.floor(Date.now() / 1000) - 7200, value: 10000 }; }),
+  ins_thumb: async ({ id }) => {
+    await sleep(120 / m.speed);
+    const i = m.ins.find((x) => x.id === id) || { type: 'image/png' };
+    if (i.type.startsWith('text/') || i.type.includes('json')) return { kind: 'text', text: i.text || 'gm', type: i.type };
+    if (!i.type.startsWith('image/')) return { kind: 'other', type: i.type };
+    const hue = parseInt(id.slice(0, 2), 16) * 1.4;
+    return { kind: 'image', src: 'data:image/svg+xml;base64,' + btoa(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8" shape-rendering="crispEdges"><rect width="8" height="8" fill="hsl(${hue},70%,45%)"/><rect x="2" y="2" width="4" height="4" fill="#fff"/></svg>`) };
+  },
+  preview_send_inscription: ({ request: r }) => {
+    if (!/^gb1p/.test(r.to)) throw new Error('ADDRESS: That isn\u2019t a GlobalBoost address.');
+    if (m.spendable < 2000) throw new Error('FUNDS: Not enough spendable BSTY: this needs 0.00002000 BSTY and 0.00000000 BSTY is available.');
+    return { to: r.to, fee: Math.ceil(212 * r.feeRate), postage: 10000, taproot: true };
+  },
+  send_inscription: async ({ request: r }) => {
+    const p = cmds.preview_send_inscription({ request: r });
+    await sleep(300 / m.speed);
+    m.spendable -= p.fee; m.ins = m.ins.filter((i) => i.id !== r.id);
+    return { txid: hex(64), fee: p.fee };
+  },
   set_server: ({ url }) => { if (url && !url.startsWith('https://')) throw new Error('Use an https:// address.'); m.server = url || 'https://ordinals.globalboo.st'; },
 };
 
-// test hook: money arrives
+// test hooks
+m.addInscriptions = (list) => list.forEach((x, k) => m.ins.push({ id: hex(64) + 'i0', number: 2000 + k, ...x }));
+// money arrives
 m.receive = (sats) => { m.pendingIn += sats; m.history.unshift({ txid: hex(64), height: null, confirmations: 0, delta: sats, time: Math.floor(Date.now() / 1000), addresses: [ADDR(0)] }); };
 
 export default {

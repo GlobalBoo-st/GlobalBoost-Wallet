@@ -69,7 +69,7 @@ tabs.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]')
 function go(tab) {
   S.tab = tab;
   $$('[data-tab]', tabs).forEach((b) => (b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
-  ({ home, send, receive, markets, settings })[tab]();
+  ({ home, send, receive, inscriptions, markets, settings })[tab]();
   window.scrollTo(0, 0);
   if (tab === 'home') refresh();
 }
@@ -96,10 +96,11 @@ async function refresh() {
   catch (e) { if (code(e) === 'LOCKED') return lockScreen(); S.syncError = msg(e); }
   finally { S.syncing = false; }
   if (S.tab === 'home') home();
+  if (S.tab === 'inscriptions') inscriptions();
 }
 
 async function loadTicker() {
-  try { S.ticker = await invoke('ticker'); if (S.tab === 'home' || S.tab === 'markets') go(S.tab); } catch { /* offline */ }
+  try { S.ticker = await invoke('ticker'); if (S.tab === 'home' || S.tab === 'markets') ({ home, markets })[S.tab](); } catch { /* offline */ }
 }
 
 // ------------------------------------------------------------------ onboarding
@@ -294,25 +295,172 @@ async function review() {
   }
 }
 
+// ------------------------------------------------------------------ inscriptions
+
+const SITE = 'https://ordinals.globalboo.st';
+const insDetails = new Map(), insThumbs = new Map(), insSending = new Map();
+const num = (n) => (n == null ? '' : `#${Number(n).toLocaleString()}`);
+function thumbHtml(t, alt) {
+  if (!t) return '<div class="ph" aria-hidden="true"></div>';
+  if (t.kind === 'image') return `<img src="${esc(t.src)}" alt="${esc(alt)}" decoding="async">`;
+  if (t.kind === 'text') return `<pre class="ttext">${esc(t.text)}</pre>`;
+  if (t.kind === 'hidden') return '<div class="ttype">Hidden</div>';
+  if (t.kind === 'error') return '<div class="ttype">No preview</div>';
+  return `<div class="ttype">${esc((String(t.type || '').split(';')[0].split('/').pop() || 'file').toUpperCase().slice(0, 10))}</div>`;
+}
+function pixelate(root) {
+  root.querySelectorAll('img:not([data-px])').forEach((img) => {
+    img.dataset.px = '1';
+    const set = () => { if (img.naturalWidth && img.naturalWidth <= 128) img.classList.add('pix'); };
+    if (img.complete) set(); else img.addEventListener('load', set, { once: true });
+  });
+}
+
+let insObserver = null;
+function inscriptions() {
+  const list = (S.data?.inscriptions || []).slice().sort((a, b) => (insDetails.get(b.id)?.number ?? 0) - (insDetails.get(a.id)?.number ?? 0));
+  for (const id of [...insSending.keys()]) if (!list.some((i) => i.id === id)) insSending.delete(id);
+  app.innerHTML = `<div class="row"><h1 class="grow">Inscriptions</h1><button class="btn small" id="i-ref" aria-label="Refresh">${S.syncing ? '<span class="spin"></span>' : '↻'}</button></div>
+    ${S.syncError ? `<div class="banner err">Couldn\u2019t refresh: ${esc(S.syncError)}</div>` : ''}
+    ${list.length ? `<p class="muted small" style="margin:-4px 2px 12px">${list.length} in this wallet</p><div class="igrid">${list.map(insCard).join('')}</div>`
+      : `<div class="card empty">${S.data ? 'No inscriptions yet.<br><br>Inscriptions sent to your <b>Receive</b> address show up here, and they\u2019re never spent as fees.' : '<span class="spin"></span>'}</div>`}`;
+  $('#i-ref').addEventListener('click', refresh);
+  $$('[data-ins]').forEach((c) => c.addEventListener('click', () => insSheet(c.dataset.ins)));
+  pixelate(app);
+  insObserver?.disconnect();
+  insObserver = new IntersectionObserver((es) => es.forEach((en) => { if (en.isIntersecting) { insObserver.unobserve(en.target); wantThumb(en.target.dataset.ins); } }), { rootMargin: '300px' });
+  $$('[data-ins]').forEach((c) => { if (!insThumbs.has(c.dataset.ins)) insObserver.observe(c); });
+  const missing = list.map((i) => i.id).filter((id) => !insDetails.has(id));
+  if (missing.length) loadDetails(missing);
+}
+
+function insCard(i) {
+  const d = insDetails.get(i.id), out = insSending.has(i.id), pend = !i.confirmations;
+  return `<button class="icard${out ? ' out' : ''}" data-ins="${esc(i.id)}" aria-label="${esc(num(d?.number) || 'Inscription')}">
+    <div class="ithumb">${thumbHtml(insThumbs.get(i.id), num(d?.number) || 'Inscription')}${out ? '<span class="ibadge">Sending…</span>' : pend ? '<span class="ibadge">Confirming…</span>' : ''}</div>
+    <div class="imeta"><b>${esc(num(d?.number) || short(i.id, 5))}</b><span>${esc(String(d?.contentType || '').split(';')[0] || '…')}</span></div></button>`;
+}
+
+let detailsBusy = false;
+async function loadDetails(ids) {
+  if (detailsBusy) return; detailsBusy = true;
+  try { for (let k = 0; k < ids.length; k += 60) (await invoke('ins_details', { ids: ids.slice(k, k + 60) })).forEach((d) => insDetails.set(d.id, d)); }
+  catch { /* shown without details */ }
+  detailsBusy = false;
+  if (S.tab === 'inscriptions') inscriptions();
+}
+
+const thumbQueue = []; let thumbRunning = 0;
+function wantThumb(id) { if (insThumbs.has(id) || thumbQueue.includes(id)) return; thumbQueue.push(id); pumpThumbs(); }
+function pumpThumbs() {
+  while (thumbRunning < 3 && thumbQueue.length) {
+    const id = thumbQueue.shift(); thumbRunning++;
+    invoke('ins_thumb', { id }).then((t) => insThumbs.set(id, t)).catch(() => insThumbs.set(id, { kind: 'error' })).finally(() => {
+      thumbRunning--;
+      const c = app.querySelector(`[data-ins="${CSS.escape(id)}"] .ithumb`);
+      if (c && S.tab === 'inscriptions') { const i = (S.data?.inscriptions || []).find((x) => x.id === id); if (i) { c.parentElement.outerHTML = insCard(i); const n = app.querySelector(`[data-ins="${CSS.escape(id)}"]`); n?.addEventListener('click', () => insSheet(id)); if (n) pixelate(n); } }
+      pumpThumbs();
+    });
+  }
+}
+
+function insSheet(id) {
+  const i = (S.data?.inscriptions || []).find((x) => x.id === id); if (!i) return;
+  const d = insDetails.get(id) || {}, t = insThumbs.get(id);
+  const kb = (n) => (n == null ? '—' : n < 1000 ? `${n} bytes` : `${(n / 1000).toFixed(n < 10000 ? 1 : 0)} KB`);
+  sheet(`<h2>${esc(num(d.number) || 'Inscription')}</h2>
+    <div class="ibig">${thumbHtml(t, num(d.number) || 'Inscription')}</div>
+    <dl class="kv"><dt>Type</dt><dd>${esc(d.contentType || '—')}</dd><dt>Size</dt><dd>${esc(kb(d.contentLength))}</dd>
+      <dt>Block</dt><dd>${d.height != null ? Number(d.height).toLocaleString() : '—'}</dd>
+      <dt>Inscribed</dt><dd>${d.timestamp ? esc(new Date(d.timestamp * 1000).toLocaleDateString()) : '—'}</dd>
+      <dt>Postage</dt><dd class="mono">${esc(bsty(i.value))} BSTY</dd>
+      <dt>ID</dt><dd class="mono small">${esc(short(id, 10))}</dd></dl>
+    ${insSending.has(id) ? '<div class="banner info" style="margin-top:12px">A transfer is waiting for the next block.</div>' : ''}
+    ${!i.confirmations ? '<div class="banner info" style="margin-top:12px">This inscription is still confirming. You can transfer it after the next block.</div>' : ''}
+    <div class="actions"><button class="btn" id="is-copy">Copy ID</button><button class="btn" id="is-view">View ↗</button></div>
+    <button class="btn primary block" id="is-xfer" style="margin-top:10px" ${insSending.has(id) || !i.confirmations ? 'disabled' : ''}>Transfer</button>`,
+  (box, close) => {
+    pixelate(box);
+    $('#is-copy', box).addEventListener('click', () => copy(id, 'Inscription ID copied'));
+    $('#is-view', box).addEventListener('click', () => openUrl(`${SITE}/inscription/${id}`));
+    $('#is-xfer', box).addEventListener('click', () => { close(); transfer(id); });
+  });
+}
+
+async function transfer(id) {
+  const d = insDetails.get(id) || {};
+  if (!S.fees) { try { S.fees = await invoke('fees'); } catch { /* defaults */ } }
+  let fee = 'normal';
+  const to = await sheet(`<h2>Transfer ${esc(num(d.number) || 'inscription')}</h2>
+    <div class="field"><label class="lbl" for="x-to">Send to (a gb1p… address)</label><div class="with-btn"><input id="x-to" class="mono" type="text" placeholder="gb1p…" autocomplete="off" autocapitalize="none" spellcheck="false"><button class="btn small" id="x-paste">Paste</button></div><div class="err" id="x-err"></div>
+      <div class="muted small" style="margin-top:6px">Sending to another GlobalBoost wallet? On that phone open <b>Receive</b> and copy its address.</div></div>
+    <label class="lbl">Fee</label>
+    <div class="seg" role="group" aria-label="Fee">${['economy', 'normal', 'fast'].map((f) => `<button type="button" data-xfee="${f}" aria-pressed="${f === fee}">${f[0].toUpperCase() + f.slice(1)}<small>${S.fees ? `${S.fees[f]} sat/vB` : ''}</small></button>`).join('')}</div>
+    <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="x-next">Review</button></div>`,
+  (box, close) => {
+    const inp = $('#x-to', box), err = $('#x-err', box);
+    inp.addEventListener('input', () => { err.textContent = ''; });
+    $('#x-paste', box).addEventListener('click', async () => { try { inp.value = (await navigator.clipboard.readText()).trim(); } catch { toast('Nothing to paste'); } });
+    $$('[data-xfee]', box).forEach((b) => b.addEventListener('click', () => { fee = b.dataset.xfee; $$('[data-xfee]', box).forEach((y) => y.setAttribute('aria-pressed', String(y === b))); }));
+    $('[data-x]', box).addEventListener('click', () => close(null));
+    $('#x-next', box).addEventListener('click', async (ev) => {
+      const v = inp.value.trim();
+      if (!/^gb1p[02-9ac-hj-np-z]{58}$/.test(v)) { err.textContent = 'Enter a Taproot address that starts with gb1p. Only send inscriptions to wallets that support them.'; return; }
+      ev.currentTarget.disabled = true;
+      try { const p = await invoke('preview_send_inscription', { request: { id, to: v, feeRate: S.fees?.[fee] || { economy: 1, normal: 2, fast: 3 }[fee] } }); close({ to: v, p }); }
+      catch (e2) { err.textContent = msg(e2); ev.currentTarget.disabled = false; }
+    });
+  });
+  if (!to) return;
+  const feeRate = S.fees?.[fee] || { economy: 1, normal: 2, fast: 3 }[fee];
+  const ok = await sheet(`<h2>Confirm transfer</h2>
+    <div class="ismall">${thumbHtml(insThumbs.get(id), num(d.number))}</div>
+    <dl class="kv"><dt>Inscription</dt><dd>${esc(num(d.number) || short(id, 6))}</dd><dt>To</dt><dd class="mono small">${esc(to.p.to)}</dd>
+      <dt>Network fee</dt><dd class="mono">${esc(bsty(to.p.fee))} BSTY</dd></dl>
+    <div class="banner warn" style="margin-top:14px"><b>Check the address carefully.</b> A transfer can\u2019t be undone. The inscription and the ${esc(bsty(to.p.postage))} BSTY it carries go to whoever holds that address.</div>
+    <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="x-go">Transfer</button></div>`,
+  (box, close) => { pixelate(box); $('[data-x]', box).addEventListener('click', () => close(false)); $('#x-go', box).addEventListener('click', () => close(true)); });
+  if (!ok) return;
+  app.innerHTML = `<div class="done"><span class="spin" style="width:40px;height:40px"></span><p class="muted" style="margin-top:14px">Signing and sending…</p></div>`;
+  try {
+    const r = await invoke('send_inscription', { request: { id, to: to.to, feeRate } });
+    insSending.set(id, r.txid);
+    S.tab = 'ins-done'; // keep this screen while the refresh runs
+    app.innerHTML = `<div class="done"><div class="tick">✓</div><h1>Sent</h1><p class="muted">The inscription leaves this wallet after the next block, usually about 10 minutes.</p></div>
+      <div class="card"><dl class="kv"><dt>Fee</dt><dd class="mono">${esc(bsty(r.fee))} BSTY</dd><dt>Transaction</dt><dd class="mono small">${esc(short(r.txid, 10))}</dd></dl></div>
+      <div class="row" style="margin-top:14px"><button class="btn grow" id="d-open">Explorer ↗</button><button class="btn primary grow" id="d-back">Done</button></div>`;
+    $('#d-open').addEventListener('click', () => openUrl(EXPLORER + r.txid));
+    $('#d-back').addEventListener('click', () => go('inscriptions'));
+    refresh();
+  } catch (e) {
+    if (code(e) === 'LOCKED') return lockScreen();
+    go('inscriptions'); toast(msg(e));
+  }
+}
+
 // ------------------------------------------------------------------ markets
 
 function markets() {
   const t = S.ticker;
-  app.innerHTML = `<div class="row"><h1 class="grow">Markets</h1><button class="btn small" id="m-ref">↻</button></div>
+  app.innerHTML = `<div class="row"><button class="btn small" id="m-back" aria-label="Back">‹</button><h1 class="grow">Markets</h1><button class="btn small" id="m-ref">↻</button></div>
     ${t ? `<div class="card balance"><div class="label">BSTY price</div><div class="amount">${usd(t.lastUsd) || '—'}</div>
       <div class="fiat">24 h average ${usd(t.avgUsd) || '—'} · volume ${Math.round(t.volumeBsty).toLocaleString()} BSTY${t.volumeUsd ? ` (${usd(t.volumeUsd)})` : ''}</div></div>
       <div class="section">Exchanges</div>
       <div class="card" style="padding:4px 14px">${(t.markets || []).map((m) => `<button class="link" data-url="${esc(m.url)}"><div class="mkt"><div class="mid"><b>${esc(m.pair)}</b><span>${esc(m.exchange)} · vol ${Math.round(m.volumeBsty).toLocaleString()} BSTY</span></div>
-        <div style="text-align:right"><div class="mono">${esc(m.quote === 'USDT' ? usd(m.last) : `${m.last.toPrecision(4)} ${m.quote}`)}</div>${m.changePct != null ? `<div class="small ${m.changePct >= 0 ? 'chg-up' : 'chg-down'}">${m.changePct >= 0 ? '+' : ''}${m.changePct.toFixed(2)}%</div>` : ''}</div></div></button>`).join('') || '<div class="empty">No markets right now.</div>'}</div>
+        <div style="text-align:right"><div class="mono">${esc(m.quote === 'USDT' ? usd(m.last) : m.quote === 'BTC' ? `${Math.round(m.last * 1e8).toLocaleString()} sats` : `${m.last.toPrecision(4)} ${m.quote}`)}</div>${m.changePct != null ? `<div class="small ${m.changePct >= 0 ? 'chg-up' : 'chg-down'}">${m.changePct >= 0 ? '+' : ''}${m.changePct.toFixed(2)}%</div>` : ''}</div></div></button>`).join('') || '<div class="empty">No markets right now.</div>'}</div>
       ${t.errors?.length ? `<p class="muted small" style="margin-top:10px">${esc(t.errors.join(' · '))}</p>` : ''}` : '<div class="empty"><span class="spin"></span></div>'}`;
   $('#m-ref').addEventListener('click', () => { S.ticker = null; markets(); loadTicker(); });
+  $('#m-back').addEventListener('click', () => go('settings'));
   $$('[data-url]').forEach((x) => x.addEventListener('click', () => openUrl(x.dataset.url)));
 }
 
 // ------------------------------------------------------------------ settings
 
 function settings() {
-  app.innerHTML = `<h1>Settings</h1>
+  const t = S.ticker;
+  app.innerHTML = `<h1>More</h1>
+    <div class="card list" style="padding:0 14px"><button class="item" id="st-mkt">Markets <span class="muted">${t?.lastUsd ? `BSTY ${usd(t.lastUsd)}` : ''}</span></button></div>
+    <div class="section">Settings</div>
     <div class="card list" style="padding:0 14px">
       <button class="item" id="st-words">Show recovery words</button>
       <button class="item" id="st-lock">Lock now</button>
@@ -322,6 +470,7 @@ function settings() {
     <div class="section">Danger zone</div>
     <div class="card list" style="padding:0 14px"><button class="item" id="st-del" style="color:#fca5a5">Remove wallet from this phone</button></div>
     <p class="muted small center" style="margin-top:16px">GlobalBoost Wallet ${esc(S.status?.version || '')} · keys stay on this phone</p>`;
+  $('#st-mkt').addEventListener('click', () => { S.tab = 'markets'; markets(); window.scrollTo(0, 0); });
   $('#st-lock').addEventListener('click', async () => { await invoke('lock'); lockScreen(); });
   $('#st-site').addEventListener('click', () => openUrl('https://ordinals.globalboo.st'));
   $('#st-words').addEventListener('click', async () => {

@@ -138,3 +138,26 @@ button.link:last-child .tx, button.link:last-child .mkt { border-bottom: 0; }
 .spin { width: 22px; height: 22px; border: 3px solid var(--border-strong); border-top-color: var(--brand); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; vertical-align: middle; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2.4s; } .toast { transition: none; } }
+
+/* inscriptions */
+.igrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.icard { all: unset; box-sizing: border-box; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; cursor: pointer; display: flex; flex-direction: column; min-width: 0; }
+.icard:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.icard.out { opacity: .65; }
+.ithumb { position: relative; aspect-ratio: 1; background: var(--field); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.ithumb img, .ibig img, .ismall img { width: 100%; height: 100%; object-fit: contain; }
+img.pix { image-rendering: pixelated; }
+.ttext { margin: 0; padding: 10px; width: 100%; height: 100%; overflow: hidden; font: 11.5px/1.4 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--text); }
+.ttype { font: 700 16px var(--mono); color: var(--muted); letter-spacing: .04em; }
+.ph { width: 100%; height: 100%; background: linear-gradient(110deg, var(--field) 30%, var(--panel) 50%, var(--field) 70%); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .ph { animation: none; } }
+.ibadge { position: absolute; top: 8px; left: 8px; background: var(--brand); color: #04111b; font: 700 11px var(--font); padding: 3px 8px; border-radius: 999px; }
+.imeta { display: flex; flex-direction: column; padding: 8px 10px 10px; min-width: 0; }
+.imeta > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imeta span { font-size: 12.5px; color: var(--muted); }
+.ibig { aspect-ratio: 1; width: min(100%, 360px); margin: 4px auto 14px; background: var(--field); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.ibig .ttext { font-size: 13px; overflow: auto; }
+.ismall { width: 72px; height: 72px; border-radius: 10px; overflow: hidden; background: var(--field); border: 1px solid var(--border); margin: 0 0 12px; display: flex; align-items: center; justify-content: center; }
+.ismall .ttext { font-size: 7px; padding: 4px; }
+.ismall .ttype { font-size: 11px; }

@@ -350,6 +350,91 @@ fn set_server(app: TState<'_, App>, url: String) -> Result<(), String> {
     Ok(())
 }
 
+// ------------------------------------------------------------------ inscriptions
+
+static THUMBS: Mutex<Option<std::collections::HashMap<String, Value>>> = Mutex::new(None);
+
+/// Details for up to 60 inscriptions (number, type, size, block, time).
+#[tauri::command]
+async fn ins_details(ids: Vec<String>) -> Result<Vec<Value>, String> {
+    if ids.len() > 60 || !ids.iter().all(|i| gbwallet::content::valid_id(i)) {
+        return Err("Bad inscription list.".into());
+    }
+    blocking(move || {
+        ids.iter()
+            .map(|id| gbwallet::content::details(gbwallet::content::API_URL, id).unwrap_or_else(|err| json!({ "id": id, "error": err.to_string() })))
+            .collect::<Vec<Value>>()
+    })
+    .await
+}
+
+/// A preview of one inscription (image data, a text snippet, or its type).
+#[tauri::command]
+async fn ins_thumb(app: tauri::AppHandle, id: String) -> Result<Value, String> {
+    if let Some(v) = THUMBS.lock().unwrap().as_ref().and_then(|m| m.get(&id).cloned()) {
+        return Ok(v);
+    }
+    let site = app.state::<App>().server();
+    let v = blocking(move || gbwallet::content::thumb(&site, &id).map(|v| (id, v)).map_err(e)).await??;
+    let mut g = THUMBS.lock().unwrap();
+    let m = g.get_or_insert_with(Default::default);
+    if m.len() > 300 {
+        m.clear();
+    }
+    m.insert(v.0, v.1.clone());
+    Ok(v.1)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InsSendReq {
+    id: String,
+    to: String,
+    fee_rate: f64,
+}
+
+fn plan_ins(a: &App, w: &Wallet, r: &InsSendReq, fresh: bool) -> Result<(State, Vec<gbwallet::Utxo>, Vec<bitcoin::TxOut>, u64), String> {
+    let state = if fresh { w.sync(&a.api()).map_err(e)? } else { a.stored.lock().unwrap().cache.clone().ok_or("SYNC: Refresh first.")? };
+    let utxo = state
+        .utxos
+        .iter()
+        .find(|u| u.inscriptions.as_ref().map_or(false, |v| v.contains(&r.id)))
+        .ok_or("That inscription isn't in this wallet any more.")?
+        .clone();
+    let (inputs, outputs, fee) = w.plan_send_inscription(&state, &utxo.outpoint(), &r.to, r.fee_rate).map_err(e)?;
+    Ok((state, inputs, outputs, fee))
+}
+
+/// The fee for sending one inscription (no signing).
+#[tauri::command]
+async fn preview_send_inscription(app: tauri::AppHandle, request: InsSendReq) -> Result<Value, String> {
+    blocking(move || {
+        let a = app.state::<App>();
+        with_wallet(&a, |w| {
+            let addr = w.parse_address(&request.to).map_err(e)?.to_string();
+            let (_, _, outputs, fee) = plan_ins(&a, w, &request, false)?;
+            Ok(json!({ "to": addr, "fee": fee, "postage": outputs[0].value.to_sat(), "taproot": addr.starts_with("gb1p") }))
+        })
+    })
+    .await?
+}
+
+/// Sign and broadcast an inscription transfer (re-checked against a fresh sync).
+#[tauri::command]
+async fn send_inscription(app: tauri::AppHandle, request: InsSendReq) -> Result<Value, String> {
+    blocking(move || {
+        let a = app.state::<App>();
+        let (hex, fee) = with_wallet(&a, |w| {
+            let (state, inputs, outputs, fee) = plan_ins(&a, w, &request, true)?;
+            let (_, hex) = w.sign_inputs(&state, &inputs, outputs).map_err(e)?;
+            Ok((hex, fee))
+        })?;
+        let txid = a.api().broadcast(&hex).map_err(e)?;
+        Ok(json!({ "txid": txid, "fee": fee }))
+    })
+    .await?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -376,6 +461,10 @@ pub fn run() {
             check_address,
             ticker,
             set_server,
+            ins_details,
+            ins_thumb,
+            preview_send_inscription,
+            send_inscription,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GlobalBoost");

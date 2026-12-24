@@ -9,6 +9,7 @@
 //!   Everything is signed here; the server only relays the finished transaction.
 
 pub mod api;
+pub mod content;
 
 use bitcoin::bip32::{ChildNumber, DerivationPath, Xpriv};
 use bitcoin::hashes::Hash;
