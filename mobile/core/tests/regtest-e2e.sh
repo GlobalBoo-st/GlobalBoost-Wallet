@@ -125,4 +125,21 @@ w1 sync | jq -e --arg id "$ID" '(.inscriptions | index($id)) == null' >/dev/null
 curl -fsS -H 'Accept: application/json' "http://127.0.0.1:$ORD_PORT/inscription/$ID" | jq -e --arg a "$A2" '.address == $a' >/dev/null \
   || fail "the indexer doesn't show the inscription at W2"
 
-printf '\nPASS: light wallet end to end (receive, send, send max keeps inscriptions, inscription transfer)\n'
+step "W2 inscribes from the phone wallet core (commit + reveal signed on the device)"
+printf '{"p":"brc-20","op":"deploy","tick":"phon","max":"21000","lim":"1000"}' > "$WORK/deploy.txt"
+w2 inscribe "$WORK/deploy.txt" "text/plain;charset=utf-8" 2 0 | tee "$WORK/ins.json"
+PID=$(jq -r .id "$WORK/ins.json"); PDEST=$(jq -r .destination "$WORK/ins.json")
+mine 1
+curl -fsS -H 'Accept: application/json' "http://127.0.0.1:$ORD_PORT/inscription/$PID" | tee "$WORK/pins.json" | jq -c '{id, number, content_type, address}'
+jq -e --arg a "$PDEST" '.address == $a' "$WORK/pins.json" >/dev/null || fail "the phone's inscription isn't at its destination"
+curl -fsS "http://127.0.0.1:$ORD_PORT/content/$PID" | grep -q '"tick":"phon"' || fail "inscription content doesn't match"
+curl -fsS -H 'Accept: application/json' "http://127.0.0.1:$ORD_PORT/brc20/ticker/phon" | jq -e '.tick == "phon"' >/dev/null || fail "BRC-20 deploy from the phone not indexed"
+w2 sync | jq -e --arg id "$PID" '(.inscriptions | index($id)) != null' >/dev/null || fail "W2 doesn't see its own new inscription"
+echo "an image too (1,200 bytes, three body pushes)"
+head -c 1200 /dev/urandom > "$WORK/img.bin"; printf '\x89PNG' | dd of="$WORK/img.bin" conv=notrunc 2>/dev/null
+w2 inscribe "$WORK/img.bin" image/png 2 1 | tee "$WORK/ins2.json"
+mine 1
+curl -fsS -H 'Accept: application/json' "http://127.0.0.1:$ORD_PORT/inscription/$(jq -r .id "$WORK/ins2.json")" | jq -e '.content_length == 1200 and .content_type == "image/png"' >/dev/null \
+  || fail "the image inscription isn't indexed correctly"
+
+printf '\nPASS: light wallet end to end (receive, send, send max keeps inscriptions, inscription transfer, inscribing)\n'

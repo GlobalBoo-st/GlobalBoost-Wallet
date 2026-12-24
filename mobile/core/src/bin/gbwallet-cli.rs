@@ -4,6 +4,7 @@
 //!   … sync
 //!   … send <address> <amount BSTY|max> <sat/vB>
 //!   … send-inscription <inscription id> <address> <sat/vB>
+//!   … inscribe <file> <content type> <sat/vB> <reveal index>
 //!   gbwallet-cli new-words
 
 use bitcoin::Network;
@@ -75,6 +76,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let (txid, hex) = wallet.sign_inputs(&st, &inputs, outputs)?;
             api.broadcast(&hex)?;
             println!("{}", json!({ "txid": txid, "fee": fee }));
+        }
+        "inscribe" => {
+            let [file, ctype, fee, index] = rest else { return Err("inscribe <file> <content type> <sat/vB> <reveal index>".into()) };
+            let body = std::fs::read(file)?;
+            let st = wallet.sync(&api)?;
+            let plan = wallet.plan_inscription(&st, ctype, &body, fee.parse()?, index.parse()?)?;
+            let signed = wallet.sign_inscription(&st, &plan, &body)?;
+            let c = api.broadcast(&signed.commit_hex)?;
+            assert_eq!(c, signed.commit_txid);
+            let r = api.broadcast(&signed.reveal_hex)?;
+            assert_eq!(r, signed.reveal_txid);
+            println!("{}", json!({ "id": signed.inscription_id, "commit": c, "reveal": r, "total": plan.total, "destination": plan.destination }));
         }
         _ => return Err(format!("unknown command {cmd}").into()),
     }

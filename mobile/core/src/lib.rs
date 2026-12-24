@@ -10,6 +10,7 @@
 
 pub mod api;
 pub mod content;
+pub mod inscribe;
 
 use bitcoin::bip32::{ChildNumber, DerivationPath, Xpriv};
 use bitcoin::hashes::Hash;
@@ -176,6 +177,14 @@ impl Wallet {
 
     pub fn network(&self) -> Network {
         self.network
+    }
+
+    pub(crate) fn secp(&self) -> &Secp256k1<All> {
+        &self.secp
+    }
+
+    pub(crate) fn account(&self) -> &Xpriv {
+        &self.account
     }
 
     fn keypair(&self, chain: Chain, index: u32) -> Result<Keypair> {
