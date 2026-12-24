@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Light wallet end to end on a private GlobalBoost Core regtest chain:
+#   globalboostd -regtest  +  bsty-ord server  +  BSTY Ordinals site (light-wallet API)
+#   + gbwallet-cli (the Android wallet's core)
+#
+#   mobile/core/tests/regtest-e2e.sh <gbwallet-cli> <bsty-ord> <globalboostd> <BSTY-Ordinals checkout>
+set -euo pipefail
+
+CLI=$(realpath "$1"); ORD=$(realpath "$2"); GBD=$(realpath "$3"); BO=$(realpath "$4")
+WORK=$(mktemp -d)
+RPC_PORT=18325; ORD_PORT=18180; SITE_PORT=18190
+USER=e2e; PASS=e2e-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+SERVER="http://127.0.0.1:$SITE_PORT"
+W1="abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+
+cleanup() {
+  kill "${ORD_PID:-}" "${SITE_PID:-}" 2>/dev/null || true
+  rpc stop >/dev/null 2>&1 || true
+  sleep 2
+  [ "${KEEP:-}" = 1 ] && echo "kept $WORK" || rm -rf "$WORK"
+}
+trap cleanup EXIT
+step() { printf '\n== %s\n' "$*"; }
+fail() { echo "FAIL: $*"; tail -30 "$WORK/site.log" 2>/dev/null || true; exit 1; }
+
+rpc() {
+  local method=$1; shift
+  local params='[]'
+  [ $# -gt 0 ] && params=$(printf '%s\n' "$@" | jq -sc '.')
+  curl -s --user "$USER:$PASS" -H 'content-type: application/json' \
+    --data "{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}" \
+    "http://127.0.0.1:$RPC_PORT/${WALLET_PATH:-}" | jq -e -c '.result'
+}
+ord() { "$ORD" --regtest --data-dir "$WORK/ord" --bitcoin-rpc-url "http://127.0.0.1:$RPC_PORT" --bitcoin-rpc-username "$USER" --bitcoin-rpc-password "$PASS" "$@"; }
+ordw() { ord wallet --server-url "http://127.0.0.1:$ORD_PORT" "$@"; }
+w1() { GBW_WORDS="$W1" "$CLI" "$SERVER" regtest "$@"; }
+w2() { GBW_WORDS="$W2" "$CLI" "$SERVER" regtest "$@"; }
+
+wait_all() {
+  local tip; tip=$(rpc getblockcount)
+  for _ in $(seq 1 120); do
+    local o s
+    o=$(curl -fsS -H 'Accept: application/json' "http://127.0.0.1:$ORD_PORT/blockcount" 2>/dev/null || echo 0)
+    s=$(curl -fsS "$SERVER/api/wallet/info" 2>/dev/null | jq -r .indexed 2>/dev/null || echo 0)
+    [ "$o" = "$((tip + 1))" ] && [ "$s" = "$tip" ] && return 0
+    sleep 1
+  done
+  fail "indexers stuck (ord $o, wallet api $s, tip $tip)"
+}
+mine() { WALLET_PATH=wallet/miner rpc generatetoaddress "$1" "\"$MINER\"" >/dev/null; wait_all; }
+
+step "start globalboostd -regtest, bsty-ord and the wallet API"
+mkdir -p "$WORK/node" "$WORK/ord" "$WORK/site"
+cat > "$WORK/node/globalboost.conf" <<EOF
+regtest=1
+server=1
+txindex=1
+fallbackfee=0.0001
+[regtest]
+rpcport=$RPC_PORT
+rpcuser=$USER
+rpcpassword=$PASS
+rpcbind=127.0.0.1
+rpcallowip=127.0.0.1
+listen=0
+EOF
+"$GBD" -datadir="$WORK/node" -conf="$WORK/node/globalboost.conf" -daemon
+for _ in $(seq 1 60); do rpc getblockcount >/dev/null 2>&1 && break; sleep 1; done
+rpc createwallet '"miner"' >/dev/null
+MINER=$(WALLET_PATH=wallet/miner rpc getnewaddress '""' '"bech32"' | jq -r .)
+WALLET_PATH=wallet/miner rpc generatetoaddress 1 "\"$MINER\"" >/dev/null
+ord --index-addresses --index-runes server --http-port "$ORD_PORT" > "$WORK/ord.log" 2>&1 & ORD_PID=$!
+ORD_URL="http://127.0.0.1:$ORD_PORT" NODE_RPC_URL="http://127.0.0.1:$RPC_PORT" RPC_USER="$USER" RPC_PASSWORD="$PASS" \
+  WALLET_API_START=1 SITE_PORT=$SITE_PORT DATA_DIR="$WORK/site" SYNC_SECONDS=5 python3 "$BO/site/server.py" > "$WORK/site.log" 2>&1 & SITE_PID=$!
+wait_all
+
+step "phone wallet addresses (BIP86, gbrt1p…)"
+A1=$(w1 address); A1B=$(w1 address receive 1)
+W2=$("$CLI" new-words); A2=$(w2 address)
+echo "W1 $A1"; echo "W2 $A2"
+[[ "$A1" == gbrt1p* && "$A2" == gbrt1p* ]] || fail "not taproot regtest addresses"
+
+step "fund W1 by mining to it"
+WALLET_PATH=wallet/miner rpc generatetoaddress 3 "\"$A1\"" >/dev/null
+mine 101
+w1 sync | tee "$WORK/s1.json"
+jq -e '.spendable > 0 and .usedReceive == 0' "$WORK/s1.json" >/dev/null || fail "W1 has no spendable balance"
+
+step "W1 sends 1.5 BSTY to W2"
+w1 send "$A2" 1.5 2 | tee "$WORK/send1.json"
+w2 sync | jq -e '.pending == 150000000' >/dev/null || fail "W2 doesn't see the pending payment"
+mine 1
+w2 sync | tee "$WORK/s2.json"
+jq -e '.spendable == 150000000 and .history >= 1' "$WORK/s2.json" >/dev/null || fail "W2 didn't receive 1.5 BSTY"
+w1 sync | tee "$WORK/s1b.json"
+jq -e '.usedChange == 0' "$WORK/s1b.json" >/dev/null || fail "W1 change address not seen as used"
+
+step "an inscription arrives in W1 (made with bsty-ord, sent to W1)"
+ordw create >/dev/null
+OA=$(ordw receive | jq -r '.addresses[0]')
+WALLET_PATH=wallet/miner rpc generatetoaddress 3 "\"$OA\"" >/dev/null
+mine 101
+echo "gm from the phone wallet test" > "$WORK/gm.txt"
+ID=$(ordw inscribe --fee-rate 2 --file "$WORK/gm.txt" --destination "$A1B" | jq -r '.inscriptions[0].id')
+mine 1
+w1 sync | tee "$WORK/s1c.json"
+jq -e --arg id "$ID" '(.inscriptions | index($id)) != null and .inAssets >= 10000' "$WORK/s1c.json" >/dev/null \
+  || fail "W1 doesn't see inscription $ID"
+
+step "W1 sends everything spendable: the inscription must stay"
+w1 send "$A2" max 2 | tee "$WORK/sendmax.json"
+mine 1
+w1 sync | tee "$WORK/s1d.json"
+jq -e --arg id "$ID" '(.inscriptions | index($id)) != null and .spendable == 0' "$WORK/s1d.json" >/dev/null \
+  || fail "sending max spent the inscription (or left BSTY behind)"
+
+step "W1 transfers the inscription to W2 (fees paid by W1, so fund it a little)"
+w2 send "$A1" 0.5 2 >/dev/null
+mine 1
+w1 send-inscription "$ID" "$A2" 2 | tee "$WORK/sendins.json"
+mine 1
+w2 sync | tee "$WORK/s2b.json"
+jq -e --arg id "$ID" '(.inscriptions | index($id)) != null' "$WORK/s2b.json" >/dev/null || fail "W2 didn't receive the inscription"
+w1 sync | jq -e --arg id "$ID" '(.inscriptions | index($id)) == null' >/dev/null || fail "W1 still holds the inscription"
+curl -fsS -H 'Accept: application/json' "http://127.0.0.1:$ORD_PORT/inscription/$ID" | jq -e --arg a "$A2" '.address == $a' >/dev/null \
+  || fail "the indexer doesn't show the inscription at W2"
+
+printf '\nPASS: light wallet end to end (receive, send, send max keeps inscriptions, inscription transfer)\n'

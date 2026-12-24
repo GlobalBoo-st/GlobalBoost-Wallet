@@ -1,8 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/gbcore", "src-tauri"]
+members = ["crates/gbcore", "src-tauri", "mobile/core"]
 
 [workspace.package]
 version = "0.9.3"
 edition = "2021"
 license = "MIT"
+
+# BSTY-patched rust-bitcoin, used by the mobile wallet (mobile/core). Copied from BSTY-Ordinals.
+[patch.crates-io]
+bitcoin = { path = "vendor-rs/bitcoin" }

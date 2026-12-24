@@ -1,0 +1,54 @@
+name: mobile
+
+on:
+  push:
+    branches: [main]
+    paths: ["mobile/**", "vendor-rs/**", "crates/gbcore/**", ".github/workflows/mobile.yml", "Cargo.toml"]
+  pull_request:
+    paths: ["mobile/**", "vendor-rs/**", ".github/workflows/mobile.yml"]
+  workflow_dispatch:
+
+jobs:
+  core:
+    name: wallet core (unit tests + regtest end to end)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mobile-core
+      - name: Unit tests (BIP86 vectors, coin selection, signing)
+        run: cargo test -p gbwallet
+      - name: Build the test driver
+        run: cargo build --release -p gbwallet --bin gbwallet-cli
+      - name: Install GlobalBoost Core 25
+        run: |
+          set -eu
+          REL=https://github.com/GlobalBoost/GlobalBoost-Y/releases/download/v25.x
+          TGZ=globalboost-25.0.0-x86_64-pc-linux-gnu.tar.gz
+          TGZ_SHA=60ba638934e15137f2aaffdf21da68ba546fb27864bf81ca14fe7b3f75d2e26c
+          MIRROR=https://github.com/GlobalBoo-st/GlobalBoost-Wallet/releases/download/v0.6.0/GlobalBoost_0.6.0_amd64.deb
+          MIRROR_SHA=e0daa848fa119624bb6586fb76a2cf21175c5941fa4b8510e77ed9c19b6e50c1
+          BIN_SHA=d75efe8f5831ea2377bf79ce17f4406b665bd19f0516cf1c95d8d557594d0f2d
+          cd "$RUNNER_TEMP"
+          if curl -fsSL --retry 3 -o core.tgz "$REL/$TGZ" && echo "$TGZ_SHA  core.tgz" | sha256sum -c -; then
+            tar -xzf core.tgz && sudo install -m 0755 x86_64-pc-linux-gnu/globalboostd /usr/local/bin/globalboostd
+          else
+            curl -fsSL --retry 3 -o gb.deb "$MIRROR" && echo "$MIRROR_SHA  gb.deb" | sha256sum -c -
+            dpkg-deb -x gb.deb deb && sudo install -m 0755 deb/usr/bin/globalboostd /usr/local/bin/globalboostd
+          fi
+          echo "$BIN_SHA  /usr/local/bin/globalboostd" | sha256sum -c -
+      - name: Fetch bsty-ord and the BSTY Ordinals site (light-wallet API)
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o ord.tgz https://github.com/globaltoshi/BSTY-Ordinals/releases/download/v0.3.2/bsty-ordinals-v0.3.2-linux-x86_64.tar.gz
+          echo "b84001132971b63904f25d6ae7164fde647a641b3ea41321de357c3215f1e58f  ord.tgz" | sha256sum -c -
+          tar -xzf ord.tgz
+          git clone --depth 1 https://github.com/globaltoshi/BSTY-Ordinals.git bsty-ordinals
+      - name: Light wallet end to end on regtest
+        run: |
+          chmod +x mobile/core/tests/regtest-e2e.sh
+          mobile/core/tests/regtest-e2e.sh target/release/gbwallet-cli \
+            "$RUNNER_TEMP/bsty-ordinals-v0.3.2-linux-x86_64/bsty-ord" /usr/local/bin/globalboostd "$RUNNER_TEMP/bsty-ordinals"
