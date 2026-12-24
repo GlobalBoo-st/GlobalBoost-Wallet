@@ -19,7 +19,7 @@ function summary() {
 }
 
 const cmds = {
-  status: () => ({ exists: m.exists, unlocked: m.unlocked, server: m.server, currency: 'USD', cache: m.exists ? summary() : null, version: '0.1.0' }),
+  status: () => ({ exists: m.exists, unlocked: m.unlocked, server: m.server, currency: 'USD', cache: m.exists ? summary() : null, version: '0.3.0', pendingReveal: m.pendingReveal || null }),
   new_words: () => { if (m.exists) throw new Error('A wallet already exists on this phone.'); m.pending = WORDS.join(' '); return m.pending; },
   create_wallet: async ({ password }) => {
     if (password.length < 8) throw new Error('PASSWORD: Use at least 8 characters.');
@@ -85,6 +85,30 @@ const cmds = {
     await sleep(300 / m.speed);
     m.spendable -= p.fee; m.ins = m.ins.filter((i) => i.id !== r.id);
     return { txid: hex(64), fee: p.fee };
+  },
+  inscribe_preview: ({ request: r }) => {
+    const size = Math.floor(r.data.length * 3 / 4);
+    if (size > 389000) throw new Error('AMOUNT: That\u2019s too big. The most one inscription can hold is 389 KB.');
+    const revealFee = Math.ceil((120 + size / 4) * r.feeRate), commitFee = Math.ceil(154 * r.feeRate);
+    const total = commitFee + revealFee + 10000;
+    if (total > m.spendable) throw new Error(`FUNDS: Not enough spendable BSTY: this needs ${(total / 1e8).toFixed(8)} BSTY and ${(m.spendable / 1e8).toFixed(8)} BSTY is available.`);
+    return { commitFee, revealFee, postage: 10000, total, size, contentType: r.contentType };
+  },
+  inscribe: async ({ request: r }) => {
+    const p = cmds.inscribe_preview({ request: r });
+    await sleep(500 / m.speed);
+    const id = hex(64) + 'i0';
+    m.spendable -= p.total;
+    if (m.fail.reveal) { m.pendingReveal = { id, error: 'node: mempool full' }; throw new Error('REVEAL: The first transaction went out but the second didn\u2019t (node: mempool full). Your BSTY is safe: tap Finish inscribing to try again.'); }
+    m.ins.unshift({ id, number: 3000 + m.ins.length, type: r.contentType, text: atob(r.data).slice(0, 200), confirmations: 0 });
+    return { id, commit: hex(64), reveal: id.slice(0, 64), total: p.total };
+  },
+  finish_inscription: async () => {
+    if (!m.pendingReveal) throw new Error('Nothing to finish.');
+    await sleep(200 / m.speed);
+    const id = m.pendingReveal.id; m.pendingReveal = null; m.fail.reveal = false;
+    m.ins.unshift({ id, number: 3100, type: 'text/plain;charset=utf-8', text: 'finished', confirmations: 0 });
+    return { id, reveal: id.slice(0, 64) };
   },
   set_server: ({ url }) => { if (url && !url.startsWith('https://')) throw new Error('Use an https:// address.'); m.server = url || 'https://ordinals.globalboo.st'; },
 };

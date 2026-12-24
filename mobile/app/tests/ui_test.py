@@ -105,6 +105,29 @@ with sync_playwright() as p:
     pg.locator(".icard", has_text="Confirming").first.click(); pg.wait_for_selector("#is-xfer")
     assert pg.locator("#is-xfer").is_disabled(); pg.click(".scrim", position={"x": 10, "y": 10})
 
+    # inscribe: text (BRC-20 mint) and a file; then a failed reveal and Finish
+    pg.click("#i-new"); pg.wait_for_selector("[data-src=text]")
+    pg.click("#n-review"); assert "Choose a file" in pg.inner_text("#n-err")
+    pg.click("[data-src=text]"); pg.fill("#n-text", '{"p":"brc-20","op":"mint","tick":"bst","amt":"1000"}')
+    shot("15-inscribe"); pg.click("#n-review"); pg.wait_for_selector("#n-agree")
+    assert pg.locator("#n-go").is_disabled()
+    shot("16-inscribe-review")
+    pg.check("#n-agree"); pg.click("#n-go"); pg.wait_for_selector(".done .tick")
+    shot("17-inscribed"); pg.click("#d-done")
+    pg.wait_for_function("document.querySelectorAll('.icard').length === 5")
+    pg.click("#i-new"); pg.click("[data-src=file]"); pg.wait_for_selector("#n-pick")
+    pg.set_input_files("#n-file", files=[{"name": "rocket.png", "mimeType": "image/png", "buffer": bytes.fromhex("89504e470d0a1a0a") + bytes(500)}])
+    pg.wait_for_selector(".ismall img"); pg.click("#n-review"); pg.wait_for_selector("#n-agree"); pg.check("#n-agree"); pg.click("#n-go")
+    pg.wait_for_selector(".done .tick"); pg.click("#d-done"); pg.wait_for_function("document.querySelectorAll('.icard').length === 6")
+    pg.click("#i-new"); pg.wait_for_selector("#n-pick")
+    pg.set_input_files("#n-file", files=[{"name": "huge.png", "mimeType": "image/png", "buffer": bytes(390000)}])
+    pg.wait_for_function("document.querySelector('#n-err').textContent.includes('389 KB')")
+    pg.evaluate("window.__mock.fail.reveal = true")
+    pg.click("[data-src=text]"); pg.fill("#n-text", "gm"); pg.click("#n-review"); pg.wait_for_selector("#n-agree"); pg.check("#n-agree"); pg.click("#n-go")
+    pg.wait_for_selector("#i-finish"); shot("18-finish")
+    pg.click("#i-finish"); pg.wait_for_selector(".done .tick"); pg.click("#d-done")
+    pg.wait_for_function("!document.querySelector('#i-finish')")
+
     # markets (under More)
     pg.click("[data-tab=settings]"); pg.click("#st-mkt"); pg.wait_for_selector(".mkt"); shot("15-markets")
     assert pg.locator(".mkt").count() == 2
@@ -130,7 +153,7 @@ with sync_playwright() as p:
         pg.click(f"[data-tab={tab}]"); pg.wait_for_timeout(250)
         sw = pg.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
         assert sw <= 0, f"{tab} scrolls sideways by {sw}px at 320px"
-    shot("16-small-phone")
+    shot("19-small-phone")
 
     # remove wallet
     pg.click("[data-tab=settings]"); pg.click("#st-del"); pg.fill("#pw", "correct horse"); pg.click("#pw-ok")

@@ -88,6 +88,39 @@ pub fn base64(data: &[u8]) -> String {
     out
 }
 
+/// Decode standard base64 (with or without padding; whitespace ignored).
+pub fn base64_decode(s: &str) -> Result<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    }
+    let clean: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=').collect();
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    for chunk in clean.chunks(4) {
+        let mut n = 0u32;
+        for (i, c) in chunk.iter().enumerate() {
+            n |= val(*c).ok_or_else(|| Error::Internal("bad base64".into()))? << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+        if chunk.len() == 1 {
+            return Err(Error::Internal("bad base64".into()));
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +133,10 @@ mod tests {
         assert_eq!(base64(b"hello"), "aGVsbG8=");
         assert_eq!(base64(b"hi!"), "aGkh");
         assert_eq!(base64(b""), "");
+        for data in [&b"hello"[..], b"hi!", b"a", b"", &[0u8, 255, 128, 7, 9]] {
+            assert_eq!(base64_decode(&base64(data)).unwrap(), data);
+        }
+        assert!(base64_decode("a").is_err());
+        assert!(base64_decode("@@@@").is_err());
     }
 }

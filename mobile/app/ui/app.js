@@ -14,7 +14,7 @@ const tabs = document.getElementById('tabs');
 const $ = (s, r = app) => r.querySelector(s);
 const $$ = (s, r = app) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const code = (e) => (String(e).match(/^([A-Z]+):\s*/) || [])[1] || '';
+const code = (e) => (String(e?.message ?? e).match(/^([A-Z]+):\s*/) || [])[1] || '';
 const msg = (e) => String(e?.message || e).replace(/^[A-Z]+:\s*/, '');
 
 function bsty(sats, { sign = false } = {}) {
@@ -320,11 +320,15 @@ let insObserver = null;
 function inscriptions() {
   const list = (S.data?.inscriptions || []).slice().sort((a, b) => (insDetails.get(b.id)?.number ?? 0) - (insDetails.get(a.id)?.number ?? 0));
   for (const id of [...insSending.keys()]) if (!list.some((i) => i.id === id)) insSending.delete(id);
-  app.innerHTML = `<div class="row"><h1 class="grow">Inscriptions</h1><button class="btn small" id="i-ref" aria-label="Refresh">${S.syncing ? '<span class="spin"></span>' : '↻'}</button></div>
+  const pr = S.status?.pendingReveal;
+  app.innerHTML = `<div class="row"><h1 class="grow">Inscriptions</h1><button class="btn small" id="i-ref" aria-label="Refresh">${S.syncing ? '<span class="spin"></span>' : '↻'}</button><button class="btn small primary" id="i-new">＋ Inscribe</button></div>
     ${S.syncError ? `<div class="banner err">Couldn\u2019t refresh: ${esc(S.syncError)}</div>` : ''}
+    ${pr ? `<div class="banner warn"><b>An inscription isn\u2019t finished.</b> Its first transaction went out but the second didn\u2019t (${esc(pr.error)}). Your BSTY is safe.<br><button class="btn small primary" id="i-finish" style="margin-top:8px">Finish inscribing</button></div>` : ''}
     ${list.length ? `<p class="muted small" style="margin:-4px 2px 12px">${list.length} in this wallet</p><div class="igrid">${list.map(insCard).join('')}</div>`
       : `<div class="card empty">${S.data ? 'No inscriptions yet.<br><br>Inscriptions sent to your <b>Receive</b> address show up here, and they\u2019re never spent as fees.' : '<span class="spin"></span>'}</div>`}`;
   $('#i-ref').addEventListener('click', refresh);
+  $('#i-new').addEventListener('click', () => { S.tab = 'inscribe'; inscribeView(); window.scrollTo(0, 0); });
+  $('#i-finish')?.addEventListener('click', finishInscription);
   $$('[data-ins]').forEach((c) => c.addEventListener('click', () => insSheet(c.dataset.ins)));
   pixelate(app);
   insObserver?.disconnect();
@@ -436,6 +440,119 @@ async function transfer(id) {
     if (code(e) === 'LOCKED') return lockScreen();
     go('inscriptions'); toast(msg(e));
   }
+}
+
+// ------------------------------------------------------------------ inscribe
+
+const EXT_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', svg: 'image/svg+xml',
+  txt: 'text/plain;charset=utf-8', md: 'text/markdown;charset=utf-8', html: 'text/html;charset=utf-8', json: 'application/json', pdf: 'application/pdf',
+  mp3: 'audio/mpeg', wav: 'audio/wav', flac: 'audio/flac', mp4: 'video/mp4', webm: 'video/webm', glb: 'model/gltf-binary', stl: 'model/stl' };
+const MAX_INS = 389000;
+const ins = { source: 'file', file: null, text: '', fee: 'normal' };
+function b64(bytes) { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); }
+const kb = (n) => (n < 1000 ? `${n} bytes` : `${(n / 1000).toFixed(n < 10000 ? 1 : 0)} KB`);
+
+function inscribeView() {
+  const tb = new TextEncoder().encode(ins.text).length;
+  app.innerHTML = `<div class="row"><button class="btn small" id="n-back" aria-label="Back">‹</button><h1 class="grow">Inscribe</h1></div>
+    <p class="muted">Write a file or text onto the BSTY blockchain. It goes to this wallet and shows up in your gallery after the next block.</p>
+    <div class="seg" role="group" aria-label="What to inscribe"><button type="button" data-src="file" aria-pressed="${ins.source === 'file'}">A file</button><button type="button" data-src="text" aria-pressed="${ins.source === 'text'}">Text</button></div>
+    <div style="margin-top:14px">${ins.source === 'file' ? `
+      <input type="file" id="n-file" hidden accept="image/*,text/*,audio/*,video/*,application/json,application/pdf,.glb,.stl,.md">
+      ${ins.file ? `<div class="card row" style="gap:14px"><div class="ismall" style="margin:0">${ins.file.preview ? `<img src="${esc(ins.file.preview)}" alt="">` : `<div class="ttype">${esc((ins.file.name.split('.').pop() || '').toUpperCase().slice(0, 5))}</div>`}</div>
+        <div style="min-width:0"><b style="word-break:break-all">${esc(ins.file.name)}</b><div class="muted small">${esc(kb(ins.file.size))} · ${esc(ins.file.type)}</div></div></div>` : ''}
+      <button class="btn ${ins.file ? '' : 'primary '}block" id="n-pick" style="margin-top:10px">${ins.file ? 'Choose a different file' : 'Choose a file'}</button>
+      <p class="muted small" style="margin-top:8px">Images, text, audio, video, 3D models and PDFs, up to 389 KB. Smaller files cost less.</p>` : `
+      <div class="field"><label class="lbl" for="n-text">Text</label><textarea id="n-text" rows="6" placeholder="Type or paste text">${esc(ins.text)}</textarea>
+        <div class="muted small" style="margin-top:6px"><span id="n-bytes">${kb(tb)}</span> of 389 KB. A BRC-20 mint is text too, e.g. <span class="mono">{"p":"brc-20","op":"mint","tick":"bst","amt":"1000"}</span></div></div>`}
+    </div>
+    <div class="err" id="n-err" style="color:#fca5a5;min-height:20px;margin:6px 2px"></div>
+    <label class="lbl">Fee</label>
+    <div class="seg" role="group" aria-label="Fee">${['economy', 'normal', 'fast'].map((f) => `<button type="button" data-nfee="${f}" aria-pressed="${ins.fee === f}">${f[0].toUpperCase() + f.slice(1)}<small>${S.fees ? `${S.fees[f]} sat/vB` : ''}</small></button>`).join('')}</div>
+    <button class="btn primary block" id="n-review" style="margin-top:16px">Review cost</button>`;
+  $('#n-back').addEventListener('click', () => go('inscriptions'));
+  $$('[data-src]').forEach((b) => b.addEventListener('click', () => { ins.source = b.dataset.src; inscribeView(); }));
+  $$('[data-nfee]').forEach((b) => b.addEventListener('click', () => { ins.fee = b.dataset.nfee; $$('[data-nfee]').forEach((y) => y.setAttribute('aria-pressed', String(y === b))); }));
+  $('#n-pick')?.addEventListener('click', () => $('#n-file').click());
+  $('#n-file')?.addEventListener('change', (ev) => {
+    const f = ev.target.files?.[0]; if (!f) return;
+    const ext = (f.name.split('.').pop() || '').toLowerCase();
+    const type = EXT_TYPES[ext] || f.type;
+    if (!type) { $('#n-err').textContent = 'That kind of file can\u2019t be inscribed.'; return; }
+    if (f.size > MAX_INS) { $('#n-err').textContent = `That file is ${kb(f.size)}. The most one inscription can hold is 389 KB.`; return; }
+    if (!f.size) { $('#n-err').textContent = 'That file is empty.'; return; }
+    const r = new FileReader();
+    r.onload = () => { const bytes = new Uint8Array(r.result); const data = b64(bytes); ins.file = { name: f.name, size: f.size, type, data, preview: type.startsWith('image/') ? `data:${type};base64,${data}` : null }; inscribeView(); };
+    r.onerror = () => { $('#n-err').textContent = 'Couldn\u2019t read that file.'; };
+    r.readAsArrayBuffer(f);
+  });
+  $('#n-text')?.addEventListener('input', (ev) => { ins.text = ev.target.value; const n = new TextEncoder().encode(ins.text).length; $('#n-bytes').textContent = kb(n); });
+  $('#n-review').addEventListener('click', reviewInscription);
+  if (!S.fees) invoke('fees').then((f) => { S.fees = f; if (S.tab === 'inscribe') inscribeView(); }).catch(() => {});
+}
+
+async function reviewInscription() {
+  const err = $('#n-err'); err.textContent = '';
+  let contentType, data, label;
+  if (ins.source === 'file') {
+    if (!ins.file) { err.textContent = 'Choose a file first.'; return; }
+    ({ type: contentType, data } = ins.file); label = `${ins.file.name} · ${kb(ins.file.size)}`;
+  } else {
+    const bytes = new TextEncoder().encode(ins.text.trimEnd());
+    if (!bytes.length) { err.textContent = 'Type the text to inscribe.'; return; }
+    if (bytes.length > MAX_INS) { err.textContent = 'That text is longer than 389 KB.'; return; }
+    contentType = 'text/plain;charset=utf-8';
+    data = b64(bytes); label = `Text · ${kb(bytes.length)}`;
+  }
+  const feeRate = S.fees?.[ins.fee] || { economy: 1, normal: 2, fast: 3 }[ins.fee];
+  const btn = $('#n-review'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span>';
+  let p;
+  try { p = await invoke('inscribe_preview', { request: { contentType, data, feeRate } }); }
+  catch (e) { if (code(e) === 'LOCKED') return lockScreen(); err.textContent = msg(e); btn.disabled = false; btn.textContent = 'Review cost'; return; }
+  btn.disabled = false; btn.textContent = 'Review cost';
+  const ok = await sheet(`<h2>Review inscription</h2>
+    <dl class="kv"><dt>Inscribing</dt><dd style="word-break:break-all">${esc(label)}</dd><dt>Type</dt><dd>${esc(p.contentType)}</dd>
+      <dt>Network fees</dt><dd class="mono">${esc(bsty(p.commitFee + p.revealFee))} BSTY</dd>
+      <dt>Postage</dt><dd class="mono">${esc(bsty(p.postage))} BSTY<br><span class="muted small">stays with the inscription</span></dd>
+      <dt>Total</dt><dd class="mono tot">${esc(bsty(p.total))} BSTY</dd></dl>
+    <div class="banner warn" style="margin-top:14px"><b>Inscriptions are permanent and public.</b> Anyone can see this content forever, and no one can delete it. Don\u2019t inscribe anything private, illegal, or that you don\u2019t have the rights to.</div>
+    <label class="check"><input type="checkbox" id="n-agree"> I understand this is permanent and public</label>
+    <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="n-go" disabled>Inscribe</button></div>`,
+  (box, close) => {
+    $('#n-agree', box).addEventListener('change', (ev) => { $('#n-go', box).disabled = !ev.target.checked; });
+    $('[data-x]', box).addEventListener('click', () => close(false));
+    $('#n-go', box).addEventListener('click', () => close(true));
+  });
+  if (!ok) return;
+  app.innerHTML = `<div class="done"><span class="spin" style="width:40px;height:40px"></span><p class="muted" style="margin-top:14px">Building, signing and sending the two inscription transactions…</p></div>`;
+  try {
+    const r = await invoke('inscribe', { request: { contentType, data, feeRate } });
+    ins.file = null; ins.text = '';
+    insDone(r.id, r.total);
+  } catch (e) {
+    S.status = await invoke('status').catch(() => S.status);
+    if (code(e) === 'LOCKED') return lockScreen();
+    if (code(e) === 'REVEAL') { go('inscriptions'); return; }
+    S.tab = 'inscribe'; inscribeView(); $('#n-err').textContent = msg(e);
+  }
+}
+
+function insDone(id, total) {
+  S.tab = 'ins-done';
+  app.innerHTML = `<div class="done"><div class="tick">✓</div><h1>Inscribed!</h1><p class="muted">It appears in your gallery and on BSTY Ordinals after the next block, usually about 10 minutes.</p></div>
+    <div class="card"><dl class="kv"><dt>Inscription</dt><dd class="mono small">${esc(short(id, 10))}</dd>${total ? `<dt>Total paid</dt><dd class="mono">${esc(bsty(total))} BSTY</dd>` : ''}</dl></div>
+    <div class="row" style="margin-top:14px"><button class="btn grow" id="d-copy">Copy ID</button><button class="btn grow" id="d-view">View ↗</button></div>
+    <button class="btn primary block" id="d-done" style="margin-top:10px">Done</button>`;
+  $('#d-copy').addEventListener('click', () => copy(id, 'Inscription ID copied'));
+  $('#d-view').addEventListener('click', () => openUrl(`${SITE}/inscription/${id}`));
+  $('#d-done').addEventListener('click', () => go('inscriptions'));
+  refresh();
+}
+
+async function finishInscription(ev) {
+  ev.currentTarget.disabled = true; ev.currentTarget.innerHTML = '<span class="spin"></span>';
+  try { const r = await invoke('finish_inscription'); S.status = await invoke('status'); insDone(r.id); }
+  catch (e) { S.status = await invoke('status').catch(() => S.status); toast(msg(e)); inscriptions(); }
 }
 
 // ------------------------------------------------------------------ markets

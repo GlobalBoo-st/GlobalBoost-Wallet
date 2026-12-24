@@ -1,7 +1,7 @@
 {
   "name": "globalboost-wallet-android",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "GlobalBoost Wallet for Android (Tauri 2)",
   "scripts": {
     "tauri": "tauri",

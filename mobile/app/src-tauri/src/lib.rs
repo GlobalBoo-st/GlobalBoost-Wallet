@@ -41,6 +41,22 @@ struct Stored {
     cache: Option<State>,
     #[serde(default)]
     currency: Option<String>,
+    /// Next reveal key index for inscriptions (never reused).
+    #[serde(default)]
+    reveal_next: u32,
+    /// An inscription whose commit went out but whose reveal still has to be sent.
+    #[serde(default)]
+    pending_reveal: Option<PendingReveal>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct PendingReveal {
+    plan: gbwallet::inscribe::InscriptionPlan,
+    body_b64: String,
+    commit_txid: String,
+    inscription_id: String,
+    error: String,
 }
 
 struct Session {
@@ -129,6 +145,7 @@ fn status(app: TState<'_, App>) -> Value {
         "server": st.server.clone().unwrap_or_else(|| DEFAULT_SERVER.into()),
         "currency": st.currency.clone().unwrap_or_else(|| "USD".into()),
         "cache": st.cache.as_ref().map(summary),
+        "pendingReveal": st.pending_reveal.as_ref().map(|p| json!({ "id": p.inscription_id, "error": p.error })),
         "version": env!("CARGO_PKG_VERSION"),
     })
 }
@@ -435,6 +452,120 @@ async fn send_inscription(app: tauri::AppHandle, request: InsSendReq) -> Result<
     .await?
 }
 
+// ------------------------------------------------------------------ inscribing
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InscribeReq {
+    content_type: String,
+    /// The file or text, base64.
+    data: String,
+    fee_rate: f64,
+}
+
+/// Work out the full cost of an inscription (no signing).
+#[tauri::command]
+async fn inscribe_preview(app: tauri::AppHandle, request: InscribeReq) -> Result<Value, String> {
+    blocking(move || {
+        let a = app.state::<App>();
+        let body = gbwallet::content::base64_decode(&request.data).map_err(e)?;
+        let (state, index) = {
+            let st = a.stored.lock().unwrap();
+            (st.cache.clone().ok_or("SYNC: Refresh first.")?, st.reveal_next)
+        };
+        with_wallet(&a, |w| {
+            let p = w.plan_inscription(&state, &request.content_type, &body, request.fee_rate, index).map_err(e)?;
+            Ok(json!({ "commitFee": p.commit.fee, "revealFee": p.reveal_fee, "postage": p.postage, "total": p.total, "size": p.size, "contentType": p.content_type }))
+        })
+    })
+    .await?
+}
+
+fn bump_reveal(a: &App) -> Result<u32, String> {
+    let mut st = a.stored.lock().unwrap().clone();
+    let i = st.reveal_next;
+    st.reveal_next += 1;
+    a.save(&st)?;
+    *a.stored.lock().unwrap() = st;
+    Ok(i)
+}
+
+/// Inscribe: sign the commit and reveal, then send the commit and the reveal.
+#[tauri::command]
+async fn inscribe(app: tauri::AppHandle, request: InscribeReq) -> Result<Value, String> {
+    blocking(move || {
+        let a = app.state::<App>();
+        if a.stored.lock().unwrap().pending_reveal.is_some() {
+            return Err("Finish the inscription that's already in progress first.".to_string());
+        }
+        let body = gbwallet::content::base64_decode(&request.data).map_err(e)?;
+        let api = a.api();
+        let (plan, signed) = with_wallet(&a, |w| {
+            let state = w.sync(&api).map_err(e)?;
+            let index = bump_reveal(&a)?;
+            let plan = w.plan_inscription(&state, &request.content_type, &body, request.fee_rate, index).map_err(e)?;
+            let signed = w.sign_inscription(&state, &plan, &body).map_err(e)?;
+            Ok((plan, signed))
+        })?;
+        api.broadcast(&signed.commit_hex).map_err(e)?;
+        // From here the commit is out: if the reveal fails, keep what's needed to finish it.
+        if let Err(err) = api.broadcast(&signed.reveal_hex) {
+            let mut st = a.stored.lock().unwrap().clone();
+            st.pending_reveal = Some(PendingReveal {
+                plan: plan.clone(),
+                body_b64: request.data.clone(),
+                commit_txid: signed.commit_txid.clone(),
+                inscription_id: signed.inscription_id.clone(),
+                error: err.to_string(),
+            });
+            a.save(&st)?;
+            *a.stored.lock().unwrap() = st;
+            return Err(format!("REVEAL: The first transaction went out but the second didn't ({err}). Your BSTY is safe: tap Finish inscribing to try again."));
+        }
+        Ok(json!({ "id": signed.inscription_id, "commit": signed.commit_txid, "reveal": signed.reveal_txid, "total": plan.total }))
+    })
+    .await?
+}
+
+/// Retry the reveal of an inscription whose commit already went out.
+#[tauri::command]
+async fn finish_inscription(app: tauri::AppHandle) -> Result<Value, String> {
+    blocking(move || {
+        let a = app.state::<App>();
+        let p = a.stored.lock().unwrap().pending_reveal.clone().ok_or("Nothing to finish.")?;
+        let body = gbwallet::content::base64_decode(&p.body_b64).map_err(e)?;
+        let (_, hex) = with_wallet(&a, |w| w.resign_reveal(&p.plan, &body, &p.commit_txid).map_err(e))?;
+        let api = a.api();
+        let result = api.broadcast(&hex);
+        let mut st = a.stored.lock().unwrap().clone();
+        match result {
+            Ok(txid) => {
+                st.pending_reveal = None;
+                a.save(&st)?;
+                *a.stored.lock().unwrap() = st;
+                Ok(json!({ "id": format!("{txid}i0"), "reveal": txid }))
+            }
+            Err(err) => {
+                let text = err.to_string();
+                // already in the mempool or mined: done
+                if text.contains("already") || text.contains("txn-already-known") {
+                    st.pending_reveal = None;
+                    a.save(&st)?;
+                    *a.stored.lock().unwrap() = st;
+                    return Ok(json!({ "id": p.inscription_id }));
+                }
+                if let Some(pr) = st.pending_reveal.as_mut() {
+                    pr.error = text.clone();
+                }
+                a.save(&st)?;
+                *a.stored.lock().unwrap() = st;
+                Err(format!("REVEAL: {text}"))
+            }
+        }
+    })
+    .await?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -465,6 +596,9 @@ pub fn run() {
             ins_thumb,
             preview_send_inscription,
             send_inscription,
+            inscribe_preview,
+            inscribe,
+            finish_inscription,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GlobalBoost");
