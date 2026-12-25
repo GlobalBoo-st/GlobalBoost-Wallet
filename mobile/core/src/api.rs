@@ -101,7 +101,13 @@ impl Api {
     }
 
     pub fn info(&self) -> Result<Info> {
-        Self::read(self.agent.get(&self.url("info")).call())
+        match self.agent.get(&self.url("info")).call() {
+            // An older BSTY Ordinals server answers 404 for every /api/wallet path.
+            Err(ureq::Error::Status(404, _)) => Err(Error::Api(
+                "this server doesn't have the wallet service yet. It needs BSTY Ordinals 0.4.0 or newer".into(),
+            )),
+            r => Self::read(r),
+        }
     }
 
     pub fn utxos(&self, addresses: &[String]) -> Result<Vec<ApiUtxo>> {

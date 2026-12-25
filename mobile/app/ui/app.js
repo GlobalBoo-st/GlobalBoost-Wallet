@@ -44,6 +44,7 @@ function top(title, { back = '', tools = '', mark = false } = {}) {
 // Big number: whole part large, decimals smaller so the eye lands on the size of the balance.
 function bigBsty(sats) { const [i, f] = bsty(sats).split('.'); return `${esc(i)}${f ? `<span class="dec">.${esc(f)}</span>` : ''}`; }
 const chunks = (a) => String(a).match(/.{1,4}/g).map((g) => `<span class="g">${esc(g)}</span>`).join('<wbr>');
+const sentence = (t) => { t = String(t || '').trim(); return t ? t[0].toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.') : t; };
 const working = (text) => `<div class="working"><span class="spin"></span><p>${esc(text)}</p></div>`;
 function dayName(t) {
   if (!t) return 'Waiting for a block';
@@ -128,7 +129,7 @@ async function refresh() {
   S.syncing = true; S.syncError = '';
   if (S.tab === 'home') home();
   try { S.data = await invoke('sync'); }
-  catch (e) { if (code(e) === 'LOCKED') return lockScreen(); S.syncError = msg(e); }
+  catch (e) { if (code(e) === 'LOCKED') return lockScreen(); S.syncError = sentence(msg(e)); }
   finally { S.syncing = false; }
   if (S.tab === 'home') home();
   if (S.tab === 'inscriptions') inscriptions();
