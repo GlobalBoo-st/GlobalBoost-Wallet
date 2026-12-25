@@ -147,10 +147,88 @@ with sync_playwright() as p:
     shot("14-locked")
     pg.fill("#u-pw", "correct horse"); pg.click("#u-go"); pg.wait_for_selector(".balance")
 
+    # ---- 0.4 features
+    GB2 = ("gb1q" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l" * 2)[:42]
+    mock = lambda js: pg.evaluate(f"window.__mock.{js}")
+
+    # hide balance (remembered), amounts masked in activity too
+    pg.click("[data-tab=home]"); pg.wait_for_selector("#h-hide")
+    pg.click("#h-hide"); pg.wait_for_selector("#h-hide[aria-pressed=true]")
+    amt_txt = pg.inner_text(".balance .amount")
+    assert "•" in amt_txt and not any(ch.isdigit() for ch in amt_txt), amt_txt
+    assert all("•" in t for t in pg.eval_on_selector_all(".tx .amt", "els => els.map(e => e.textContent)"))
+    shot("20-hidden-balance")
+    assert pg.evaluate("localStorage.getItem('gb.hideBalance')") == "1"
+    pg.click("[data-tab=receive]"); pg.click("[data-tab=home]"); pg.wait_for_selector("#h-hide[aria-pressed=true]")
+    pg.click("#h-hide"); pg.wait_for_selector("#h-hide[aria-pressed=false]")
+    assert any(ch.isdigit() for ch in pg.inner_text(".balance .amount"))
+
+    # receive: ask for an amount
+    pg.click("[data-tab=receive]"); pg.wait_for_selector("#r-qr svg")
+    pg.click("#r-req"); pg.fill("#rq-amt", "abc"); pg.click("#rq-ok")
+    assert "Enter an amount" in pg.inner_text("#rq-err")
+    pg.fill("#rq-amt", "2.5"); pg.click("#rq-ok"); pg.wait_for_selector(".reqline")
+    assert "Asking for" in pg.inner_text(".reqline") and "2.5" in pg.inner_text(".reqline")
+    assert pg.inner_text("#r-req") == "Change amount"
+    pg.wait_for_timeout(300); shot("21-request-amount")
+    pg.click("#r-clear"); pg.wait_for_function("!document.querySelector('.reqline')")
+
+    # send: scan a payment link (capital letters, as QR codes often are)
+    pg.click("[data-tab=send]"); pg.wait_for_selector("#s-scan")
+    mock(f"scan = 'globalboost:{GB.upper()}?amount=1.25'")
+    pg.click("#s-scan"); pg.wait_for_function(f"document.querySelector('#s-to').value === '{GB}'")
+    assert pg.input_value("#s-amt") == "1.25"
+    # cancelled scan changes nothing and shows no error
+    mock("scan = null"); pg.click("#s-scan"); pg.wait_for_timeout(300)
+    assert pg.input_value("#s-to") == GB
+    # camera refused: explain and offer settings
+    mock("camera = 'denied'"); pg.click("#s-scan"); pg.wait_for_selector("#cam-set"); shot("22-camera-off")
+    pg.click("#cam-set"); pg.wait_for_function("window.__mock.openedSettings === true"); mock("camera = 'granted'")
+    # paste a payment link
+    pg.fill("#s-to", ""); pg.fill("#s-amt", "")
+    pg.evaluate(f"navigator.clipboard.writeText('bsty:{GB}?amount=0.25')")
+    pg.click("#s-paste"); pg.wait_for_function(f"document.querySelector('#s-to').value === '{GB}'")
+    assert pg.input_value("#s-amt") == "0.25"
+    shot("23-send-tools")
+    # send, then save the address as a contact
+    pg.click("#s-review"); pg.wait_for_selector("#c-send"); pg.click("#c-send"); pg.wait_for_selector("#d-save")
+    pg.click("#d-save"); pg.wait_for_selector("#ct-name")
+    assert pg.input_value("#ct-addr") == GB
+    pg.click("#ct-ok"); assert "Enter a name" in pg.inner_text("#ct-name-err")
+    pg.fill("#ct-name", "  Alice  "); pg.click("#ct-ok"); pg.wait_for_selector("#d-save:disabled")
+    assert "Saved" in pg.inner_text("#d-save")
+
+    # pay a contact from the picker; the review names them
+    pg.click("[data-tab=send]"); pg.fill("#s-to", ""); pg.click("#s-pick"); pg.wait_for_selector(".sheet [data-c]")
+    shot("24-pick-contact")
+    pg.click(f".sheet [data-c='{GB}']"); pg.wait_for_function(f"document.querySelector('#s-to').value === '{GB}'")
+    assert "Alice" in pg.inner_text("#s-who")
+    pg.fill("#s-amt", "0.05"); pg.click("#s-review"); pg.wait_for_selector("#c-send")
+    assert "to Alice" in pg.inner_text(".sheet h2")
+    pg.click(".sheet [data-x]"); pg.wait_for_timeout(300)
+
+    # contacts screen: add (with checks), edit, delete, pay
+    pg.click("[data-tab=settings]"); pg.click("#st-contacts"); pg.wait_for_selector("#c-add")
+    assert pg.locator(".list.contacts [data-c]").count() == 1
+    pg.click("#c-add"); pg.fill("#ct-name", "alice"); pg.fill("#ct-addr", GB2); pg.click("#ct-ok")
+    pg.wait_for_function("document.querySelector('#ct-name-err').textContent.includes('already')")
+    pg.fill("#ct-name", "Bob"); pg.fill("#ct-addr", "xyz"); pg.click("#ct-ok")
+    pg.wait_for_function("document.querySelector('#ct-addr-err').textContent.length > 0")
+    pg.fill("#ct-addr", GB2); pg.click("#ct-ok")
+    pg.wait_for_function("document.querySelectorAll('.list.contacts [data-c]').length === 2")
+    shot("25-contacts")
+    pg.click(f"[data-c='{GB2}']"); pg.wait_for_selector("#cs-edit"); pg.wait_for_timeout(300); shot("26-contact")
+    pg.click("#cs-edit"); pg.wait_for_selector("#ct-del"); pg.click("#ct-del")
+    pg.wait_for_function("document.querySelectorAll('.list.contacts [data-c]').length === 1")
+    pg.click(f"[data-c='{GB}']"); pg.click("#cs-pay"); pg.wait_for_selector("#s-to")
+    assert pg.input_value("#s-to") == GB
+
     # no sideways scrolling on a small phone
     pg.set_viewport_size({"width": 320, "height": 640})
-    for tab in ["home", "send", "receive", "inscriptions", "settings"]:
-        pg.click(f"[data-tab={tab}]"); pg.wait_for_timeout(250)
+    for tab in ["home", "send", "receive", "inscriptions", "settings", "contacts"]:
+        if tab == "contacts": pg.click("#st-contacts")
+        else: pg.click(f"[data-tab={tab}]")
+        pg.wait_for_timeout(250)
         sw = pg.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
         assert sw <= 0, f"{tab} scrolls sideways by {sw}px at 320px"
     shot("19-small-phone")
@@ -158,6 +236,28 @@ with sync_playwright() as p:
     # remove wallet
     pg.click("[data-tab=settings]"); pg.click("#st-del"); pg.fill("#pw", "correct horse"); pg.click("#pw-ok")
     pg.wait_for_selector("#w-new")
+    pg.set_viewport_size({"width": 390, "height": 844})
+
+    # restore from 12 words: suggestions, paste-spread, bad word, bad checksum, success
+    RW = "legal winner thank year wave sausage worth useful legal winner thank yellow".split()
+    pg.click("#w-restore"); pg.wait_for_selector("#rw0")
+    pg.fill("#rw0", "leg"); pg.wait_for_selector("#rs-sug [data-w=legal]")
+    shot("27-restore-suggest")
+    pg.click("#rs-sug [data-w=legal]"); pg.wait_for_function("document.activeElement.id === 'rw1'")
+    assert pg.input_value("#rw0") == "legal"
+    pg.fill("#rw1", " ".join(RW[1:])); pg.wait_for_function("document.querySelector('#rw11').value === 'yellow'")
+    assert not pg.locator("#rs-go").is_disabled()
+    pg.fill("#rw5", "zzzz"); pg.click("#rw6"); pg.wait_for_selector(".wordin li.bad")
+    assert pg.locator("#rs-go").is_disabled()
+    pg.fill("#rw5", RW[5]); pg.click("#rw6")
+    pg.fill("#rw11", "legal"); pg.click("#rs-go")
+    pg.wait_for_function("document.querySelector('#rs-err').textContent.includes('valid recovery phrase')")
+    shot("28-restore-checksum")
+    pg.fill("#rw11", "yellow"); pg.click("#rs-go"); pg.wait_for_selector("#p1")
+    assert pg.inner_text("#p-ok") == "Restore wallet"
+    pg.fill("#p1", "correct horse"); pg.fill("#p2", "correct horse"); pg.click("#p-ok")
+    pg.wait_for_function("document.querySelector('.balance .amount') && document.querySelector('.balance .amount').textContent.startsWith('3')")
+    shot("29-restored")
     b.close()
 
 print("errors:", errs)

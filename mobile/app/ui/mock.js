@@ -7,7 +7,7 @@ const ADDR = (i) => 'gb1p' + 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'.repeat(2).slice(
 
 const m = {
   exists: false, unlocked: false, password: '', pending: null, server: 'https://ordinals.globalboo.st',
-  receiveNext: 0, spendable: 0, pendingIn: 0, inAssets: 0, history: [], speed: 1, fail: {}, ins: [],
+  receiveNext: 0, spendable: 0, pendingIn: 0, inAssets: 0, history: [], speed: 1, fail: {}, ins: [], contacts: [], scan: null,
 };
 window.__mock = m;
 
@@ -24,11 +24,38 @@ const cmds = {
   create_wallet: async ({ password }) => {
     if (password.length < 8) throw new Error('PASSWORD: Use at least 8 characters.');
     await sleep(300 / m.speed); m.exists = true; m.unlocked = true; m.password = password;
+    if (m.restoring) { m.restoring = false; m.spendable = 300000000; m.history = [{ txid: hex(64), height: 613990, confirmations: 211, delta: 300000000, time: Math.floor(Date.now() / 1000) - 86400 * 3 }]; }
   },
   unlock: async ({ password }) => { await sleep(200 / m.speed); if (password !== m.password) throw new Error('PASSWORD: That password isn\u2019t right.'); m.unlocked = true; },
   lock: () => { m.unlocked = false; },
   reveal_words: ({ password }) => { if (password !== m.password) throw new Error('PASSWORD: That password isn\u2019t right.'); return WORDS.join(' '); },
-  delete_wallet: ({ password }) => { if (password !== m.password) throw new Error('PASSWORD: That password isn\u2019t right.'); Object.assign(m, { exists: false, unlocked: false, spendable: 0, history: [] }); },
+  restore_words: async ({ words }) => {
+    if (m.exists) throw new Error('A wallet already exists on this phone.');
+    const w = words.trim().split(/\s+/);
+    if (w.length !== 12) throw new Error('WORDS: Enter the 12 words of your recovery phrase.');
+    // The mock accepts two well-known test phrases; anything else fails the checksum.
+    const ok = [WORDS.join(' '), 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'];
+    if (!ok.includes(w.join(' '))) throw new Error('WORDS: Those recovery words aren\u2019t valid (invalid checksum).');
+    m.pending = w.join(' '); m.restoring = true;
+  },
+  contacts: () => m.contacts.slice(),
+  save_contact: ({ name, address, replace }) => {
+    if (!m.unlocked) throw new Error('LOCKED: Unlock the wallet first.');
+    name = String(name).trim().replace(/\s+/g, ' ');
+    if (!name) throw new Error('NAME: Enter a name.');
+    if (!/^gb1[02-9ac-hj-np-z]{20,}$/.test(address)) throw new Error('ADDRESS: That isn\u2019t a GlobalBoost address.');
+    const old = replace || address;
+    if (m.contacts.some((c) => c.address === address && c.address !== old)) throw new Error('ADDRESS: That address is already saved as another contact.');
+    if (m.contacts.some((c) => c.name.toLowerCase() === name.toLowerCase() && c.address !== old)) throw new Error('NAME: You already have a contact with that name.');
+    m.contacts = m.contacts.filter((c) => c.address !== old).concat({ name, address }).sort((a, b) => a.name.localeCompare(b.name));
+    return m.contacts.slice();
+  },
+  delete_contact: ({ address }) => { m.contacts = m.contacts.filter((c) => c.address !== address); return m.contacts.slice(); },
+  'plugin:barcode-scanner|check_permissions': () => ({ camera: m.camera || 'granted' }),
+  'plugin:barcode-scanner|request_permissions': () => ({ camera: m.camera || 'granted' }),
+  'plugin:barcode-scanner|open_app_settings': () => { m.openedSettings = true; },
+  'plugin:barcode-scanner|scan': async () => { await sleep(100); if (m.scan == null) throw new Error('cancelled'); return { content: m.scan, format: 'QR_CODE' }; },
+  delete_wallet: ({ password }) => { if (password !== m.password) throw new Error('PASSWORD: That password isn\u2019t right.'); Object.assign(m, { exists: false, unlocked: false, spendable: 0, history: [], contacts: [] }); },
   sync: async () => {
     if (!m.unlocked) throw new Error('LOCKED: Unlock the wallet first.');
     await sleep(250 / m.speed);

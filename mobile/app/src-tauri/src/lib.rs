@@ -47,6 +47,15 @@ struct Stored {
     /// An inscription whose commit went out but whose reveal still has to be sent.
     #[serde(default)]
     pending_reveal: Option<PendingReveal>,
+    /// Saved people to pay, by name. Removed with the wallet.
+    #[serde(default)]
+    contacts: Vec<Contact>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Contact {
+    name: String,
+    address: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -159,6 +168,21 @@ fn new_words(app: TState<'_, App>) -> Result<String, String> {
     let w = gbwallet::new_mnemonic().map_err(e)?;
     *app.pending_words.lock().unwrap() = Some(w.clone());
     Ok(w)
+}
+
+/// Use an existing recovery phrase instead of a new one (kept in memory until the
+/// password is set). Only 12-word phrases, the kind this wallet makes.
+#[tauri::command]
+fn restore_words(app: TState<'_, App>, words: String) -> Result<(), String> {
+    if app.stored.lock().unwrap().words.is_some() {
+        return Err("A wallet already exists on this phone.".into());
+    }
+    let w = gbwallet::check_mnemonic(&words).map_err(e)?;
+    if w.split(' ').count() != 12 {
+        return Err("WORDS: Enter the 12 words of your recovery phrase.".into());
+    }
+    *app.pending_words.lock().unwrap() = Some(w);
+    Ok(())
 }
 
 /// Save the new wallet, encrypted with the password, and unlock it.
@@ -347,6 +371,48 @@ fn check_address(app: TState<'_, App>, address: String) -> Result<Value, String>
         let s = a.to_string();
         Ok(json!({ "address": s, "taproot": s.starts_with("gb1p") }))
     })
+}
+
+#[tauri::command]
+fn contacts(app: TState<'_, App>) -> Value {
+    let st = app.stored.lock().unwrap();
+    json!(st.contacts.iter().map(|c| json!({ "name": c.name, "address": c.address })).collect::<Vec<_>>())
+}
+
+/// Add a contact, or change one (`replace` = the address it had before).
+#[tauri::command]
+fn save_contact(app: TState<'_, App>, name: String, address: String, replace: Option<String>) -> Result<Value, String> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err("NAME: Enter a name.".into());
+    }
+    if name.chars().count() > 40 {
+        return Err("NAME: Use 40 characters or fewer.".into());
+    }
+    let address = with_wallet(&app, |w| w.parse_address(&address).map(|a| a.to_string()).map_err(e))?;
+    let mut st = app.stored.lock().unwrap().clone();
+    let old = replace.unwrap_or_else(|| address.clone());
+    if st.contacts.iter().any(|c| c.address == address && c.address != old) {
+        return Err("ADDRESS: That address is already saved as another contact.".into());
+    }
+    if st.contacts.iter().any(|c| c.name.to_lowercase() == name.to_lowercase() && c.address != old) {
+        return Err("NAME: You already have a contact with that name.".into());
+    }
+    st.contacts.retain(|c| c.address != old);
+    st.contacts.push(Contact { name, address });
+    st.contacts.sort_by_key(|c| c.name.to_lowercase());
+    app.save(&st)?;
+    *app.stored.lock().unwrap() = st;
+    Ok(contacts(app))
+}
+
+#[tauri::command]
+fn delete_contact(app: TState<'_, App>, address: String) -> Result<Value, String> {
+    let mut st = app.stored.lock().unwrap().clone();
+    st.contacts.retain(|c| c.address != address);
+    app.save(&st)?;
+    *app.stored.lock().unwrap() = st;
+    Ok(contacts(app))
 }
 
 #[tauri::command]
@@ -568,8 +634,10 @@ async fn finish_inscription(app: tauri::AppHandle) -> Result<Value, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    builder
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let stored = std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -579,6 +647,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             status,
             new_words,
+            restore_words,
             create_wallet,
             unlock,
             lock,
@@ -591,6 +660,9 @@ pub fn run() {
             send,
             check_address,
             ticker,
+            contacts,
+            save_contact,
+            delete_contact,
             set_server,
             ins_details,
             ins_thumb,

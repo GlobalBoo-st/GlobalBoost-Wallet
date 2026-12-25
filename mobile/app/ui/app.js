@@ -34,6 +34,9 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>', chart: '<path d="M4 19h16M7 15l4-4 3 3 5-6"/>', key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2"/>',
   lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', server: '<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>',
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/>', trash: '<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/>',
+  scan: '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 12h8"/>',
+  person: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1.2-3.3 3.8-5 7-5s5.8 1.7 7 5"/>', paste: '<rect x="6" y="5" width="12" height="15" rx="2"/><path d="M9 5V4h6v1M9 11h6M9 15h4"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>', eyeoff: '<path d="M4 4l16 16M9.9 6A9.6 9.6 0 0 1 12 5.5C18 5.5 21.5 12 21.5 12a17 17 0 0 1-3 3.7M6.3 7.7A16.4 16.4 0 0 0 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4-.9M9.9 10a2.8 2.8 0 0 0 4 4"/>',
   copy: '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a1 1 0 0 0-1-1H6a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h2"/>', share: '<path d="M12 4v11M7 9l5-5 5 5M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/>',
 };
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
@@ -45,6 +48,40 @@ function top(title, { back = '', tools = '', mark = false } = {}) {
 function bigBsty(sats) { const [i, f] = bsty(sats).split('.'); return `${esc(i)}${f ? `<span class="dec">.${esc(f)}</span>` : ''}`; }
 const chunks = (a) => String(a).match(/.{1,4}/g).map((g) => `<span class="g">${esc(g)}</span>`).join('<wbr>');
 const sentence = (t) => { t = String(t || '').trim(); return t ? t[0].toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.') : t; };
+// Payment links: "globalboost:<address>?amount=1.5" (the bsty: scheme is accepted too).
+function parsePayment(text) {
+  const t = String(text || '').trim();
+  if (!t) return null;
+  const m = t.match(/^(?:globalboost|bsty):(?:\/\/)?([^?#]+)(?:\?([^#]*))?/i);
+  let address = (m ? m[1] : t).trim(), amount = '';
+  if (m) { const a = new URLSearchParams(m[2] || '').get('amount'); if (a && /^\d+(\.\d{1,8})?$/.test(a) && Number(a) > 0) amount = a; }
+  if (/^GB1/.test(address)) address = address.toLowerCase(); // QR codes may carry addresses in capitals
+  return { address, amount };
+}
+const payLink = (address, amount) => `globalboost:${address}${amount ? `?amount=${amount}` : ''}`;
+const contactFor = (a) => (S.contacts || []).find((c) => c.address === a);
+async function loadContacts() { try { S.contacts = await invoke('contacts'); } catch { S.contacts = S.contacts || []; } return S.contacts; }
+
+// Camera scan through the barcode-scanner plugin. Returns the text, or null if cancelled.
+async function scanQr() {
+  try {
+    let cam = (await invoke('plugin:barcode-scanner|check_permissions'))?.camera;
+    if (cam !== 'granted') cam = (await invoke('plugin:barcode-scanner|request_permissions'))?.camera;
+    if (cam !== 'granted') {
+      const open = await sheet(`<h2>Camera is off for this app</h2><p class="muted">To scan QR codes, allow camera access for GlobalBoost Wallet in your phone\u2019s settings.</p>
+        <div class="actions"><button class="btn" data-x>Not now</button><button class="btn primary" id="cam-set">Open settings</button></div>`,
+      (box, close) => { $('[data-x]', box).addEventListener('click', () => close(false)); $('#cam-set', box).addEventListener('click', () => close(true)); });
+      if (open) invoke('plugin:barcode-scanner|open_app_settings').catch(() => {});
+      return null;
+    }
+    const r = await invoke('plugin:barcode-scanner|scan', { windowed: false, formats: ['QR_CODE'] });
+    return r?.content || null;
+  } catch (e) {
+    if (/cancel/i.test(String(e?.message ?? e))) return null;
+    toast('Couldn\u2019t scan. Try again, or paste the address.');
+    return null;
+  }
+}
 const working = (text) => `<div class="working"><span class="spin"></span><p>${esc(text)}</p></div>`;
 function dayName(t) {
   if (!t) return 'Waiting for a block';
@@ -98,14 +135,15 @@ function askPassword(title, why) {
 
 // ------------------------------------------------------------------ state
 
-const S = { status: null, data: null, ticker: null, fees: null, tab: 'home', syncing: false, syncError: '' };
+const S = { status: null, data: null, ticker: null, fees: null, tab: 'home', syncing: false, syncError: '', contacts: [], hide: false };
+try { S.hide = localStorage.getItem('gb.hideBalance') === '1'; } catch { /* storage unavailable */ }
 
 function showTabs(on) { tabs.hidden = !on; document.body.classList.toggle('no-tabs', !on); }
 tabs.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) go(b.dataset.tab); });
 function go(tab) {
   S.tab = tab;
   $$('[data-tab]', tabs).forEach((b) => (b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
-  ({ home, send, receive, inscriptions, markets, settings })[tab]();
+  ({ home, send, receive, inscriptions, markets, settings, contacts: contactsView })[tab]();
   window.scrollTo(0, 0);
   if (tab === 'home') refresh();
 }
@@ -122,6 +160,7 @@ function enter() {
   showTabs(true);
   go('home');
   loadTicker();
+  loadContacts();
 }
 
 async function refresh() {
@@ -146,8 +185,67 @@ function welcome() {
   app.innerHTML = `<div class="hero"><img src="img/globalboost-g.svg" alt=""><h1>Your BSTY, in your pocket</h1>
     <p>Send, receive and inscribe on GlobalBoost. Your keys are made on this phone and never leave it.</p></div>
     <div class="stack"><button class="btn primary block" id="w-new">Create a wallet</button>
-    <p class="muted small">Next you'll write down 12 recovery words. They're the only way to get your BSTY back if this phone is lost.</p></div>`;
+    <button class="btn block" id="w-restore">I already have a wallet</button>
+    <p class="muted small">A new wallet gives you 12 recovery words to write down. Already have them? Restore your wallet with those words.</p></div>`;
   $('#w-new').addEventListener('click', showWords);
+  $('#w-restore').addEventListener('click', restoreView);
+}
+
+let WORDLIST = null;
+async function restoreView() {
+  showTabs(false);
+  WORDLIST ||= (await import('./vendor/bip39-english.js')).default;
+  const known = new Set(WORDLIST);
+  app.innerHTML = `${top('Restore a wallet', { back: 'rs-back' })}
+    <p class="lead">Type the 12 recovery words from your paper, in order. Or paste all 12 into the first box.</p>
+    <ol class="wordin">${Array.from({ length: 12 }, (_, i) => `<li><label class="sr" for="rw${i}">Word ${i + 1}</label><input id="rw${i}" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="${i < 11 ? 'next' : 'done'}"></li>`).join('')}</ol>
+    <div class="suggest" id="rs-sug" aria-label="Suggestions"></div>
+    <div class="err" id="rs-err"></div>
+    <button class="btn primary block" id="rs-go" disabled>Continue</button>
+    <p class="hint">Your words are checked on this phone and saved encrypted with the password you choose next. They never leave the phone.</p>`;
+  const inputs = $$('.wordin input');
+  let current = 0;
+  const done = () => inputs.every((x) => known.has(x.value.trim()));
+  const mark = (x) => x.parentElement.classList.toggle('bad', !!x.value.trim() && !known.has(x.value.trim()));
+  const suggest = () => {
+    const v = inputs[current].value.trim().toLowerCase();
+    const hits = v ? WORDLIST.filter((w) => w.startsWith(v)).slice(0, 4) : [];
+    $('#rs-sug').innerHTML = hits.length && !(hits.length === 1 && hits[0] === v) ? hits.map((w) => `<button type="button" data-w="${w}">${w}</button>`).join('') : '';
+  };
+  const fill = (i, w) => { inputs[i].value = w; mark(inputs[i]); if (i < 11) inputs[i + 1].focus(); else inputs[i].blur(); $('#rs-sug').innerHTML = ''; update(); };
+  const update = () => { $('#rs-go').disabled = !done(); $('#rs-err').textContent = ''; };
+  inputs.forEach((x, i) => {
+    x.addEventListener('focus', () => { current = i; suggest(); });
+    x.addEventListener('blur', () => mark(x));
+    x.addEventListener('input', () => {
+      const parts = x.value.toLowerCase().split(/[\s,]+/).filter(Boolean);
+      if (parts.length > 1) { // pasted several words: spread them out
+        parts.slice(0, 12 - i).forEach((w, k) => { inputs[i + k].value = w; mark(inputs[i + k]); });
+        inputs[Math.min(11, i + parts.length - 1)].focus(); $('#rs-sug').innerHTML = ''; update(); return;
+      }
+      x.value = x.value.toLowerCase().replace(/[^a-z]/g, ''); x.parentElement.classList.remove('bad'); suggest(); update();
+    });
+    x.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      ev.preventDefault();
+      const v = x.value.trim(), hits = WORDLIST.filter((w) => w.startsWith(v));
+      if (v && !known.has(v) && hits.length === 1) return fill(i, hits[0]);
+      mark(x); if (i < 11) inputs[i + 1].focus(); else if (done()) $('#rs-go').click();
+    });
+  });
+  $('#rs-sug').addEventListener('mousedown', (ev) => ev.preventDefault()); // keep the keyboard open
+  $('#rs-sug').addEventListener('click', (ev) => { const b = ev.target.closest('[data-w]'); if (b) fill(current, b.dataset.w); });
+  $('#rs-back').addEventListener('click', welcome);
+  $('#rs-go').addEventListener('click', async () => {
+    try { await invoke('restore_words', { words: inputs.map((x) => x.value.trim()).join(' ') }); }
+    catch (e) {
+      $('#rs-err').textContent = code(e) === 'WORDS' && !/12 words/.test(msg(e)) ? 'These words don\u2019t make a valid recovery phrase. Check each word, and their order, against your paper.' : msg(e);
+      return;
+    }
+    inputs.forEach((x) => { x.value = ''; });
+    setPassword(true);
+  });
+  inputs[0].focus();
 }
 
 let newWords = null;
@@ -177,19 +275,20 @@ function verifyWords() {
   });
 }
 
-function setPassword() {
+function setPassword(restoring = false) {
   app.innerHTML = `<h1>Choose a password</h1><p class="lead">You'll use it to open the wallet on this phone. If you forget it, your 12 words still bring your BSTY back.</p>
     <div class="field"><label class="lbl" for="p1">Password (at least 8 characters)</label><input id="p1" type="password" autocomplete="new-password"></div>
     <div class="field"><label class="lbl" for="p2">Type it again</label><input id="p2" type="password" autocomplete="new-password"><div class="err" id="p-err"></div></div>
-    <button class="btn primary block" id="p-ok">Create wallet</button>`;
+    <button class="btn primary block" id="p-ok">${restoring ? 'Restore wallet' : 'Create wallet'}</button>`;
   $('#p1').focus();
   $('#p-ok').addEventListener('click', async (ev) => {
     const a = $('#p1').value, b = $('#p2').value, err = $('#p-err');
     if (a.length < 8) { err.textContent = 'Use at least 8 characters.'; return; }
     if (a !== b) { err.textContent = 'The passwords don\u2019t match.'; return; }
-    ev.currentTarget.disabled = true; ev.currentTarget.innerHTML = '<span class="spin"></span> Creating…';
-    try { await invoke('create_wallet', { password: a }); newWords = null; S.status = await invoke('status'); toast('Wallet created'); enter(); }
-    catch (e) { err.textContent = msg(e); ev.currentTarget.disabled = false; ev.currentTarget.textContent = 'Create wallet'; }
+    const btn = ev.currentTarget;
+    btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${restoring ? 'Restoring…' : 'Creating…'}`;
+    try { await invoke('create_wallet', { password: a }); newWords = null; S.status = await invoke('status'); toast(restoring ? 'Wallet restored. Looking for your BSTY…' : 'Wallet created'); enter(); }
+    catch (e) { err.textContent = msg(e); btn.disabled = false; btn.textContent = restoring ? 'Restore wallet' : 'Create wallet'; }
   });
 }
 
@@ -219,10 +318,12 @@ function home() {
   app.innerHTML = `${top('Wallet', { mark: true, tools: `<button class="btn icon" id="h-ref" aria-label="Refresh">${spinOr(S.syncing, 'refresh')}</button>` })}
     ${S.syncError ? `<div class="note err">Couldn\u2019t refresh. ${esc(S.syncError)}</div>` : ''}
     <section class="balance" aria-label="Balance">
-      <div class="label">Available to send</div>
-      <div class="amount">${b ? bigBsty(b.spendable) : '<span class="skel"></span>'}<span class="unit">BSTY</span></div>
-      <div class="fiat">${b && px ? `About ${usd((b.spendable / SAT) * px)}` : px ? '' : '&nbsp;'}</div>
-      <div class="extra">${b?.pending ? `<span class="wait">${esc(bsty(b.pending))} BSTY confirming</span>` : ''}${b?.inAssets ? `<span>${esc(bsty(b.inAssets))} BSTY held by inscriptions</span>` : ''}</div>
+      <button class="reveal" id="h-hide" aria-pressed="${S.hide}" aria-label="${S.hide ? 'Show balance' : 'Hide balance'}">
+        <span class="label">Available to send ${icon(S.hide ? 'eyeoff' : 'eye')}</span>
+        <span class="amount">${!b ? '<span class="skel"></span>' : S.hide ? '<span class="masked">••••••</span>' : bigBsty(b.spendable)}<span class="unit">BSTY</span></span>
+        <span class="fiat">${S.hide ? 'Tap to show' : b && px ? `About ${usd((b.spendable / SAT) * px)}` : px ? '' : '&nbsp;'}</span>
+      </button>
+      <div class="extra">${b?.pending ? `<span class="wait">${S.hide ? 'Some BSTY' : `${esc(bsty(b.pending))} BSTY`} confirming</span>` : ''}${b?.inAssets && !S.hide ? `<span>${esc(bsty(b.inAssets))} BSTY held by inscriptions</span>` : ''}</div>
       <div class="quick"><button class="btn primary" data-go="send">${icon('out')}Send</button><button class="btn light" data-go="receive">${icon('in')}Receive</button></div>
     </section>
     ${hist.length ? groups.map((g) => `<h3 class="day">${esc(g.k)}</h3><div class="group">${g.items.map(txRow).join('')}</div>`).join('')
@@ -230,6 +331,7 @@ function home() {
     ${d?.historyFrom ? `<p class="foot">Activity is listed from block ${Number(d.historyFrom).toLocaleString()} on. Your balance always counts everything.</p>` : ''}
     ${px ? `<p class="foot">1 BSTY is about ${usd(px)}.</p>` : ''}`;
   $('#h-ref').addEventListener('click', refresh);
+  $('#h-hide').addEventListener('click', () => { S.hide = !S.hide; try { localStorage.setItem('gb.hideBalance', S.hide ? '1' : '0'); } catch { /* ignore */ } home(); });
   $$('[data-go]').forEach((x) => x.addEventListener('click', () => go(x.dataset.go)));
   $$('[data-tx]').forEach((x) => x.addEventListener('click', () => txSheet(hist.find((t) => t.txid === x.dataset.tx))));
 }
@@ -239,7 +341,7 @@ function txRow(t) {
   const status = wait ? 'Waiting for a block' : t.confirmations < 3 ? `${t.confirmations} confirmation${t.confirmations > 1 ? 's' : ''}` : t.time ? clock(t.time) : '';
   return `<button class="link" data-tx="${esc(t.txid)}"><div class="tx"><div class="ico ${wait ? 'wait' : inn ? 'in' : 'out'}">${icon(wait ? 'wait' : inn ? 'in' : 'out')}</div>
     <div class="mid"><b>${inn ? 'Received' : 'Sent'}</b><span>${esc(status)}</span></div>
-    <div class="amt ${inn ? 'in' : ''}">${esc(bsty(t.delta, { sign: true }))}</div></div></button>`;
+    <div class="amt ${inn ? 'in' : ''}">${S.hide ? (inn ? '+•••' : '−•••') : esc(bsty(t.delta, { sign: true }))}</div></div></button>`;
 }
 
 function txSheet(t) {
@@ -259,26 +361,51 @@ function txSheet(t) {
 
 // ------------------------------------------------------------------ receive
 
+const recv = { address: '', amount: '' };
+function drawReceive() {
+  const a = recv.address; if (!a || S.tab !== 'receive') return;
+  const link = payLink(a, recv.amount);
+  $('#r-qr').innerHTML = qrSvg(recv.amount ? link : a) + '<img src="img/globalboost-g.svg" alt="">';
+  // Groups of four, alternating tone, so the address is easy to compare by eye.
+  $('#r-addr').innerHTML = chunks(a);
+  $('#r-addr').setAttribute('aria-label', a);
+  $('#r-req-line').innerHTML = recv.amount
+    ? `<div class="reqline"><span>Asking for <b>${esc(bsty(Math.round(Number(recv.amount) * SAT)))} BSTY</b>${S.ticker?.lastUsd ? `, about ${usd(Number(recv.amount) * S.ticker.lastUsd)}` : ''}</span><button class="btn small" id="r-clear">Clear</button></div>` : '';
+  $('#r-clear')?.addEventListener('click', () => { recv.amount = ''; drawReceive(); });
+  $('#r-req').textContent = recv.amount ? 'Change amount' : 'Ask for an amount';
+}
 async function receive(fresh = false) {
   app.innerHTML = `${top('Receive')}
     <div class="qr" id="r-qr"><span class="spin"></span></div>
     <div class="addr" id="r-addr" aria-live="polite"></div>
     <p class="addr-help">Whoever pays you should see these same characters.</p>
-    <div class="row"><button class="btn primary grow" id="r-copy" disabled>${icon('copy')}Copy address</button><button class="btn icon" id="r-share" aria-label="Share" disabled style="border-color:var(--line-strong);width:52px;min-height:52px">${icon('share')}</button></div>
-    <button class="btn ghost block" id="r-new" style="margin-top:6px">Use a new address</button>
+    <div id="r-req-line"></div>
+    <div class="row"><button class="btn primary grow" id="r-copy" disabled>${icon('copy')}Copy address</button><button class="btn icon outline" id="r-share" aria-label="Share" disabled>${icon('share')}</button></div>
+    <div class="row" style="margin-top:6px"><button class="btn ghost grow" id="r-req">Ask for an amount</button><button class="btn ghost grow" id="r-new">New address</button></div>
     <p class="foot">Only send BSTY (GlobalBoost) here. Inscriptions can come to this address too: they show up in your gallery and are never spent as fees.</p>`;
+  $('#r-new').addEventListener('click', () => { recv.amount = ''; receive(true); });
+  $('#r-req').addEventListener('click', () => sheet(`<h2>Ask for an amount</h2><p class="muted">The QR code will include the amount, so the person paying doesn\u2019t have to type it.</p>
+    <div class="field"><label class="lbl" for="rq-amt">Amount</label><div class="amountbox"><input id="rq-amt" type="text" inputmode="decimal" placeholder="0" autocomplete="off" value="${esc(recv.amount)}"><span class="unit">BSTY</span></div><div class="err" id="rq-err"></div></div>
+    <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="rq-ok">Show code</button></div>`,
+  (box, close) => {
+    const inp = $('#rq-amt', box); setTimeout(() => inp.focus(), 50);
+    $('[data-x]', box).addEventListener('click', () => close());
+    $('#rq-ok', box).addEventListener('click', () => {
+      const v = inp.value.trim().replace(/,/g, '');
+      if (!/^\d+(\.\d{1,8})?$/.test(v) || Number(v) <= 0) { $('#rq-err', box).textContent = 'Enter an amount like 25 or 0.5 (up to 8 decimals).'; return; }
+      recv.amount = String(Number(v)); close(); drawReceive();
+    });
+  }));
   try {
     const a = await invoke('receive_address', { fresh });
     if (S.tab !== 'receive') return;
-    $('#r-qr').innerHTML = qrSvg(a) + '<img src="img/globalboost-g.svg" alt="">';
-    // Groups of four, alternating tone, so the address is easy to compare by eye.
-    $('#r-addr').innerHTML = a.match(/.{1,4}/g).map((g) => `<span class="g">${esc(g)}</span>`).join('<wbr>');
-    $('#r-addr').setAttribute('aria-label', a);
+    if (a !== recv.address) recv.amount = '';
+    recv.address = a;
+    drawReceive();
     $('#r-copy').disabled = false; $('#r-share').disabled = !navigator.share;
-    $('#r-copy').addEventListener('click', () => copy(a, 'Address copied'));
-    $('#r-share').addEventListener('click', () => navigator.share?.({ text: a }).catch(() => {}));
+    $('#r-copy').addEventListener('click', () => copy(recv.address, 'Address copied'));
+    $('#r-share').addEventListener('click', () => navigator.share?.({ text: recv.amount ? payLink(recv.address, recv.amount) : recv.address }).catch(() => {}));
   } catch (e) { if (code(e) === 'LOCKED') return lockScreen(); $('#r-addr').textContent = msg(e); }
-  $('#r-new').addEventListener('click', () => receive(true));
 }
 
 // ------------------------------------------------------------------ send
@@ -291,17 +418,33 @@ async function send() {
       <div class="amountbox"><input id="s-amt" type="text" inputmode="decimal" placeholder="0" autocomplete="off" value="${esc(sendForm.amount)}" aria-describedby="s-avail s-fiat"><span class="unit">BSTY</span></div>
       <div class="amountmeta"><span><span id="s-avail">${b ? `${esc(bsty(b.spendable))} BSTY available` : '&nbsp;'}</span><br><span id="s-fiat" class="hint" style="margin:0"></span></span><button class="btn small" id="s-max">Send all</button></div>
       <div class="err" id="s-amt-err"></div></div>
-    <div class="field"><label class="lbl" for="s-to">To</label><div class="with-btn"><input id="s-to" class="mono" type="text" placeholder="gb1… address" autocomplete="off" autocapitalize="none" spellcheck="false" value="${esc(sendForm.to)}"><button class="btn small" id="s-paste">Paste</button></div><div class="err" id="s-to-err"></div></div>
+    <div class="field"><label class="lbl" for="s-to">To</label><input id="s-to" class="mono" type="text" placeholder="gb1… address" autocomplete="off" autocapitalize="none" spellcheck="false" value="${esc(sendForm.to)}">
+      <div class="wholine" id="s-who">${contactFor(sendForm.to) ? `${icon('person')}${esc(contactFor(sendForm.to).name)}` : ''}</div>
+      <div class="tools"><button class="btn small" id="s-paste">${icon('paste')}Paste</button><button class="btn small" id="s-scan">${icon('scan')}Scan</button><button class="btn small" id="s-pick">${icon('person')}Contacts</button></div>
+      <div class="err" id="s-to-err"></div></div>
     <label class="lbl">Network fee</label>
     ${feeSeg('fee', sendForm.fee)}
     <p class="hint">Slow can take hours when blocks are full. Fast aims for the next block or two.</p>
     <button class="btn primary block" id="s-review" style="margin-top:18px">Review</button>`;
   const to = $('#s-to'), amt = $('#s-amt');
   const fiat = () => { const v = parseFloat(amt.value.replace(/,/g, '')); $('#s-fiat').textContent = amt.value === 'max' ? 'Everything, minus the network fee' : px && v > 0 ? `About ${usd(v * px)}` : ''; };
-  to.addEventListener('input', () => { sendForm.to = to.value.trim(); $('#s-to-err').textContent = ''; to.closest('.field').classList.remove('invalid'); });
+  const who = () => { const c = contactFor(sendForm.to); $('#s-who').innerHTML = c ? `${icon('person')}${esc(c.name)}` : ''; };
+  // A pasted or scanned payment link fills in the amount too.
+  const apply = (text) => {
+    const p = parsePayment(text); if (!p) return;
+    sendForm.to = p.address; to.value = p.address;
+    if (p.amount) { sendForm.amount = p.amount; amt.value = p.amount; fiat(); toast(`Amount filled in: ${p.amount} BSTY`); }
+    $('#s-to-err').textContent = ''; to.closest('.field').classList.remove('invalid'); who();
+  };
+  to.addEventListener('input', () => {
+    if (/^(globalboost|bsty):/i.test(to.value.trim())) return apply(to.value);
+    sendForm.to = to.value.trim(); $('#s-to-err').textContent = ''; to.closest('.field').classList.remove('invalid'); who();
+  });
+  $('#s-scan').addEventListener('click', async () => { const t = await scanQr(); if (t) apply(t); });
+  $('#s-pick').addEventListener('click', () => pickContact((c) => apply(c.address)));
   amt.addEventListener('input', () => { sendForm.amount = amt.value.trim(); $('#s-amt-err').textContent = ''; fiat(); });
   fiat();
-  $('#s-paste').addEventListener('click', async () => { try { to.value = (await navigator.clipboard.readText()).trim(); to.dispatchEvent(new Event('input')); } catch { toast('Nothing to paste'); } });
+  $('#s-paste').addEventListener('click', async () => { try { const t = (await navigator.clipboard.readText()).trim(); if (!t) throw 0; apply(t); } catch { toast('Nothing to paste'); } });
   $('#s-max').addEventListener('click', () => { amt.value = 'max'; sendForm.amount = 'max'; fiat(); $('#s-amt-err').textContent = ''; });
   $$('[data-fee]').forEach((x) => x.addEventListener('click', () => { sendForm.fee = x.dataset.fee; $$('[data-fee]').forEach((y) => y.setAttribute('aria-pressed', String(y === x))); }));
   $('#s-review').addEventListener('click', review);
@@ -320,8 +463,9 @@ async function review() {
   catch (e) { (code(e) === 'ADDRESS' ? $('#s-to-err') : $('#s-amt-err')).textContent = msg(e); btn.disabled = false; btn.textContent = 'Review'; return; }
   btn.disabled = false; btn.textContent = 'Review';
   const px = S.ticker?.lastUsd;
-  const ok = await sheet(`<h2>Send ${esc(bsty(p.amount))} BSTY?</h2>
-    <dl class="kv"><dt>To</dt><dd class="chunks">${chunks(p.to)}</dd>
+  const named = contactFor(p.to);
+  const ok = await sheet(`<h2>Send ${esc(bsty(p.amount))} BSTY${named ? ` to ${esc(named.name)}` : ''}?</h2>
+    <dl class="kv"><dt>To</dt><dd class="chunks">${named ? `<b class="cname">${esc(named.name)}</b><br>` : ''}${chunks(p.to)}</dd>
       <dt>Amount</dt><dd>${esc(bsty(p.amount))} BSTY</dd>
       <dt>Network fee</dt><dd>${esc(bsty(p.fee))} BSTY</dd>
       <div class="sep"></div>
@@ -333,11 +477,14 @@ async function review() {
   showTabs(false); app.innerHTML = working('Signing and sending…');
   try {
     const r = await invoke('send', { request: { to: sendForm.to, amount: sendForm.amount, feeRate } });
+    const paid = sendForm.to;
     sendForm.to = ''; sendForm.amount = '';
     showTabs(true);
-    app.innerHTML = doneScreen({ title: 'Sent', text: `${esc(bsty(r.amount))} BSTY is on its way. It confirms with the next block, usually in about 10 minutes.`,
+    app.innerHTML = doneScreen({ title: 'Sent', text: `${esc(bsty(r.amount))} BSTY is on its way${named ? ` to ${esc(named.name)}` : ''}. It confirms with the next block, usually in about 10 minutes.`,
       rows: `<dt>Network fee</dt><dd>${esc(bsty(r.fee))} BSTY</dd><dt>Transaction</dt><dd class="mono small">${esc(short(r.txid, 10))}</dd>`,
-      buttons: `<div class="row"><button class="btn grow" id="d-open">${icon('ext')}Explorer</button><button class="btn primary grow" id="d-home">Done</button></div>` });
+      buttons: `${named ? '' : `<button class="btn block" id="d-save" style="margin-bottom:10px">${icon('person')}Save as a contact</button>`}
+        <div class="row"><button class="btn grow" id="d-open">${icon('ext')}Explorer</button><button class="btn primary grow" id="d-home">Done</button></div>` });
+    $('#d-save')?.addEventListener('click', () => editContact({ address: paid }, () => { const b = $('#d-save'); if (b) { b.disabled = true; b.innerHTML = `${icon('check')}Saved`; } }));
     $('#d-open').addEventListener('click', () => openUrl(EXPLORER + r.txid));
     $('#d-home').addEventListener('click', () => go('home'));
     refresh();
@@ -632,6 +779,7 @@ function settings() {
   const t = S.ticker;
   app.innerHTML = `${top('More')}
     <div class="list">
+      <button class="item" id="st-contacts">${icon('person')}Contacts<span class="end">${S.contacts?.length || ''}</span></button>
       <button class="item" id="st-mkt">${icon('chart')}Price and markets<span class="end">${t?.lastUsd ? usd(t.lastUsd) : ''}</span></button>
       <button class="item" id="st-site">${icon('globe')}BSTY Ordinals website</button>
     </div>
@@ -646,6 +794,7 @@ function settings() {
     <div class="list"><button class="item danger" id="st-del">${icon('trash')}Remove wallet from this phone</button></div>
     <p class="foot">GlobalBoost Wallet ${esc(S.status?.version || '')}. Your keys never leave this phone.</p>`;
   $('#st-mkt').addEventListener('click', () => { S.tab = 'markets'; markets(); window.scrollTo(0, 0); });
+  $('#st-contacts').addEventListener('click', () => { contactsView(); window.scrollTo(0, 0); });
   $('#st-lock').addEventListener('click', async () => { await invoke('lock'); lockScreen(); });
   $('#st-site').addEventListener('click', () => openUrl('https://ordinals.globalboo.st'));
   $('#st-words').addEventListener('click', async () => {
@@ -668,8 +817,81 @@ function settings() {
   $('#st-del').addEventListener('click', async () => {
     const pw = await askPassword('Remove wallet', 'Your BSTY stays on the blockchain. You can only get it back with your 12 recovery words. Enter your password to remove the wallet from this phone.');
     if (pw == null) return;
-    try { await invoke('delete_wallet', { password: pw }); S.data = null; toast('Wallet removed'); boot(); } catch (e) { toast(msg(e)); }
+    try { await invoke('delete_wallet', { password: pw }); S.data = null; S.contacts = []; toast('Wallet removed'); boot(); } catch (e) { toast(msg(e)); }
   });
+}
+
+// ------------------------------------------------------------------ contacts
+
+function contactRow(c) {
+  return `<button class="item" data-c="${esc(c.address)}"><span class="avatar" aria-hidden="true">${esc([...c.name][0].toUpperCase())}</span><span class="lab"><b>${esc(c.name)}</b><span class="mono">${esc(short(c.address, 6))}</span></span></button>`;
+}
+
+async function pickContact(onPick) {
+  const list = await loadContacts();
+  sheet(`<h2>Pay a contact</h2>
+    ${list.length ? `<div class="list contacts">${list.map(contactRow).join('')}</div>`
+      : '<div class="empty"><b>No contacts yet</b>After you send to an address you can save it as a contact. You can also add one in More, Contacts.</div>'}
+    <div class="actions"><button class="btn" data-x>Close</button></div>`,
+  (box, close) => {
+    $('[data-x]', box).addEventListener('click', () => close());
+    $$('[data-c]', box).forEach((b) => b.addEventListener('click', () => { close(); onPick(list.find((c) => c.address === b.dataset.c)); }));
+  });
+}
+
+// Add or change a contact. `c` = { name?, address? }; editing when c.name is set.
+function editContact(c, after) {
+  const editing = !!c.name;
+  sheet(`<h2>${editing ? 'Edit contact' : 'New contact'}</h2>
+    <div class="field"><label class="lbl" for="ct-name">Name</label><input id="ct-name" type="text" maxlength="40" autocomplete="off" value="${esc(c.name || '')}"><div class="err" id="ct-name-err"></div></div>
+    <div class="field"><label class="lbl" for="ct-addr">Address</label><input id="ct-addr" class="mono" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="gb1… address" value="${esc(c.address || '')}">
+      <div class="tools"><button class="btn small" id="ct-paste">${icon('paste')}Paste</button><button class="btn small" id="ct-scan">${icon('scan')}Scan</button></div><div class="err" id="ct-addr-err"></div></div>
+    ${editing ? `<button class="btn danger block" id="ct-del" style="margin-top:4px">${icon('trash')}Delete contact</button>` : ''}
+    <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="ct-ok">Save</button></div>`,
+  (box, close) => {
+    const name = $('#ct-name', box), addr = $('#ct-addr', box);
+    setTimeout(() => (c.address && !editing ? name : name).focus(), 50);
+    const setAddr = (t) => { const p = parsePayment(t); if (p) addr.value = p.address; $('#ct-addr-err', box).textContent = ''; };
+    $('#ct-paste', box).addEventListener('click', async () => { try { setAddr(await navigator.clipboard.readText()); } catch { toast('Nothing to paste'); } });
+    $('#ct-scan', box).addEventListener('click', async () => { const t = await scanQr(); if (t) setAddr(t); });
+    $('[data-x]', box).addEventListener('click', () => close());
+    $('#ct-del', box)?.addEventListener('click', async () => {
+      S.contacts = await invoke('delete_contact', { address: c.address }); close(); toast(`Deleted ${c.name}`); after?.();
+    });
+    $('#ct-ok', box).addEventListener('click', async () => {
+      $('#ct-name-err', box).textContent = ''; $('#ct-addr-err', box).textContent = '';
+      try {
+        S.contacts = await invoke('save_contact', { name: name.value, address: parsePayment(addr.value)?.address || '', replace: editing ? c.address : null });
+        close(); toast(editing ? 'Contact saved' : `Saved ${name.value.trim()}`); after?.();
+      } catch (e) {
+        if (code(e) === 'LOCKED') { close(); return lockScreen(); }
+        (code(e) === 'NAME' ? $('#ct-name-err', box) : $('#ct-addr-err', box)).textContent = msg(e);
+      }
+    });
+  });
+}
+
+async function contactsView() {
+  S.tab = 'contacts';
+  const list = await loadContacts();
+  if (S.tab !== 'contacts') return;
+  app.innerHTML = `${top('Contacts', { back: 'c-back', tools: `<button class="btn small primary" id="c-add">${icon('plus')}Add</button>` })}
+    ${list.length ? `<div class="list contacts">${list.map(contactRow).join('')}</div><p class="foot">Contacts are kept on this phone with your wallet.</p>`
+      : '<div class="empty"><b>No contacts yet</b>Save the people you pay often, so you don\u2019t have to paste their address each time.</div>'}`;
+  $('#c-back').addEventListener('click', () => go('settings'));
+  $('#c-add').addEventListener('click', () => editContact({}, contactsView));
+  $$('[data-c]').forEach((b) => b.addEventListener('click', () => {
+    const c = list.find((x) => x.address === b.dataset.c);
+    sheet(`<div class="who"><span class="avatar big" aria-hidden="true">${esc([...c.name][0].toUpperCase())}</span><h2 style="margin:0">${esc(c.name)}</h2></div>
+      <dl class="kv"><dt>Address</dt><dd class="chunks">${chunks(c.address)}</dd></dl>
+      <div class="actions"><button class="btn" id="cs-edit">Edit</button><button class="btn" id="cs-copy">${icon('copy')}Copy</button></div>
+      <button class="btn primary block" id="cs-pay" style="margin-top:10px">${icon('out')}Pay ${esc(c.name)}</button>`,
+    (box, close) => {
+      $('#cs-edit', box).addEventListener('click', () => { close(); editContact(c, contactsView); });
+      $('#cs-copy', box).addEventListener('click', () => copy(c.address, 'Address copied'));
+      $('#cs-pay', box).addEventListener('click', () => { close(); sendForm.to = c.address; go('send'); });
+    });
+  }));
 }
 
 // ------------------------------------------------------------------ auto-lock
