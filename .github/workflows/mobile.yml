@@ -131,7 +131,7 @@ jobs:
             ${{ steps.sign.outputs.apk }}
             ${{ steps.sign.outputs.apk }}.sha256
       - name: Publish (officially signed builds, new version only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sign.outputs.official == 'true'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.sign.outputs.official == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
