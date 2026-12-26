@@ -282,6 +282,7 @@ impl Wallet {
         let mut history: BTreeMap<String, ApiTx> = BTreeMap::new();
         for chunk in list.chunks(200) {
             for u in api.utxos(chunk)? {
+                let in_vault = vault.contains(&u.address);
                 utxos.push(Utxo {
                     txid: u.txid,
                     vout: u.vout,
@@ -290,7 +291,7 @@ impl Wallet {
                     confirmations: u.confirmations,
                     has_runes: u.runes.as_ref().map(|r| r.as_object().map_or(false, |o| !o.is_empty())),
                     inscriptions: u.inscriptions,
-                    vault: vault.contains(&u.address),
+                    vault: in_vault,
                 });
             }
             for t in api.history(chunk, 500)?.txs {

@@ -50,6 +50,9 @@ struct Stored {
     /// Saved people to pay, by name. Removed with the wallet.
     #[serde(default)]
     contacts: Vec<Contact>,
+    /// Inscription IDs the user hid from the gallery (spam).
+    #[serde(default)]
+    hidden: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -249,7 +252,9 @@ fn summary(s: &State) -> Value {
         .iter()
         .filter_map(|u| {
             u.inscriptions.as_ref().filter(|v| !v.is_empty()).map(|v| {
-                v.iter().map(|id| json!({ "id": id, "outpoint": u.outpoint(), "value": u.value, "confirmations": u.confirmations })).collect::<Vec<_>>()
+                v.iter()
+                    .map(|id| json!({ "id": id, "outpoint": u.outpoint(), "value": u.value, "confirmations": u.confirmations, "vault": u.vault, "onOutput": v.len() }))
+                    .collect::<Vec<_>>()
             })
         })
         .flatten()
@@ -471,20 +476,38 @@ async fn ins_thumb(app: tauri::AppHandle, id: String) -> Result<Value, String> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InsSendReq {
+    /// One inscription, or several in `ids` (sent together in one transaction).
+    #[serde(default)]
     id: String,
+    #[serde(default)]
+    ids: Vec<String>,
     to: String,
     fee_rate: f64,
 }
 
-fn plan_ins(a: &App, w: &Wallet, r: &InsSendReq, fresh: bool) -> Result<(State, Vec<gbwallet::Utxo>, Vec<bitcoin::TxOut>, u64), String> {
-    let state = if fresh { w.sync(&a.api()).map_err(e)? } else { a.stored.lock().unwrap().cache.clone().ok_or("SYNC: Refresh first.")? };
-    let utxo = state
-        .utxos
-        .iter()
-        .find(|u| u.inscriptions.as_ref().map_or(false, |v| v.contains(&r.id)))
-        .ok_or("That inscription isn't in this wallet any more.")?
-        .clone();
-    let (inputs, outputs, fee) = w.plan_send_inscription(&state, &utxo.outpoint(), &r.to, r.fee_rate).map_err(e)?;
+type Planned = (State, Vec<gbwallet::Utxo>, Vec<bitcoin::TxOut>, u64);
+
+fn cached_or_fresh(a: &App, w: &Wallet, fresh: bool) -> Result<State, String> {
+    if fresh {
+        w.sync(&a.api()).map_err(e)
+    } else {
+        a.stored.lock().unwrap().cache.clone().ok_or_else(|| "SYNC: Refresh first.".to_string())
+    }
+}
+
+fn plan_ins(a: &App, w: &Wallet, r: &InsSendReq, fresh: bool) -> Result<Planned, String> {
+    let state = cached_or_fresh(a, w, fresh)?;
+    let ids: Vec<&String> = if r.ids.is_empty() { vec![&r.id] } else { r.ids.iter().collect() };
+    let mut ops = Vec::new();
+    for id in ids {
+        let utxo = state
+            .utxos
+            .iter()
+            .find(|u| u.inscriptions.as_ref().map_or(false, |v| v.contains(id)))
+            .ok_or("That inscription isn't in this wallet any more.")?;
+        ops.push(utxo.outpoint());
+    }
+    let (inputs, outputs, fee) = w.plan_send_inscriptions(&state, &ops, &r.to, r.fee_rate).map_err(e)?;
     Ok((state, inputs, outputs, fee))
 }
 
@@ -495,8 +518,18 @@ async fn preview_send_inscription(app: tauri::AppHandle, request: InsSendReq) ->
         let a = app.state::<App>();
         with_wallet(&a, |w| {
             let addr = w.parse_address(&request.to).map_err(e)?.to_string();
-            let (_, _, outputs, fee) = plan_ins(&a, w, &request, false)?;
-            Ok(json!({ "to": addr, "fee": fee, "postage": outputs[0].value.to_sat(), "taproot": addr.starts_with("gb1p") }))
+            let (state, inputs, outputs, fee) = plan_ins(&a, w, &request, false)?;
+            // inscriptions that move along because they share an output with a chosen one
+            let chosen: Vec<&String> = if request.ids.is_empty() { vec![&request.id] } else { request.ids.iter().collect() };
+            let moved: Vec<String> = inputs
+                .iter()
+                .filter_map(|u| state.utxos.iter().find(|s| s.outpoint() == u.outpoint()).and_then(|s| s.inscriptions.clone()))
+                .flatten()
+                .collect();
+            let extra: Vec<&String> = moved.iter().filter(|m| !chosen.iter().any(|c| c == m)).collect();
+            let dest_spk = w.parse_address(&addr).map_err(e)?.script_pubkey();
+            let postage: u64 = outputs.iter().filter(|o| o.script_pubkey == dest_spk).map(|o| o.value.to_sat()).sum();
+            Ok(json!({ "to": addr, "fee": fee, "postage": postage, "taproot": addr.starts_with("gb1p"), "count": moved.len(), "alsoMoves": extra }))
         })
     })
     .await?
@@ -516,6 +549,84 @@ async fn send_inscription(app: tauri::AppHandle, request: InsSendReq) -> Result<
         Ok(json!({ "txid": txid, "fee": fee }))
     })
     .await?
+}
+
+// ------------------------------------------------------------------ the inscription vault
+
+/// The address that receives inscriptions, BRC-20 and runes.
+#[tauri::command]
+fn vault_address(app: TState<'_, App>) -> Result<String, String> {
+    with_wallet(&app, |w| w.vault_address().map(|a| a.to_string()).map_err(e))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultReq {
+    /// "move": inscriptions in the payment wallet → vault. "sweep": plain BSTY in the vault → payment wallet.
+    kind: String,
+    fee_rate: f64,
+}
+
+fn plan_vault(a: &App, w: &Wallet, r: &VaultReq, fresh: bool) -> Result<Planned, String> {
+    let state = cached_or_fresh(a, w, fresh)?;
+    let (inputs, outputs, fee) = match r.kind.as_str() {
+        "move" => w.plan_move_to_vault(&state, r.fee_rate),
+        "sweep" => w.plan_vault_sweep(&state, r.fee_rate),
+        _ => return Err("Unknown vault action.".into()),
+    }
+    .map_err(e)?;
+    Ok((state, inputs, outputs, fee))
+}
+
+#[tauri::command]
+async fn preview_vault(app: tauri::AppHandle, request: VaultReq) -> Result<Value, String> {
+    blocking(move || {
+        let a = app.state::<App>();
+        with_wallet(&a, |w| {
+            let (_, inputs, outputs, fee) = plan_vault(&a, w, &request, false)?;
+            let moved = if request.kind == "move" { inputs.iter().filter(|u| u.holds_assets()).count() } else { inputs.len() };
+            let inscriptions: usize = inputs.iter().filter_map(|u| u.inscriptions.as_ref()).map(|v| v.len()).sum();
+            Ok(json!({ "fee": fee, "outputs": moved, "inscriptions": inscriptions, "amount": outputs.first().map(|o| o.value.to_sat()).unwrap_or(0) }))
+        })
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn vault_move(app: tauri::AppHandle, request: VaultReq) -> Result<Value, String> {
+    blocking(move || {
+        let a = app.state::<App>();
+        let (hex, fee) = with_wallet(&a, |w| {
+            let (state, inputs, outputs, fee) = plan_vault(&a, w, &request, true)?;
+            let (_, hex) = w.sign_inputs(&state, &inputs, outputs).map_err(e)?;
+            Ok((hex, fee))
+        })?;
+        let txid = a.api().broadcast(&hex).map_err(e)?;
+        Ok(json!({ "txid": txid, "fee": fee }))
+    })
+    .await?
+}
+
+#[tauri::command]
+fn hidden(app: TState<'_, App>) -> Vec<String> {
+    app.stored.lock().unwrap().hidden.clone()
+}
+
+/// Hide an inscription from the gallery, or show it again.
+#[tauri::command]
+fn set_hidden(app: TState<'_, App>, id: String, hide: bool) -> Result<Vec<String>, String> {
+    if !gbwallet::content::valid_id(&id) {
+        return Err("Not an inscription ID.".into());
+    }
+    let mut st = app.stored.lock().unwrap().clone();
+    st.hidden.retain(|h| h != &id);
+    if hide {
+        st.hidden.push(id);
+    }
+    app.save(&st)?;
+    let list = st.hidden.clone();
+    *app.stored.lock().unwrap() = st;
+    Ok(list)
 }
 
 // ------------------------------------------------------------------ inscribing
@@ -663,6 +774,11 @@ pub fn run() {
             contacts,
             save_contact,
             delete_contact,
+            vault_address,
+            preview_vault,
+            vault_move,
+            hidden,
+            set_hidden,
             set_server,
             ins_details,
             ins_thumb,
