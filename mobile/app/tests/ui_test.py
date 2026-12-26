@@ -94,9 +94,9 @@ with sync_playwright() as p:
     pg.wait_for_function("[...document.querySelectorAll('.imeta b')].some(b => b.textContent.startsWith('#2,00'))")
     assert "Confirming" in pg.inner_text(".igrid")
     shot("11-gallery")
-    pg.locator(".icard:not(:has(.ibadge))").first.click(); pg.wait_for_selector(".ibig"); shot("12-ins-detail")
+    pg.locator(".icard:not(:has(.ibadge:not(.warn)))").first.click(); pg.wait_for_selector(".ibig"); shot("12-ins-detail")
     pg.click("#is-xfer"); pg.wait_for_selector("#x-to")
-    pg.fill("#x-to", "Y" + "1"*33); pg.click("#x-next"); assert "gb1p" in pg.inner_text("#x-err")
+    pg.fill("#x-to", "Y" + "1"*33); pg.click("#x-next"); pg.wait_for_function("document.querySelector('#x-err').textContent.includes('GlobalBoost address')")
     pg.fill("#x-to", GB); pg.click("[data-xfee=fast]"); shot("13-ins-transfer"); pg.click("#x-next")
     pg.wait_for_selector("#x-go"); shot("14-ins-confirm"); pg.click("#x-go")
     pg.wait_for_selector(".done .tick"); pg.click("#d-back")
@@ -222,6 +222,74 @@ with sync_playwright() as p:
     pg.wait_for_function("document.querySelectorAll('.list.contacts [data-c]').length === 1")
     pg.click(f"[data-c='{GB}']"); pg.click("#cs-pay"); pg.wait_for_selector("#s-to")
     assert pg.input_value("#s-to") == GB
+
+    # ---- 0.5: inscription vault, gallery tools
+    # inscriptions in the payment wallet: warned on Wallet, moved to the vault in one go
+    pg.click("[data-tab=home]"); pg.wait_for_selector(".vaultnote [data-vault=move]")
+    shot("30-stray-warning")
+    pg.click(".vaultnote [data-vault=move]"); pg.wait_for_selector("#v-go"); pg.wait_for_timeout(300); shot("31-move-to-vault")
+    assert "vault" in pg.inner_text(".sheet h2")
+    pg.click("#v-go"); pg.wait_for_selector(".done .tick"); pg.click("#d-back")
+    pg.wait_for_selector("#h-hide"); pg.wait_for_timeout(500)
+    assert pg.locator("[data-vault=move]").count() == 0
+    # BSTY sent to the vault by mistake: shown and moved back
+    before = pg.evaluate("window.__mock.spendable")
+    mock("inVault = 30000000"); pg.click("#h-ref"); pg.wait_for_selector("[data-vault=sweep]")
+    pg.click("[data-vault=sweep]"); pg.wait_for_selector("#v-go"); assert "0.3" in pg.inner_text(".sheet h2")
+    pg.click("#v-go"); pg.wait_for_selector(".done .tick"); pg.click("#d-back"); pg.wait_for_selector("#h-hide")
+    pg.wait_for_timeout(500)
+    assert pg.locator("[data-vault=sweep]").count() == 0 and pg.evaluate("window.__mock.spendable") > before
+
+    # receive: BSTY or inscriptions (the vault address)
+    pg.click("[data-tab=receive]"); pg.wait_for_selector("[data-rk=vault]")
+    pg.click("[data-rk=vault]"); pg.wait_for_function("(document.querySelector('#r-addr').getAttribute('aria-label') || '').startsWith('gb1pvau')")
+    assert "vault" in pg.inner_text("#r-copy").lower() and pg.locator("#r-req").count() == 0
+    pg.wait_for_timeout(300); shot("32-receive-vault")
+    pg.click("[data-rk=bsty]"); pg.wait_for_selector("#r-req")
+
+    # gallery: filters, shared outputs, hiding, select and send several
+    mock("addInscriptions([{type:'text/plain;charset=utf-8', text:'{\"p\":\"brc-20\",\"op\":\"transfer\",\"tick\":\"bst\",\"amt\":\"5\"}', vault:true}, {type:'image/png', vault:true, output:'ab'.repeat(32)}, {type:'image/png', vault:true, output:'ab'.repeat(32)}, {type:'application/pdf', vault:true}])")
+    pg.click("[data-tab=inscriptions]"); pg.click("#i-ref"); pg.wait_for_selector("[data-f=other]")
+    total = pg.locator(".icard").count()
+    pg.click("[data-f=image]"); pg.wait_for_timeout(200)
+    assert 0 < pg.locator(".icard").count() < total
+    pg.click("[data-f=text]"); pg.wait_for_selector("[data-f=brc20]")
+    pg.click("[data-f=brc20]"); pg.wait_for_function("document.querySelectorAll('.icard').length > 0 && document.querySelectorAll('.icard').length === Number(document.querySelector('[data-f=brc20] span').textContent)")
+    assert pg.locator(".icard").count() < total
+    shot("33-filter-brc20")
+    ins = pg.evaluate("window.__mock.ins.map(i => ({id: i.id, type: i.type, output: i.output || '', conf: i.confirmations ?? 3}))")
+    pdf = next(i["id"] for i in ins if i["type"] == "application/pdf")
+    pair = [i["id"] for i in ins if i["output"] == "ab" * 32]
+    pg.click("[data-f=other]"); pg.click(f"[data-ins='{pdf}']"); pg.wait_for_selector("#is-hide")
+    assert "Your vault" in pg.inner_text(".sheet .kv")
+    pg.click("#is-hide"); pg.wait_for_selector("[data-f=hidden]")
+    assert pg.locator(f"[data-ins='{pdf}']").count() == 0 or pg.locator("[data-f=hidden][aria-pressed=true]").count() == 1
+    pg.click("[data-f=all]"); pg.wait_for_timeout(200)
+    assert pg.locator(f"[data-ins='{pdf}']").count() == 0
+    pg.click("[data-f=hidden]"); pg.wait_for_selector(f"[data-ins='{pdf}']"); shot("34-hidden")
+    pg.click("#i-sel"); pg.click(f"[data-ins='{pdf}']"); pg.click("#i-hide")
+    pg.wait_for_function("!document.querySelector('[data-f=hidden]')")
+    # a shared output is explained
+    pg.click("[data-f=all]") if pg.locator("[data-f=all]").count() else None
+    pg.click(f"[data-ins='{pair[0]}']"); pg.wait_for_selector("#is-xfer")
+    assert "holds 2 inscriptions" in pg.inner_text(".sheet")
+    pg.click(".scrim", position={"x": 10, "y": 10}); pg.wait_for_timeout(300)
+    # select two and transfer them together; the partner on the shared output goes too
+    count_before = pg.locator(".icard").count()
+    pg.click("#i-sel"); pg.wait_for_selector(".igrid.selecting")
+    pg.click(f"[data-ins='{pair[0]}']"); pg.click(f"[data-ins='{pdf}']")
+    assert "2 selected" in pg.inner_text(".top h1") and "Transfer 2" in pg.inner_text("#i-send")
+    shot("35-select")
+    pg.click("#i-send"); pg.wait_for_selector("#x-to"); pg.fill("#x-to", GB); pg.click("#x-next"); pg.wait_for_selector("#x-go")
+    pg.wait_for_timeout(300); shot("36-batch-review")
+    assert "One more inscription moves too" in pg.inner_text(".sheet") and "2 inscriptions" in pg.inner_text(".sheet h2")
+    pg.click("#x-go"); pg.wait_for_selector(".done .tick"); assert "inscriptions leave" in pg.inner_text(".done")
+    pg.click("#d-back"); pg.wait_for_function(f"document.querySelectorAll('.icard').length === {count_before - 3}")
+    # a non-taproot recipient gets a warning
+    first = pg.locator(".icard:not(:has(.ibadge:not(.warn)))").first; first.click(); pg.click("#is-xfer"); pg.wait_for_selector("#x-to")
+    pg.fill("#x-to", "gb1q" + ("qpzry9x8gf2tvdw0s3jn54khce6mua7l" * 2)[:38]); pg.click("#x-next"); pg.wait_for_selector("#x-go")
+    assert "isn\u2019t a gb1p address" in pg.inner_text(".sheet")
+    pg.click(".sheet [data-x]")
 
     # no sideways scrolling on a small phone
     pg.set_viewport_size({"width": 320, "height": 640})

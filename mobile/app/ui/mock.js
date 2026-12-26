@@ -7,14 +7,16 @@ const ADDR = (i) => 'gb1p' + 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'.repeat(2).slice(
 
 const m = {
   exists: false, unlocked: false, password: '', pending: null, server: 'https://ordinals.globalboo.st',
-  receiveNext: 0, spendable: 0, pendingIn: 0, inAssets: 0, history: [], speed: 1, fail: {}, ins: [], contacts: [], scan: null,
+  receiveNext: 0, spendable: 0, pendingIn: 0, inAssets: 0, history: [], speed: 1, fail: {}, ins: [], contacts: [], scan: null, hidden: [], inVault: 0,
 };
 window.__mock = m;
 
+const outOf = (i) => (i.output || i.id.slice(0, 64)) + ':0';
+const VAULT = 'gb1p' + 'vau1tqpzry9x8gf2tvdw0s3jn54khce6mua7lqpzry9x8gf2tvdw0s3jn5'.replace(/[1bio]/g, 'q').slice(0, 58);
 function summary() {
   return {
-    balance: { spendable: m.spendable, pending: m.pendingIn, inAssets: m.inAssets },
-    history: m.history, inscriptions: m.ins.map((i) => ({ id: i.id, outpoint: i.id.slice(0, 64) + ':0', value: 10000, confirmations: i.confirmations ?? 3 })), tip: 614200, historyFrom: 614000, syncedAt: Math.floor(Date.now() / 1000),
+    balance: { spendable: m.spendable, pending: m.pendingIn, inAssets: m.inAssets, inVault: m.inVault, strayAssets: new Set(m.ins.filter((i) => !i.vault && (i.confirmations ?? 3) > 0).map(outOf)).size },
+    history: m.history, inscriptions: m.ins.map((i) => ({ id: i.id, outpoint: outOf(i), value: 10000, confirmations: i.confirmations ?? 3, vault: !!i.vault, onOutput: m.ins.filter((x) => outOf(x) === outOf(i)).length })), tip: 614200, historyFrom: 614000, syncedAt: Math.floor(Date.now() / 1000),
   };
 }
 
@@ -55,7 +57,7 @@ const cmds = {
   'plugin:barcode-scanner|request_permissions': () => ({ camera: m.camera || 'granted' }),
   'plugin:barcode-scanner|open_app_settings': () => { m.openedSettings = true; },
   'plugin:barcode-scanner|scan': async () => { await sleep(100); if (m.scan == null) throw new Error('cancelled'); return { content: m.scan, format: 'QR_CODE' }; },
-  delete_wallet: ({ password }) => { if (password !== m.password) throw new Error('PASSWORD: That password isn\u2019t right.'); Object.assign(m, { exists: false, unlocked: false, spendable: 0, history: [], contacts: [] }); },
+  delete_wallet: ({ password }) => { if (password !== m.password) throw new Error('PASSWORD: That password isn\u2019t right.'); Object.assign(m, { exists: false, unlocked: false, spendable: 0, history: [], contacts: [], hidden: [], inVault: 0 }); },
   sync: async () => {
     if (!m.unlocked) throw new Error('LOCKED: Unlock the wallet first.');
     await sleep(250 / m.speed);
@@ -103,16 +105,44 @@ const cmds = {
     return { kind: 'image', src: 'data:image/svg+xml;base64,' + btoa(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8" shape-rendering="crispEdges"><rect width="8" height="8" fill="hsl(${hue},70%,45%)"/><rect x="2" y="2" width="4" height="4" fill="#fff"/></svg>`) };
   },
   preview_send_inscription: ({ request: r }) => {
-    if (!/^gb1p/.test(r.to)) throw new Error('ADDRESS: That isn\u2019t a GlobalBoost address.');
+    if (!/^gb1[pq][02-9ac-hj-np-z]{38,}$/.test(r.to)) throw new Error('ADDRESS: That isn\u2019t a GlobalBoost address.');
+    const ids = r.ids?.length ? r.ids : [r.id];
+    if (ids.some((id) => !m.ins.some((i) => i.id === id))) throw new Error('That inscription isn\u2019t in this wallet any more.');
     if (m.spendable < 2000) throw new Error('FUNDS: Not enough spendable BSTY: this needs 0.00002000 BSTY and 0.00000000 BSTY is available.');
-    return { to: r.to, fee: Math.ceil(212 * r.feeRate), postage: 10000, taproot: true };
+    const outs = new Set(ids.map((id) => outOf(m.ins.find((i) => i.id === id))));
+    const moving = m.ins.filter((i) => outs.has(outOf(i)));
+    return { to: r.to, fee: Math.ceil((112 + 58 * outs.size) * r.feeRate), postage: 10000 * outs.size, taproot: r.to.startsWith('gb1p'), count: moving.length, alsoMoves: moving.map((i) => i.id).filter((id) => !ids.includes(id)) };
   },
   send_inscription: async ({ request: r }) => {
     const p = cmds.preview_send_inscription({ request: r });
     await sleep(300 / m.speed);
-    m.spendable -= p.fee; m.ins = m.ins.filter((i) => i.id !== r.id);
+    const ids = r.ids?.length ? r.ids : [r.id];
+    const gone = new Set([...ids, ...p.alsoMoves]);
+    m.spendable -= p.fee; m.ins = m.ins.filter((i) => !gone.has(i.id));
     return { txid: hex(64), fee: p.fee };
   },
+  vault_address: () => { if (!m.unlocked) throw new Error('LOCKED: Unlock the wallet first.'); return VAULT; },
+  preview_vault: ({ request: r }) => {
+    if (r.kind === 'move') {
+      const stray = m.ins.filter((i) => !i.vault && (i.confirmations ?? 3) > 0);
+      if (!stray.length) throw new Error('AMOUNT: There are no inscriptions to move: they\u2019re all in your vault already.');
+      const outs = new Set(stray.map(outOf)).size, fee = Math.ceil((112 + 58 * outs) * r.feeRate);
+      if (m.spendable < fee + 330) throw new Error(`FUNDS: Not enough spendable BSTY: this needs ${((fee + 330) / 1e8).toFixed(8)} BSTY and ${(m.spendable / 1e8).toFixed(8)} BSTY is available.`);
+      return { fee, outputs: outs, inscriptions: stray.length, amount: 10000 };
+    }
+    const fee = Math.ceil(111 * r.feeRate);
+    if (m.inVault < fee + 330) throw new Error(`FUNDS: Not enough spendable BSTY: this needs ${((fee + 330) / 1e8).toFixed(8)} BSTY and ${(m.inVault / 1e8).toFixed(8)} BSTY is available.`);
+    return { fee, outputs: 1, inscriptions: 0, amount: m.inVault - fee };
+  },
+  vault_move: async ({ request: r }) => {
+    const p = cmds.preview_vault({ request: r });
+    await sleep(300 / m.speed);
+    if (r.kind === 'move') { m.ins.forEach((i) => { if ((i.confirmations ?? 3) > 0) i.vault = true; }); m.spendable -= p.fee; }
+    else { m.spendable += p.amount; m.inVault = 0; }
+    return { txid: hex(64), fee: p.fee };
+  },
+  hidden: () => m.hidden.slice(),
+  set_hidden: ({ id, hide }) => { m.hidden = m.hidden.filter((h) => h !== id); if (hide) m.hidden.push(id); return m.hidden.slice(); },
   inscribe_preview: ({ request: r }) => {
     const size = Math.floor(r.data.length * 3 / 4);
     if (size > 389000) throw new Error('AMOUNT: That\u2019s too big. The most one inscription can hold is 389 KB.');
@@ -127,14 +157,14 @@ const cmds = {
     const id = hex(64) + 'i0';
     m.spendable -= p.total;
     if (m.fail.reveal) { m.pendingReveal = { id, error: 'node: mempool full' }; throw new Error('REVEAL: The first transaction went out but the second didn\u2019t (node: mempool full). Your BSTY is safe: tap Finish inscribing to try again.'); }
-    m.ins.unshift({ id, number: 3000 + m.ins.length, type: r.contentType, text: atob(r.data).slice(0, 200), confirmations: 0 });
+    m.ins.unshift({ id, number: 3000 + m.ins.length, type: r.contentType, text: atob(r.data).slice(0, 200), confirmations: 0, vault: true });
     return { id, commit: hex(64), reveal: id.slice(0, 64), total: p.total };
   },
   finish_inscription: async () => {
     if (!m.pendingReveal) throw new Error('Nothing to finish.');
     await sleep(200 / m.speed);
     const id = m.pendingReveal.id; m.pendingReveal = null; m.fail.reveal = false;
-    m.ins.unshift({ id, number: 3100, type: 'text/plain;charset=utf-8', text: 'finished', confirmations: 0 });
+    m.ins.unshift({ id, number: 3100, type: 'text/plain;charset=utf-8', text: 'finished', confirmations: 0, vault: true });
     return { id, reveal: id.slice(0, 64) };
   },
   set_server: ({ url }) => { if (url && !url.startsWith('https://')) throw new Error('Use an https:// address.'); m.server = url || 'https://ordinals.globalboo.st'; },

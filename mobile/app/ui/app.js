@@ -37,6 +37,9 @@ const ICONS = {
   scan: '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 12h8"/>',
   person: '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1.2-3.3 3.8-5 7-5s5.8 1.7 7 5"/>', paste: '<rect x="6" y="5" width="12" height="15" rx="2"/><path d="M9 5V4h6v1M9 11h6M9 15h4"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>', eyeoff: '<path d="M4 4l16 16M9.9 6A9.6 9.6 0 0 1 12 5.5C18 5.5 21.5 12 21.5 12a17 17 0 0 1-3 3.7M6.3 7.7A16.4 16.4 0 0 0 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4-.9M9.9 10a2.8 2.8 0 0 0 4 4"/>',
+  vault: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M12 9v-1M12 16v-1M7 19v1.5M17 19v1.5"/>',
+  hide: '<path d="M4 4l16 16M9.9 6A9.6 9.6 0 0 1 12 5.5C18 5.5 21.5 12 21.5 12a17 17 0 0 1-3 3.7M6.3 7.7A16.4 16.4 0 0 0 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4-.9"/>',
+  select: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
   copy: '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a1 1 0 0 0-1-1H6a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h2"/>', share: '<path d="M12 4v11M7 9l5-5 5 5M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/>',
 };
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
@@ -135,7 +138,8 @@ function askPassword(title, why) {
 
 // ------------------------------------------------------------------ state
 
-const S = { status: null, data: null, ticker: null, fees: null, tab: 'home', syncing: false, syncError: '', contacts: [], hide: false };
+const S = { status: null, data: null, ticker: null, fees: null, tab: 'home', syncing: false, syncError: '', contacts: [], hide: false, hidden: [] };
+const gal = { filter: 'all', select: false, picked: new Set() };
 try { S.hide = localStorage.getItem('gb.hideBalance') === '1'; } catch { /* storage unavailable */ }
 
 function showTabs(on) { tabs.hidden = !on; document.body.classList.toggle('no-tabs', !on); }
@@ -161,6 +165,7 @@ function enter() {
   go('home');
   loadTicker();
   loadContacts();
+  invoke('hidden').then((h) => { S.hidden = h || []; }).catch(() => {});
 }
 
 async function refresh() {
@@ -326,11 +331,14 @@ function home() {
       <div class="extra">${b?.pending ? `<span class="wait">${S.hide ? 'Some BSTY' : `${esc(bsty(b.pending))} BSTY`} confirming</span>` : ''}${b?.inAssets && !S.hide ? `<span>${esc(bsty(b.inAssets))} BSTY held by inscriptions</span>` : ''}</div>
       <div class="quick"><button class="btn primary" data-go="send">${icon('out')}Send</button><button class="btn light" data-go="receive">${icon('in')}Receive</button></div>
     </section>
+    ${b?.strayAssets ? strayNote(b.strayAssets) : ''}
+    ${b?.inVault ? `<div class="note vaultnote">${S.hide ? 'Some BSTY' : `<b>${esc(bsty(b.inVault))} BSTY</b>`} is in your inscription vault, where you can’t spend it. <button class="btn small" data-vault="sweep">Move to wallet</button></div>` : ''}
     ${hist.length ? groups.map((g) => `<h3 class="day">${esc(g.k)}</h3><div class="group">${g.items.map(txRow).join('')}</div>`).join('')
       : `<div class="empty">${d ? '<b>No activity yet</b>Tap Receive to get your address, then send some BSTY to it.' : S.syncing ? '<b>Loading your wallet</b>This takes a few seconds the first time.' : '<b>Couldn\u2019t load</b>Tap refresh to try again.'}</div>`}
     ${d?.historyFrom ? `<p class="foot">Activity is listed from block ${Number(d.historyFrom).toLocaleString()} on. Your balance always counts everything.</p>` : ''}
     ${px ? `<p class="foot">1 BSTY is about ${usd(px)}.</p>` : ''}`;
   $('#h-ref').addEventListener('click', refresh);
+  $$('[data-vault]').forEach((x) => x.addEventListener('click', () => vaultAction(x.dataset.vault)));
   $('#h-hide').addEventListener('click', () => { S.hide = !S.hide; try { localStorage.setItem('gb.hideBalance', S.hide ? '1' : '0'); } catch { /* ignore */ } home(); });
   $$('[data-go]').forEach((x) => x.addEventListener('click', () => go(x.dataset.go)));
   $$('[data-tx]').forEach((x) => x.addEventListener('click', () => txSheet(hist.find((t) => t.txid === x.dataset.tx))));
@@ -361,9 +369,17 @@ function txSheet(t) {
 
 // ------------------------------------------------------------------ receive
 
-const recv = { address: '', amount: '' };
+const recv = { address: '', amount: '', kind: 'bsty', vault: '' };
 function drawReceive() {
-  const a = recv.address; if (!a || S.tab !== 'receive') return;
+  if (S.tab !== 'receive') return;
+  if (recv.kind === 'vault') {
+    const v = recv.vault; if (!v) return;
+    $('#r-qr').innerHTML = qrSvg(v) + '<img src="img/globalboost-g.svg" alt="">';
+    $('#r-addr').innerHTML = chunks(v); $('#r-addr').setAttribute('aria-label', v);
+    $('#r-req-line').innerHTML = '';
+    return;
+  }
+  const a = recv.address; if (!a) return;
   const link = payLink(a, recv.amount);
   $('#r-qr').innerHTML = qrSvg(recv.amount ? link : a) + '<img src="img/globalboost-g.svg" alt="">';
   // Groups of four, alternating tone, so the address is easy to compare by eye.
@@ -375,37 +391,49 @@ function drawReceive() {
   $('#r-req').textContent = recv.amount ? 'Change amount' : 'Ask for an amount';
 }
 async function receive(fresh = false) {
+  const vaultMode = recv.kind === 'vault';
   app.innerHTML = `${top('Receive')}
+    <div class="seg thin rkind" role="group" aria-label="What are you receiving?"><button type="button" data-rk="bsty" aria-pressed="${!vaultMode}">BSTY</button><button type="button" data-rk="vault" aria-pressed="${vaultMode}">${icon('vault')}Inscriptions</button></div>
     <div class="qr" id="r-qr"><span class="spin"></span></div>
     <div class="addr" id="r-addr" aria-live="polite"></div>
-    <p class="addr-help">Whoever pays you should see these same characters.</p>
+    <p class="addr-help">${vaultMode ? 'Your vault address, for inscriptions, BRC-20 and runes.' : 'Whoever pays you should see these same characters.'}</p>
     <div id="r-req-line"></div>
-    <div class="row"><button class="btn primary grow" id="r-copy" disabled>${icon('copy')}Copy address</button><button class="btn icon outline" id="r-share" aria-label="Share" disabled>${icon('share')}</button></div>
-    <div class="row" style="margin-top:6px"><button class="btn ghost grow" id="r-req">Ask for an amount</button><button class="btn ghost grow" id="r-new">New address</button></div>
-    <p class="foot">Only send BSTY (GlobalBoost) here. Inscriptions can come to this address too: they show up in your gallery and are never spent as fees.</p>`;
-  $('#r-new').addEventListener('click', () => { recv.amount = ''; receive(true); });
-  $('#r-req').addEventListener('click', () => sheet(`<h2>Ask for an amount</h2><p class="muted">The QR code will include the amount, so the person paying doesn\u2019t have to type it.</p>
-    <div class="field"><label class="lbl" for="rq-amt">Amount</label><div class="amountbox"><input id="rq-amt" type="text" inputmode="decimal" placeholder="0" autocomplete="off" value="${esc(recv.amount)}"><span class="unit">BSTY</span></div><div class="err" id="rq-err"></div></div>
-    <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="rq-ok">Show code</button></div>`,
-  (box, close) => {
-    const inp = $('#rq-amt', box); setTimeout(() => inp.focus(), 50);
-    $('[data-x]', box).addEventListener('click', () => close());
-    $('#rq-ok', box).addEventListener('click', () => {
-      const v = inp.value.trim().replace(/,/g, '');
-      if (!/^\d+(\.\d{1,8})?$/.test(v) || Number(v) <= 0) { $('#rq-err', box).textContent = 'Enter an amount like 25 or 0.5 (up to 8 decimals).'; return; }
-      recv.amount = String(Number(v)); close(); drawReceive();
-    });
-  }));
-  try {
-    const a = await invoke('receive_address', { fresh });
-    if (S.tab !== 'receive') return;
-    if (a !== recv.address) recv.amount = '';
-    recv.address = a;
+    <div class="row"><button class="btn primary grow" id="r-copy" disabled>${icon('copy')}${vaultMode ? 'Copy vault address' : 'Copy address'}</button><button class="btn icon outline" id="r-share" aria-label="Share" disabled>${icon('share')}</button></div>
+    ${vaultMode ? `<p class="foot">Inscriptions sent here stay in your vault, apart from your BSTY, so a payment or a fee can never spend them. This address doesn\u2019t change. For BSTY payments, use the BSTY address.</p>`
+      : `<div class="row" style="margin-top:6px"><button class="btn ghost grow" id="r-req">Ask for an amount</button><button class="btn ghost grow" id="r-new">New address</button></div>
+    <p class="foot">Only send BSTY (GlobalBoost) to this address. To receive inscriptions, switch to Inscriptions above.</p>`}`;
+  $$('[data-rk]').forEach((b) => b.addEventListener('click', () => { if (recv.kind !== b.dataset.rk) { recv.kind = b.dataset.rk; receive(); } }));
+  const current = () => (recv.kind === 'vault' ? recv.vault : recv.address);
+  if (vaultMode) {
+    try { recv.vault = await invoke('vault_address'); }
+    catch (e) { if (code(e) === 'LOCKED') return lockScreen(); $('#r-addr').textContent = msg(e); return; }
+    if (S.tab !== 'receive' || recv.kind !== 'vault') return;
     drawReceive();
-    $('#r-copy').disabled = false; $('#r-share').disabled = !navigator.share;
-    $('#r-copy').addEventListener('click', () => copy(recv.address, 'Address copied'));
-    $('#r-share').addEventListener('click', () => navigator.share?.({ text: recv.amount ? payLink(recv.address, recv.amount) : recv.address }).catch(() => {}));
-  } catch (e) { if (code(e) === 'LOCKED') return lockScreen(); $('#r-addr').textContent = msg(e); }
+  } else {
+    $('#r-new').addEventListener('click', () => { recv.amount = ''; receive(true); });
+    $('#r-req').addEventListener('click', () => sheet(`<h2>Ask for an amount</h2><p class="muted">The QR code will include the amount, so the person paying doesn\u2019t have to type it.</p>
+      <div class="field"><label class="lbl" for="rq-amt">Amount</label><div class="amountbox"><input id="rq-amt" type="text" inputmode="decimal" placeholder="0" autocomplete="off" value="${esc(recv.amount)}"><span class="unit">BSTY</span></div><div class="err" id="rq-err"></div></div>
+      <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="rq-ok">Show code</button></div>`,
+    (box, close) => {
+      const inp = $('#rq-amt', box); setTimeout(() => inp.focus(), 50);
+      $('[data-x]', box).addEventListener('click', () => close());
+      $('#rq-ok', box).addEventListener('click', () => {
+        const v = inp.value.trim().replace(/,/g, '');
+        if (!/^\d+(\.\d{1,8})?$/.test(v) || Number(v) <= 0) { $('#rq-err', box).textContent = 'Enter an amount like 25 or 0.5 (up to 8 decimals).'; return; }
+        recv.amount = String(Number(v)); close(); drawReceive();
+      });
+    }));
+    try {
+      const a = await invoke('receive_address', { fresh });
+      if (S.tab !== 'receive' || recv.kind !== 'bsty') return;
+      if (a !== recv.address) recv.amount = '';
+      recv.address = a;
+      drawReceive();
+    } catch (e) { if (code(e) === 'LOCKED') return lockScreen(); $('#r-addr').textContent = msg(e); return; }
+  }
+  $('#r-copy').disabled = false; $('#r-share').disabled = !navigator.share;
+  $('#r-copy').addEventListener('click', () => copy(current(), recv.kind === 'vault' ? 'Vault address copied' : 'Address copied'));
+  $('#r-share').addEventListener('click', () => navigator.share?.({ text: recv.kind === 'bsty' && recv.amount ? payLink(recv.address, recv.amount) : current() }).catch(() => {}));
 }
 
 // ------------------------------------------------------------------ send
@@ -515,32 +543,81 @@ function pixelate(root) {
   });
 }
 
+// What kind of inscription this is, for the gallery filters.
+function kindOf(i) {
+  const ct = String(insDetails.get(i.id)?.contentType || '').toLowerCase(), t = insThumbs.get(i.id);
+  if (!ct) return 'unknown';
+  if (ct.startsWith('image/')) return 'image';
+  if (ct.startsWith('text/') || ct.includes('json')) return t?.kind === 'text' && /"p"\s*:\s*"brc-20"/i.test(t.text || '') ? 'brc20' : 'text';
+  return 'other';
+}
+const FILTERS = [['all', 'All'], ['image', 'Images'], ['text', 'Text'], ['brc20', 'BRC-20'], ['other', 'Other'], ['hidden', 'Hidden']];
+
 let insObserver = null;
 function inscriptions() {
-  const list = (S.data?.inscriptions || []).slice().sort((a, b) => (insDetails.get(b.id)?.number ?? 0) - (insDetails.get(a.id)?.number ?? 0));
-  for (const id of [...insSending.keys()]) if (!list.some((i) => i.id === id)) insSending.delete(id);
-  const pr = S.status?.pendingReveal;
-  app.innerHTML = `${top('Inscriptions', { tools: `<button class="btn icon" id="i-ref" aria-label="Refresh">${spinOr(S.syncing, 'refresh')}</button><button class="btn small primary" id="i-new">${icon('plus')}Inscribe</button>` })}
+  const all = (S.data?.inscriptions || []).slice().sort((a, b) => (insDetails.get(b.id)?.number ?? 0) - (insDetails.get(a.id)?.number ?? 0));
+  for (const id of [...insSending.keys()]) if (!all.some((i) => i.id === id)) insSending.delete(id);
+  for (const id of [...gal.picked]) if (!all.some((i) => i.id === id)) gal.picked.delete(id);
+  const hidden = new Set(S.hidden || []);
+  const shown = all.filter((i) => !hidden.has(i.id));
+  const counts = { all: shown.length, hidden: all.length - shown.length };
+  for (const i of shown) { const k = kindOf(i); counts[k] = (counts[k] || 0) + 1; }
+  if (gal.filter !== 'all' && !counts[gal.filter]) gal.filter = 'all';
+  const list = gal.filter === 'all' ? shown : gal.filter === 'hidden' ? all.filter((i) => hidden.has(i.id)) : shown.filter((i) => kindOf(i) === gal.filter);
+  const inVault = all.filter((i) => i.vault).length;
+  const pr = S.status?.pendingReveal, stray = S.data?.balance?.strayAssets || 0;
+  const tools = gal.select
+    ? `<button class="btn small" id="i-done">Cancel</button>`
+    : `<button class="btn icon" id="i-ref" aria-label="Refresh">${spinOr(S.syncing, 'refresh')}</button><button class="btn small primary" id="i-new" aria-label="Inscribe">${icon('plus')}<span class="lbl-wide">Inscribe</span></button>`;
+  app.innerHTML = `${top(gal.select ? (gal.picked.size ? `${gal.picked.size} selected` : 'Select') : 'Inscriptions', { tools })}
     ${S.syncError ? `<div class="note err">Couldn\u2019t refresh. ${esc(S.syncError)}</div>` : ''}
     ${pr ? `<div class="note warn"><b>One inscription isn\u2019t finished.</b> Its first transaction went out but the second didn\u2019t (${esc(pr.error)}). Your BSTY is safe.<br><button class="btn small primary" id="i-finish">Finish inscribing</button></div>` : ''}
-    ${list.length ? `<p class="count">${list.length === 1 ? 'One inscription' : `${list.length} inscriptions`} in this wallet</p><div class="igrid">${list.map(insCard).join('')}</div>`
-      : `<div class="empty">${S.data ? '<b>No inscriptions yet</b>Inscriptions sent to your Receive address show up here, and they\u2019re never spent as fees. Or tap Inscribe to make your own.' : '<span class="spin"></span>'}</div>`}`;
-  $('#i-ref').addEventListener('click', refresh);
-  $('#i-new').addEventListener('click', () => { S.tab = 'inscribe'; inscribeView(); window.scrollTo(0, 0); });
+    ${stray && !gal.select ? strayNote(stray) : ''}
+    ${all.length ? `<div class="countrow"><p class="count">${icon('vault')}${inVault === all.length ? (all.length === 1 ? 'One inscription, in your vault' : `${all.length} inscriptions, all in your vault`) : `${all.length} inscription${all.length === 1 ? '' : 's'}, ${inVault} in your vault`}</p>${gal.select ? '' : `<button class="btn small" id="i-sel">${icon('select')}Select</button>`}</div>
+      <div class="chips filters" role="group" aria-label="Show">${FILTERS.filter(([k]) => k === 'all' || counts[k]).map(([k, label]) => `<button type="button" data-f="${k}" aria-pressed="${gal.filter === k}">${label} <span>${counts[k] || 0}</span></button>`).join('')}</div>
+      ${list.length ? `<div class="igrid${gal.select ? ' selecting' : ''}">${list.map(insCard).join('')}</div>` : '<div class="empty">Nothing here yet.</div>'}
+      ${gal.filter === 'hidden' ? '<p class="foot">Hidden inscriptions are still yours and still in your wallet. Hiding only keeps them out of the gallery.</p>' : ''}`
+      : `<div class="empty">${S.data ? '<b>No inscriptions yet</b>To receive one, open Receive and switch to Inscriptions: that\u2019s your vault address. Or tap Inscribe to make your own.' : '<span class="spin"></span>'}</div>`}
+    ${gal.select ? `<div class="selbar"><button class="btn" id="i-hide" ${gal.picked.size ? '' : 'disabled'}>${icon('hide')}${gal.filter === 'hidden' ? 'Show' : 'Hide'}</button><button class="btn primary grow" id="i-send" ${gal.picked.size ? '' : 'disabled'}>Transfer ${gal.picked.size || ''}</button></div>` : ''}`;
+  $('#i-ref')?.addEventListener('click', refresh);
+  $('#i-new')?.addEventListener('click', () => { S.tab = 'inscribe'; inscribeView(); window.scrollTo(0, 0); });
+  $('#i-sel')?.addEventListener('click', () => { gal.select = true; gal.picked.clear(); inscriptions(); });
+  $('#i-done')?.addEventListener('click', () => { gal.select = false; gal.picked.clear(); inscriptions(); });
   $('#i-finish')?.addEventListener('click', finishInscription);
-  $$('[data-ins]').forEach((c) => c.addEventListener('click', () => insSheet(c.dataset.ins)));
+  $$('[data-vault]').forEach((x) => x.addEventListener('click', () => vaultAction(x.dataset.vault)));
+  $$('[data-f]').forEach((b) => b.addEventListener('click', () => {
+    gal.filter = b.dataset.f;
+    if (gal.filter === 'brc20' || gal.filter === 'text') shown.forEach((i) => { if (kindOf(i) === 'text') wantThumb(i.id); });
+    inscriptions();
+  }));
+  $('#i-send')?.addEventListener('click', () => transfer([...gal.picked]));
+  $('#i-hide')?.addEventListener('click', async () => {
+    const hide = gal.filter !== 'hidden', n = gal.picked.size;
+    for (const id of gal.picked) S.hidden = await invoke('set_hidden', { id, hide });
+    gal.select = false; gal.picked.clear(); toast(hide ? `Hid ${n === 1 ? 'one inscription' : `${n} inscriptions`}` : `Showing ${n === 1 ? 'one inscription' : `${n} inscriptions`} again`); inscriptions();
+  });
+  $$('[data-ins]').forEach((c) => c.addEventListener('click', () => cardTap(c.dataset.ins)));
   pixelate(app);
   insObserver?.disconnect();
   insObserver = new IntersectionObserver((es) => es.forEach((en) => { if (en.isIntersecting) { insObserver.unobserve(en.target); wantThumb(en.target.dataset.ins); } }), { rootMargin: '300px' });
   $$('[data-ins]').forEach((c) => { if (!insThumbs.has(c.dataset.ins)) insObserver.observe(c); });
-  const missing = list.map((i) => i.id).filter((id) => !insDetails.has(id));
+  const missing = all.map((i) => i.id).filter((id) => !insDetails.has(id));
   if (missing.length) loadDetails(missing);
 }
 
+function cardTap(id) {
+  if (!gal.select) return insSheet(id);
+  const i = (S.data?.inscriptions || []).find((x) => x.id === id);
+  if (!i || !i.confirmations || insSending.has(id)) { toast(insSending.has(id) ? 'That one is already being sent.' : 'Wait for it to confirm first.'); return; }
+  if (gal.picked.has(id)) gal.picked.delete(id); else gal.picked.add(id);
+  inscriptions();
+}
+
 function insCard(i) {
-  const d = insDetails.get(i.id), out = insSending.has(i.id), pend = !i.confirmations;
-  return `<button class="icard${out ? ' out' : ''}" data-ins="${esc(i.id)}" aria-label="${esc(num(d?.number) || 'Inscription')}">
-    <div class="ithumb">${thumbHtml(insThumbs.get(i.id), num(d?.number) || 'Inscription')}${out ? '<span class="ibadge">Sending…</span>' : pend ? '<span class="ibadge">Confirming…</span>' : ''}</div>
+  const d = insDetails.get(i.id), out = insSending.has(i.id), pend = !i.confirmations, picked = gal.picked.has(i.id);
+  const badge = out ? '<span class="ibadge">Sending…</span>' : pend ? '<span class="ibadge">Confirming…</span>' : !i.vault ? '<span class="ibadge warn">Not in vault</span>' : '';
+  return `<button class="icard${out ? ' out' : ''}${picked ? ' picked' : ''}" data-ins="${esc(i.id)}" aria-label="${esc(num(d?.number) || 'Inscription')}"${gal.select ? ` aria-pressed="${picked}"` : ''}>
+    <div class="ithumb">${thumbHtml(insThumbs.get(i.id), num(d?.number) || 'Inscription')}${badge}${gal.select ? `<span class="tickmark" aria-hidden="true">${picked ? icon('check') : ''}</span>` : ''}</div>
     <div class="imeta"><b>${esc(num(d?.number) || short(i.id, 5))}</b><span>${esc(String(d?.contentType || '').split(';')[0] || '…')}</span></div></button>`;
 }
 
@@ -561,7 +638,7 @@ function pumpThumbs() {
     invoke('ins_thumb', { id }).then((t) => insThumbs.set(id, t)).catch(() => insThumbs.set(id, { kind: 'error' })).finally(() => {
       thumbRunning--;
       const c = app.querySelector(`[data-ins="${CSS.escape(id)}"] .ithumb`);
-      if (c && S.tab === 'inscriptions') { const i = (S.data?.inscriptions || []).find((x) => x.id === id); if (i) { c.parentElement.outerHTML = insCard(i); const n = app.querySelector(`[data-ins="${CSS.escape(id)}"]`); n?.addEventListener('click', () => insSheet(id)); if (n) pixelate(n); } }
+      if (c && S.tab === 'inscriptions') { const i = (S.data?.inscriptions || []).find((x) => x.id === id); if (i) { c.parentElement.outerHTML = insCard(i); const n = app.querySelector(`[data-ins="${CSS.escape(id)}"]`); n?.addEventListener('click', () => cardTap(id)); if (n) pixelate(n); } }
       pumpThumbs();
     });
   }
@@ -577,59 +654,91 @@ function insSheet(id) {
       <dt>Block</dt><dd>${d.height != null ? Number(d.height).toLocaleString() : '—'}</dd>
       <dt>Inscribed</dt><dd>${d.timestamp ? esc(new Date(d.timestamp * 1000).toLocaleDateString()) : '—'}</dd>
       <dt>Postage</dt><dd>${esc(bsty(i.value))} BSTY</dd>
+      <dt>Kept in</dt><dd>${i.vault ? `<span class="okline">${icon('vault')}Your vault</span>` : '<span class="warnline">Payment wallet</span>'}</dd>
       <dt>ID</dt><dd class="mono small">${esc(short(id, 10))}</dd></dl>
+    ${!i.vault && i.confirmations ? `<div class="note warn">This inscription is in your payment wallet. Move it to your vault so it can never be spent by mistake.<br><button class="btn small primary" id="is-vault">${icon('vault')}Move to vault</button></div>` : ''}
+    ${i.onOutput > 1 ? `<div class="note">This output holds ${i.onOutput} inscriptions. They always move together, so transferring this one sends the other${i.onOutput > 2 ? 's' : ''} too.</div>` : ''}
     ${insSending.has(id) ? '<div class="note">A transfer is waiting for the next block.</div>' : ''}
     ${!i.confirmations ? '<div class="note">Still confirming. You can transfer it after the next block.</div>' : ''}
     <div class="actions"><button class="btn" id="is-copy">${icon('copy')}Copy ID</button><button class="btn" id="is-view">${icon('ext')}View</button></div>
-    <button class="btn primary block" id="is-xfer" style="margin-top:10px" ${insSending.has(id) || !i.confirmations ? 'disabled' : ''}>Transfer</button>`,
+    <button class="btn primary block" id="is-xfer" style="margin-top:10px" ${insSending.has(id) || !i.confirmations ? 'disabled' : ''}>Transfer</button>
+    <button class="btn ghost block" id="is-hide" style="margin-top:6px">${icon('hide')}${(S.hidden || []).includes(id) ? 'Show in gallery' : 'Hide from gallery'}</button>`,
   (box, close) => {
     pixelate(box);
+    $('#is-vault', box)?.addEventListener('click', () => { close(); vaultAction('move'); });
+    $('#is-hide', box).addEventListener('click', async () => {
+      const hide = !(S.hidden || []).includes(id);
+      S.hidden = await invoke('set_hidden', { id, hide }); close(); toast(hide ? 'Hidden. Find it under Hidden.' : 'Showing it in the gallery again'); inscriptions();
+    });
     $('#is-copy', box).addEventListener('click', () => copy(id, 'Inscription ID copied'));
     $('#is-view', box).addEventListener('click', () => openUrl(`${SITE}/inscription/${id}`));
     $('#is-xfer', box).addEventListener('click', () => { close(); transfer(id); });
   });
 }
 
-async function transfer(id) {
-  const d = insDetails.get(id) || {};
+async function transfer(idOrIds) {
+  const ids = Array.isArray(idOrIds) ? idOrIds : [idOrIds];
+  if (!ids.length) return;
+  const one = ids.length === 1, id = ids[0], d = insDetails.get(id) || {};
+  const what = one ? (num(d.number) || 'inscription') : `${ids.length} inscriptions`;
+  const thumbs = `<div class="thumbrow">${ids.slice(0, 5).map((x) => `<div class="ismall">${thumbHtml(insThumbs.get(x), num(insDetails.get(x)?.number))}</div>`).join('')}${ids.length > 5 ? `<span class="more">+${ids.length - 5}</span>` : ''}</div>`;
+  const request = (to, feeRate) => (one ? { id, to, feeRate } : { ids, to, feeRate });
   if (!S.fees) { try { S.fees = await invoke('fees'); } catch { /* defaults */ } }
   let fee = 'normal';
-  const to = await sheet(`<h2>Transfer ${esc(num(d.number) || 'inscription')}</h2>
-    <div class="field"><label class="lbl" for="x-to">To</label><div class="with-btn"><input id="x-to" class="mono" type="text" placeholder="gb1p… address" autocomplete="off" autocapitalize="none" spellcheck="false"><button class="btn small" id="x-paste">Paste</button></div><div class="err" id="x-err"></div>
-      <div class="hint">Sending to another GlobalBoost wallet? On that phone, open Receive and copy its address.</div></div>
+  const to = await sheet(`<h2>Transfer ${esc(what)}</h2>
+    <div class="field"><label class="lbl" for="x-to">To</label><input id="x-to" class="mono" type="text" placeholder="gb1p… address" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <div class="wholine" id="x-who"></div>
+      <div class="tools"><button class="btn small" id="x-paste">${icon('paste')}Paste</button><button class="btn small" id="x-scan">${icon('scan')}Scan</button><button class="btn small" id="x-pick">${icon('person')}Contacts</button></div>
+      <div class="err" id="x-err"></div>
+      <div class="hint">Sending to another GlobalBoost wallet? On that phone, open Receive, switch to Inscriptions and copy the vault address.</div></div>
     <label class="lbl">Network fee</label>
     ${feeSeg('xfee', fee)}
     <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="x-next">Review</button></div>`,
   (box, close) => {
     const inp = $('#x-to', box), err = $('#x-err', box);
-    inp.addEventListener('input', () => { err.textContent = ''; });
-    $('#x-paste', box).addEventListener('click', async () => { try { inp.value = (await navigator.clipboard.readText()).trim(); } catch { toast('Nothing to paste'); } });
+    const set = (t) => { const p = parsePayment(t); if (p) inp.value = p.address; err.textContent = ''; who(); };
+    const who = () => { const c = contactFor(inp.value.trim()); $('#x-who', box).innerHTML = c ? `${icon('person')}${esc(c.name)}` : ''; };
+    inp.addEventListener('input', () => { err.textContent = ''; who(); });
+    $('#x-paste', box).addEventListener('click', async () => { try { set(await navigator.clipboard.readText()); } catch { toast('Nothing to paste'); } });
+    $('#x-scan', box).addEventListener('click', async () => { const t = await scanQr(); if (t) set(t); });
+    $('#x-pick', box).addEventListener('click', async () => {
+      const list = await loadContacts();
+      if (!list.length) { toast('No contacts yet'); return; }
+      const holder = document.createElement('div'); holder.className = 'list contacts pickinline';
+      holder.innerHTML = list.map(contactRow).join('');
+      $('#x-pick', box).closest('.field').appendChild(holder);
+      $$('[data-c]', holder).forEach((b) => b.addEventListener('click', () => { set(b.dataset.c); holder.remove(); }));
+    });
     $$('[data-xfee]', box).forEach((b) => b.addEventListener('click', () => { fee = b.dataset.xfee; $$('[data-xfee]', box).forEach((y) => y.setAttribute('aria-pressed', String(y === b))); }));
     $('[data-x]', box).addEventListener('click', () => close(null));
     $('#x-next', box).addEventListener('click', async (ev) => {
-      const v = inp.value.trim();
-      if (!/^gb1p[02-9ac-hj-np-z]{58}$/.test(v)) { err.textContent = 'Enter a Taproot address that starts with gb1p. Only send inscriptions to wallets that support them.'; return; }
-      ev.currentTarget.disabled = true;
-      try { const p = await invoke('preview_send_inscription', { request: { id, to: v, feeRate: S.fees?.[fee] || { economy: 1, normal: 2, fast: 3 }[fee] } }); close({ to: v, p }); }
-      catch (e2) { err.textContent = msg(e2); ev.currentTarget.disabled = false; }
+      const v = parsePayment(inp.value)?.address || '';
+      if (!v) { err.textContent = 'Enter the address to send to.'; return; }
+      const btn = ev.currentTarget; btn.disabled = true;
+      try { const p = await invoke('preview_send_inscription', { request: request(v, S.fees?.[fee] || { economy: 1, normal: 2, fast: 3 }[fee]) }); close({ to: v, p }); }
+      catch (e2) { err.textContent = msg(e2); btn.disabled = false; }
     });
   });
   if (!to) return;
   const feeRate = S.fees?.[fee] || { economy: 1, normal: 2, fast: 3 }[fee];
-  const ok = await sheet(`<div class="who"><div class="ismall">${thumbHtml(insThumbs.get(id), num(d.number))}</div><h2 style="margin:0">Transfer ${esc(num(d.number) || 'this inscription')}?</h2></div>
-    <dl class="kv"><dt>To</dt><dd class="chunks">${chunks(to.p.to)}</dd>
+  const named = contactFor(to.to), also = to.p.alsoMoves || [];
+  const ok = await sheet(`${thumbs}<h2>Transfer ${esc(what)}${named ? ` to ${esc(named.name)}` : ''}?</h2>
+    <dl class="kv"><dt>To</dt><dd class="chunks">${named ? `<b class="cname">${esc(named.name)}</b><br>` : ''}${chunks(to.p.to)}</dd>
       <dt>Network fee</dt><dd>${esc(bsty(to.p.fee))} BSTY</dd></dl>
-    <div class="note warn">Check the address. A transfer can\u2019t be undone: the inscription and the ${esc(bsty(to.p.postage))} BSTY it carries go to whoever holds that address.</div>
+    ${also.length ? `<div class="note warn"><b>${also.length === 1 ? 'One more inscription moves too.' : `${also.length} more inscriptions move too.`}</b> ${also.length === 1 ? 'It shares' : 'They share'} an output with what you picked, and an output always moves whole: ${also.slice(0, 4).map((x) => esc(num(insDetails.get(x)?.number) || short(x, 4))).join(', ')}${also.length > 4 ? '…' : ''}</div>` : ''}
+    ${!to.p.taproot ? '<div class="note warn"><b>This isn\u2019t a gb1p address.</b> Some wallets don\u2019t show inscriptions sent to other address types. Send only if you know this wallet supports inscriptions.</div>' : ''}
+    <div class="note warn">Check the address. A transfer can\u2019t be undone: ${one && !also.length ? 'the inscription and the' : 'the inscriptions and the'} ${esc(bsty(to.p.postage))} BSTY ${one && !also.length ? 'it carries go' : 'they carry go'} to whoever holds that address.</div>
     <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="x-go">Transfer</button></div>`,
   (box, close) => { pixelate(box); $('[data-x]', box).addEventListener('click', () => close(false)); $('#x-go', box).addEventListener('click', () => close(true)); });
   if (!ok) return;
   showTabs(false); app.innerHTML = working('Signing and sending…');
   try {
-    const r = await invoke('send_inscription', { request: { id, to: to.to, feeRate } });
-    insSending.set(id, r.txid);
+    const r = await invoke('send_inscription', { request: request(to.to, feeRate) });
+    [...ids, ...also].forEach((x) => insSending.set(x, r.txid));
+    gal.select = false; gal.picked.clear();
     S.tab = 'ins-done'; // keep this screen while the refresh runs
     showTabs(true);
-    app.innerHTML = doneScreen({ title: 'Transferred', text: 'The inscription leaves this wallet with the next block, usually in about 10 minutes.',
+    app.innerHTML = doneScreen({ title: 'Transferred', text: `${one && !also.length ? 'The inscription leaves' : 'The inscriptions leave'} this wallet with the next block, usually in about 10 minutes.`,
       rows: `<dt>Network fee</dt><dd>${esc(bsty(r.fee))} BSTY</dd><dt>Transaction</dt><dd class="mono small">${esc(short(r.txid, 10))}</dd>`,
       buttons: `<div class="row"><button class="btn grow" id="d-open">${icon('ext')}Explorer</button><button class="btn primary grow" id="d-back">Done</button></div>` });
     $('#d-open').addEventListener('click', () => openUrl(EXPLORER + r.txid));
@@ -655,7 +764,7 @@ const kb = (n) => (n < 1000 ? `${n} bytes` : `${(n / 1000).toFixed(n < 10000 ? 1
 function inscribeView() {
   const tb = new TextEncoder().encode(ins.text).length;
   app.innerHTML = `${top('Inscribe', { back: 'n-back' })}
-    <p class="lead">Put a file or some text on the BSTY blockchain for good. It comes to this wallet and appears in your gallery after the next block.</p>
+    <p class="lead">Put a file or some text on the BSTY blockchain for good. It goes straight to your vault and appears in your gallery after the next block.</p>
     <div class="seg thin" role="group" aria-label="What to inscribe"><button type="button" data-src="file" aria-pressed="${ins.source === 'file'}">File</button><button type="button" data-src="text" aria-pressed="${ins.source === 'text'}">Text</button></div>
     <div style="margin-top:18px">${ins.source === 'file' ? `
       <input type="file" id="n-file" hidden accept="image/*,text/*,audio/*,video/*,application/json,application/pdf,.glb,.stl,.md">
@@ -820,6 +929,50 @@ function settings() {
     try { await invoke('delete_wallet', { password: pw }); S.data = null; S.contacts = []; toast('Wallet removed'); boot(); } catch (e) { toast(msg(e)); }
   });
 }
+
+// ------------------------------------------------------------------ inscription vault
+
+// "move": inscriptions in the payment wallet → vault. "sweep": plain BSTY in the vault → wallet.
+async function vaultAction(kind) {
+  if (!S.fees) { try { S.fees = await invoke('fees'); } catch { /* defaults */ } }
+  const feeRate = S.fees?.normal || 2;
+  let p;
+  try { p = await invoke('preview_vault', { request: { kind, feeRate } }); }
+  catch (e) {
+    if (code(e) === 'LOCKED') return lockScreen();
+    toast(code(e) === 'FUNDS' && kind === 'move' ? 'You need a little BSTY in your wallet to pay the network fee.' : msg(e));
+    return;
+  }
+  const ok = await sheet(kind === 'move'
+    ? `<div class="who"><span class="avatar big vaulty" aria-hidden="true">${icon('vault')}</span><h2 style="margin:0">Move ${p.inscriptions === 1 ? 'your inscription' : `${p.inscriptions} inscriptions`} to the vault?</h2></div>
+      <p class="muted">They\u2019re in your payment wallet now. In the vault, a payment or a fee can never spend them. Each one keeps its postage, and the network fee is paid from your BSTY.</p>
+      <dl class="kv"><dt>Moving</dt><dd>${p.inscriptions === 1 ? 'One inscription' : `${p.inscriptions} inscriptions`}${p.outputs !== p.inscriptions ? `, on ${p.outputs} outputs` : ''}</dd><dt>Network fee</dt><dd>${esc(bsty(p.fee))} BSTY</dd></dl>`
+    : `<h2>Move ${esc(bsty(p.amount + p.fee))} BSTY to your wallet?</h2>
+      <p class="muted">This BSTY was sent to your inscription vault, so you can\u2019t spend it yet. Moving it puts it with the rest of your BSTY. Your inscriptions stay in the vault.</p>
+      <dl class="kv"><dt>You get</dt><dd class="tot">${esc(bsty(p.amount))} BSTY</dd><dt>Network fee</dt><dd>${esc(bsty(p.fee))} BSTY</dd></dl>`,
+  (box, close) => {
+    box.insertAdjacentHTML('beforeend', `<div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="v-go">${kind === 'move' ? 'Move to vault' : 'Move to wallet'}</button></div>`);
+    $('[data-x]', box).addEventListener('click', () => close(false)); $('#v-go', box).addEventListener('click', () => close(true));
+  });
+  if (!ok) return;
+  const back = S.tab;
+  showTabs(false); app.innerHTML = working(kind === 'move' ? 'Moving your inscriptions into the vault…' : 'Moving BSTY to your wallet…');
+  try {
+    const r = await invoke('vault_move', { request: { kind, feeRate } });
+    S.tab = 'vault-done'; showTabs(true);
+    app.innerHTML = doneScreen({ title: kind === 'move' ? 'On the way to the vault' : 'Moved to your wallet',
+      text: kind === 'move' ? 'Your inscriptions arrive in the vault with the next block, usually in about 10 minutes.' : 'It\u2019s spendable after the next block, usually in about 10 minutes.',
+      rows: `<dt>Network fee</dt><dd>${esc(bsty(r.fee))} BSTY</dd><dt>Transaction</dt><dd class="mono small">${esc(short(r.txid, 10))}</dd>`,
+      buttons: `<button class="btn primary block" id="d-back">Done</button>` });
+    $('#d-back').addEventListener('click', () => go(back === 'inscriptions' ? 'inscriptions' : 'home'));
+    refresh();
+  } catch (e) {
+    showTabs(true);
+    if (code(e) === 'LOCKED') return lockScreen();
+    go(back === 'inscriptions' ? 'inscriptions' : 'home'); toast(msg(e));
+  }
+}
+const strayNote = (n) => `<div class="note warn vaultnote"><b>${n === 1 ? 'One inscription isn\u2019t' : `${n} inscriptions aren\u2019t`} in your vault.</b> ${n === 1 ? 'It\u2019s' : 'They\u2019re'} in your payment wallet, where you could lose ${n === 1 ? 'it' : 'them'} by mistake. Move ${n === 1 ? 'it' : 'them'} to the vault so ${n === 1 ? 'it\u2019s' : 'they\u2019re'} never spent.<br><button class="btn small primary" data-vault="move">${icon('vault')}Move to vault</button></div>`;
 
 // ------------------------------------------------------------------ contacts
 
