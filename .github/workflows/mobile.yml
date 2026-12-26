@@ -92,6 +92,7 @@ jobs:
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           npm install --no-audit --no-fund
           npx tauri android init --ci
+          cat android/proguard-extra.pro >> src-tauri/gen/android/app/proguard-rules.pro  # keep ML Kit + CameraX for the QR scanner
           npx tauri icon src-tauri/icons/icon.png
       - name: Build the APK (arm64 + armv7)
         working-directory: mobile/app

@@ -64,6 +64,10 @@ for name, args in [("full-screen (as the app scans)", {"windowed": False, "forma
         try:
             print("  scan state:", evaluate(ws, "window.__scan"), flush=True)
             print("  cancel:", evaluate(ws, "window.__TAURI_INTERNALS__.invoke('plugin:barcode-scanner|cancel').then(() => 'ok', e => 'ERR ' + e)"), flush=True)
+            time.sleep(2)
+            print("  scan result after cancel:", evaluate(ws, "window.__scan"), flush=True)
+            results[name]["alive_after_cancel"] = alive()
+            print("  app alive after cancel:", results[name]["alive_after_cancel"], flush=True)
         except Exception as e:
             print("  CDP lost:", e, flush=True)
     else:
@@ -76,4 +80,6 @@ crash = [i for i, l in enumerate(lines) if "FATAL EXCEPTION" in l or "Fatal sign
 for i in crash:
     print("\n".join(lines[max(0, i - 2):i + 60]))
 json.dump(results, open(os.path.join(OUT, "results.json"), "w"), indent=2)
-print("RESULT:", "CRASHED" if crash or not all(r["alive_after_8s"] for r in results.values()) else "NO CRASH")
+crashed = bool(crash) or not all(r["alive_after_8s"] for r in results.values())
+print("RESULT:", "CRASHED" if crashed else "NO CRASH")
+sys.exit(1 if crashed else 0)

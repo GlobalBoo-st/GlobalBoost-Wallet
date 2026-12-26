@@ -5,7 +5,7 @@ name: android-scan
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/android-scan.yml", "mobile/app/tests/android_scan.py"]
+    paths: [".github/workflows/android-scan.yml", "mobile/app/tests/android_scan.py", "mobile/app/android/**", "mobile/app/src-tauri/**"]
   workflow_dispatch:
 
 jobs:
@@ -32,6 +32,7 @@ jobs:
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           npm install --no-audit --no-fund
           npx tauri android init --ci
+          cat android/proguard-extra.pro >> src-tauri/gen/android/app/proguard-rules.pro  # keep ML Kit + CameraX for the QR scanner
           npx tauri icon src-tauri/icons/icon.png
       - name: Build the release APK for the emulator (x86_64, WebView debugging on)
         working-directory: mobile/app
