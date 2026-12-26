@@ -5,6 +5,10 @@
 //!   … send <address> <amount BSTY|max> <sat/vB>
 //!   … send-inscription <inscription id> <address> <sat/vB>
 //!   … inscribe <file> <content type> <sat/vB> <reveal index>
+//!   … address vault                     (the inscription vault address)
+//!   … move-to-vault <sat/vB>            (inscriptions in the payment wallet → vault)
+//!   … vault-sweep <sat/vB>              (plain BSTY in the vault → payment wallet)
+//!   … send-inscriptions <address> <sat/vB> <id> [id …]
 //!   gbwallet-cli new-words
 
 use bitcoin::Network;
@@ -37,7 +41,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let api = Api::new(server);
     match cmd.as_str() {
         "address" => {
-            let chain = if rest.first().map(String::as_str) == Some("change") { Chain::Change } else { Chain::Receive };
+            let chain = match rest.first().map(String::as_str) {
+                Some("change") => Chain::Change,
+                Some("vault") => Chain::Vault,
+                _ => Chain::Receive,
+            };
             let index = rest.get(1).map(|s| s.parse()).transpose()?.unwrap_or(0);
             println!("{}", wallet.address(chain, index)?);
         }
@@ -47,9 +55,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "{}",
                 json!({
                     "spendable": st.balance.spendable, "pending": st.balance.pending, "inAssets": st.balance.in_assets,
+                    "inVault": st.balance.in_vault, "strayAssets": st.balance.stray_assets,
                     "utxos": st.utxos.len(), "history": st.history.len(),
-                    "usedReceive": st.used_receive, "usedChange": st.used_change,
+                    "usedReceive": st.used_receive, "usedChange": st.used_change, "usedVault": st.used_vault,
                     "inscriptions": st.utxos.iter().filter_map(|u| u.inscriptions.clone()).flatten().collect::<Vec<_>>(),
+                    "vaultInscriptions": st.utxos.iter().filter(|u| u.vault).filter_map(|u| u.inscriptions.clone()).flatten().collect::<Vec<_>>(),
                 })
             );
         }
@@ -73,6 +83,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("that inscription isn't in this wallet")?
                 .clone();
             let (inputs, outputs, fee) = wallet.plan_send_inscription(&st, &utxo.outpoint(), to, fee.parse()?)?;
+            let (txid, hex) = wallet.sign_inputs(&st, &inputs, outputs)?;
+            api.broadcast(&hex)?;
+            println!("{}", json!({ "txid": txid, "fee": fee }));
+        }
+        "move-to-vault" | "vault-sweep" => {
+            let [fee] = rest else { return Err(format!("{cmd} <sat/vB>").into()) };
+            let st = wallet.sync(&api)?;
+            let (inputs, outputs, fee) = if cmd == "move-to-vault" {
+                wallet.plan_move_to_vault(&st, fee.parse()?)?
+            } else {
+                wallet.plan_vault_sweep(&st, fee.parse()?)?
+            };
+            let n = inputs.len();
+            let (txid, hex) = wallet.sign_inputs(&st, &inputs, outputs)?;
+            api.broadcast(&hex)?;
+            println!("{}", json!({ "txid": txid, "fee": fee, "inputs": n }));
+        }
+        "send-inscriptions" => {
+            let [to, fee, ids @ ..] = rest else { return Err("send-inscriptions <address> <sat/vB> <id> [id …]".into()) };
+            let st = wallet.sync(&api)?;
+            let mut ops = Vec::new();
+            for id in ids {
+                let u = st
+                    .utxos
+                    .iter()
+                    .find(|u| u.inscriptions.as_ref().map_or(false, |v| v.contains(id)))
+                    .ok_or_else(|| format!("{id} isn't in this wallet"))?;
+                ops.push(u.outpoint());
+            }
+            let (inputs, outputs, fee) = wallet.plan_send_inscriptions(&st, &ops, to, fee.parse()?)?;
             let (txid, hex) = wallet.sign_inputs(&st, &inputs, outputs)?;
             api.broadcast(&hex)?;
             println!("{}", json!({ "txid": txid, "fee": fee }));

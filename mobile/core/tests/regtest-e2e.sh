@@ -77,8 +77,10 @@ wait_all
 step "phone wallet addresses (BIP86, gbrt1p…)"
 A1=$(w1 address); A1B=$(w1 address receive 1)
 W2=$("$CLI" new-words); A2=$(w2 address)
-echo "W1 $A1"; echo "W2 $A2"
-[[ "$A1" == gbrt1p* && "$A2" == gbrt1p* ]] || fail "not taproot regtest addresses"
+V1=$(w1 address vault); V2=$(w2 address vault)
+echo "W1 $A1 (vault $V1)"; echo "W2 $A2 (vault $V2)"
+[[ "$A1" == gbrt1p* && "$A2" == gbrt1p* && "$V1" == gbrt1p* ]] || fail "not taproot regtest addresses"
+[ "$V1" != "$A1" ] && [ "$V1" != "$A1B" ] || fail "the vault address must be separate from payment addresses"
 
 step "fund W1 by mining to it"
 WALLET_PATH=wallet/miner rpc generatetoaddress 3 "\"$A1\"" >/dev/null
@@ -104,26 +106,34 @@ echo "gm from the phone wallet test" > "$WORK/gm.txt"
 ID=$(ordw inscribe --fee-rate 2 --file "$WORK/gm.txt" --destination "$A1B" | jq -r '.inscriptions[0].id')
 mine 1
 w1 sync | tee "$WORK/s1c.json"
-jq -e --arg id "$ID" '(.inscriptions | index($id)) != null and .inAssets >= 10000' "$WORK/s1c.json" >/dev/null \
-  || fail "W1 doesn't see inscription $ID"
+jq -e --arg id "$ID" '(.inscriptions | index($id)) != null and .inAssets >= 10000 and .strayAssets == 1 and (.vaultInscriptions | index($id)) == null' "$WORK/s1c.json" >/dev/null \
+  || fail "W1 doesn't see inscription $ID as outside the vault"
 
-step "W1 sends everything spendable: the inscription must stay"
+step "W1 moves the inscription into its vault (fees from the payment wallet)"
+w1 move-to-vault 2 | tee "$WORK/move.json"
+mine 1
+w1 sync | tee "$WORK/s1v.json"
+jq -e --arg id "$ID" '(.vaultInscriptions | index($id)) != null and .strayAssets == 0' "$WORK/s1v.json" >/dev/null || fail "the inscription didn't land in the vault"
+curl -fsS -H 'Accept: application/json' "http://127.0.0.1:$ORD_PORT/inscription/$ID" | jq -e --arg a "$V1" '.address == $a' >/dev/null \
+  || fail "the indexer doesn't show the inscription at the vault address"
+
+step "W1 sends everything spendable: the vault and its inscription must stay"
 w1 send "$A2" max 2 | tee "$WORK/sendmax.json"
 mine 1
 w1 sync | tee "$WORK/s1d.json"
-jq -e --arg id "$ID" '(.inscriptions | index($id)) != null and .spendable == 0' "$WORK/s1d.json" >/dev/null \
+jq -e --arg id "$ID" '(.vaultInscriptions | index($id)) != null and .spendable == 0' "$WORK/s1d.json" >/dev/null \
   || fail "sending max spent the inscription (or left BSTY behind)"
 
-step "W1 transfers the inscription to W2 (fees paid by W1, so fund it a little)"
+step "W1 transfers the inscription from its vault to W2's vault (fees paid by W1, so fund it a little)"
 w2 send "$A1" 0.5 2 >/dev/null
 mine 1
-w1 send-inscription "$ID" "$A2" 2 | tee "$WORK/sendins.json"
+w1 send-inscription "$ID" "$V2" 2 | tee "$WORK/sendins.json"
 mine 1
 w2 sync | tee "$WORK/s2b.json"
-jq -e --arg id "$ID" '(.inscriptions | index($id)) != null' "$WORK/s2b.json" >/dev/null || fail "W2 didn't receive the inscription"
+jq -e --arg id "$ID" '(.vaultInscriptions | index($id)) != null' "$WORK/s2b.json" >/dev/null || fail "W2 didn't receive the inscription in its vault"
 w1 sync | jq -e --arg id "$ID" '(.inscriptions | index($id)) == null' >/dev/null || fail "W1 still holds the inscription"
-curl -fsS -H 'Accept: application/json' "http://127.0.0.1:$ORD_PORT/inscription/$ID" | jq -e --arg a "$A2" '.address == $a' >/dev/null \
-  || fail "the indexer doesn't show the inscription at W2"
+curl -fsS -H 'Accept: application/json' "http://127.0.0.1:$ORD_PORT/inscription/$ID" | jq -e --arg a "$V2" '.address == $a' >/dev/null \
+  || fail "the indexer doesn't show the inscription at W2's vault"
 
 step "W2 inscribes from the phone wallet core (commit + reveal signed on the device)"
 printf '{"p":"brc-20","op":"deploy","tick":"phon","max":"21000","lim":"1000"}' > "$WORK/deploy.txt"
@@ -131,15 +141,37 @@ w2 inscribe "$WORK/deploy.txt" "text/plain;charset=utf-8" 2 0 | tee "$WORK/ins.j
 PID=$(jq -r .id "$WORK/ins.json"); PDEST=$(jq -r .destination "$WORK/ins.json")
 mine 1
 curl -fsS -H 'Accept: application/json' "http://127.0.0.1:$ORD_PORT/inscription/$PID" | tee "$WORK/pins.json" | jq -c '{id, number, content_type, address}'
+[ "$PDEST" = "$V2" ] || fail "new inscriptions must go to the vault ($PDEST)"
 jq -e --arg a "$PDEST" '.address == $a' "$WORK/pins.json" >/dev/null || fail "the phone's inscription isn't at its destination"
 curl -fsS "http://127.0.0.1:$ORD_PORT/content/$PID" | grep -q '"tick":"phon"' || fail "inscription content doesn't match"
 curl -fsS -H 'Accept: application/json' "http://127.0.0.1:$ORD_PORT/brc20/ticker/phon" | jq -e '.tick == "phon"' >/dev/null || fail "BRC-20 deploy from the phone not indexed"
-w2 sync | jq -e --arg id "$PID" '(.inscriptions | index($id)) != null' >/dev/null || fail "W2 doesn't see its own new inscription"
+w2 sync | jq -e --arg id "$PID" '(.vaultInscriptions | index($id)) != null' >/dev/null || fail "W2 doesn't see its own new inscription in the vault"
 echo "an image too (1,200 bytes, three body pushes)"
 head -c 1200 /dev/urandom > "$WORK/img.bin"; printf '\x89PNG' | dd of="$WORK/img.bin" conv=notrunc 2>/dev/null
 w2 inscribe "$WORK/img.bin" image/png 2 1 | tee "$WORK/ins2.json"
 mine 1
 curl -fsS -H 'Accept: application/json' "http://127.0.0.1:$ORD_PORT/inscription/$(jq -r .id "$WORK/ins2.json")" | jq -e '.content_length == 1200 and .content_type == "image/png"' >/dev/null \
   || fail "the image inscription isn't indexed correctly"
+IMG=$(jq -r .id "$WORK/ins2.json")
 
-printf '\nPASS: light wallet end to end (receive, send, send max keeps inscriptions, inscription transfer, inscribing)\n'
+step "W2 sends two inscriptions to W1's vault in one transaction"
+w2 send-inscriptions "$V1" 2 "$PID" "$IMG" | tee "$WORK/batch.json"
+mine 1
+w1 sync | tee "$WORK/s1e.json"
+jq -e --arg a "$PID" --arg b "$IMG" '(.vaultInscriptions | index($a)) != null and (.vaultInscriptions | index($b)) != null' "$WORK/s1e.json" >/dev/null \
+  || fail "the batch transfer didn't deliver both inscriptions"
+[ "$(curl -fsS "$SERVER/api/wallet/tx/$(jq -r .txid "$WORK/batch.json")" | jq -r .confirmations)" -ge 1 ] || fail "batch transaction not confirmed"
+
+step "BSTY sent to W1's vault by mistake is moved back to the payment wallet"
+w2 send "$V1" 0.3 2 >/dev/null
+mine 1
+w1 sync | tee "$WORK/s1f.json"
+jq -e '.inVault == 30000000' "$WORK/s1f.json" >/dev/null || fail "plain BSTY in the vault not reported"
+before=$(jq -r .spendable "$WORK/s1f.json")
+w1 vault-sweep 2 | tee "$WORK/sweep.json"
+mine 1
+w1 sync | tee "$WORK/s1g.json"
+jq -e --argjson b "$before" '.inVault == 0 and .spendable > $b and (.vaultInscriptions | length) == 2' "$WORK/s1g.json" >/dev/null \
+  || fail "vault sweep didn't move only the plain BSTY"
+
+printf '\nPASS: light wallet end to end (receive, send, inscription vault, send max keeps inscriptions, transfers, batch transfer, vault sweep, inscribing)\n'

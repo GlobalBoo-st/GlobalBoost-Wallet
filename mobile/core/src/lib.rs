@@ -102,11 +102,13 @@ pub fn check_mnemonic(words: &str) -> Result<String> {
     Ok(m.to_string())
 }
 
-/// 0 = receive, 1 = change.
+/// 0 = receive, 1 = change (payment account m/86'/c'/0'). Vault = the separate
+/// inscription account m/86'/c'/1', receive branch 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Chain {
     Receive = 0,
     Change = 1,
+    Vault = 2,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -119,6 +121,9 @@ pub struct Utxo {
     /// None = unknown (unconfirmed, not yet indexed).
     pub inscriptions: Option<Vec<String>>,
     pub has_runes: Option<bool>,
+    /// Held in the inscription vault (never used to pay for anything).
+    #[serde(default)]
+    pub vault: bool,
 }
 
 impl Utxo {
@@ -138,6 +143,13 @@ pub struct Balance {
     pub pending: u64,
     /// BSTY sitting in outputs that hold inscriptions or runes (never spent as fees).
     pub in_assets: u64,
+    /// Plain BSTY that landed in the inscription vault (move it back to spend it).
+    #[serde(default)]
+    pub in_vault: u64,
+    /// Outputs holding inscriptions or runes that are still in the payment wallet
+    /// (they should be moved to the vault).
+    #[serde(default)]
+    pub stray_assets: u32,
 }
 
 /// Everything learned from one sync; the app caches it for offline display.
@@ -149,6 +161,8 @@ pub struct State {
     /// Highest used index on each chain (None = unused chain).
     pub used_receive: Option<u32>,
     pub used_change: Option<u32>,
+    #[serde(default)]
+    pub used_vault: Option<u32>,
     pub tip: u64,
     pub history_from: u64,
     pub synced_at: u64,
@@ -158,6 +172,9 @@ pub struct Wallet {
     secp: Secp256k1<All>,
     network: Network,
     account: Xpriv,
+    /// The inscription vault: a separate account, so its outputs can never be
+    /// picked to pay for a BSTY payment or a fee.
+    vault: Xpriv,
 }
 
 impl Wallet {
@@ -172,7 +189,9 @@ impl Wallet {
         let coin = if network == Network::Bitcoin { 0 } else { 1 };
         let path = DerivationPath::from_str(&format!("m/86'/{coin}'/0'")).map_err(|e| Error::Internal(e.to_string()))?;
         let account = master.derive_priv(&secp, &path).map_err(|e| Error::Internal(e.to_string()))?;
-        Ok(Self { secp, network, account })
+        let vpath = DerivationPath::from_str(&format!("m/86'/{coin}'/1'")).map_err(|e| Error::Internal(e.to_string()))?;
+        let vault = master.derive_priv(&secp, &vpath).map_err(|e| Error::Internal(e.to_string()))?;
+        Ok(Self { secp, network, account, vault })
     }
 
     pub fn network(&self) -> Network {
@@ -188,11 +207,15 @@ impl Wallet {
     }
 
     fn keypair(&self, chain: Chain, index: u32) -> Result<Keypair> {
+        let (root, branch) = match chain {
+            Chain::Vault => (&self.vault, 0),
+            c => (&self.account, c as u32),
+        };
         let path = [
-            ChildNumber::from_normal_idx(chain as u32).map_err(|e| Error::Internal(e.to_string()))?,
+            ChildNumber::from_normal_idx(branch).map_err(|e| Error::Internal(e.to_string()))?,
             ChildNumber::from_normal_idx(index).map_err(|e| Error::Internal(e.to_string()))?,
         ];
-        let child = self.account.derive_priv(&self.secp, &path).map_err(|e| Error::Internal(e.to_string()))?;
+        let child = root.derive_priv(&self.secp, &path).map_err(|e| Error::Internal(e.to_string()))?;
         Ok(Keypair::from_secret_key(&self.secp, &child.private_key))
     }
 
@@ -200,6 +223,11 @@ impl Wallet {
         let kp = self.keypair(chain, index)?;
         let (xonly, _) = UntweakedPublicKey::from_keypair(&kp);
         Ok(Address::p2tr(&self.secp, xonly, None, KnownHrp::from(self.network)))
+    }
+
+    /// The vault address that receives inscriptions, BRC-20 and runes (always the first one).
+    pub fn vault_address(&self) -> Result<Address> {
+        self.address(Chain::Vault, 0)
     }
 
     /// Parse and check an address for this network.
@@ -218,7 +246,7 @@ impl Wallet {
     pub fn sync(&self, api: &Api) -> Result<State> {
         let info = api.info()?;
         let mut used = BTreeMap::new();
-        for chain in [Chain::Receive, Chain::Change] {
+        for chain in [Chain::Receive, Chain::Change, Chain::Vault] {
             let mut from = 0u32;
             let mut last: Option<u32> = None;
             loop {
@@ -242,9 +270,12 @@ impl Wallet {
         }
         let used_receive = used[&Chain::Receive];
         let used_change = used[&Chain::Change];
+        let used_vault = used[&Chain::Vault];
         let mut all = self.addresses(Chain::Receive, 0, used_receive.map_or(0, |u| u + 1) + GAP)?;
         all.extend(self.addresses(Chain::Change, 0, used_change.map_or(0, |u| u + 1) + GAP)?);
+        all.extend(self.addresses(Chain::Vault, 0, used_vault.map_or(0, |u| u + 1) + GAP)?);
         let change: BTreeSet<String> = all.iter().filter(|a| a.1 == Chain::Change).map(|a| a.0.clone()).collect();
+        let vault: BTreeSet<String> = all.iter().filter(|a| a.1 == Chain::Vault).map(|a| a.0.clone()).collect();
         let list: Vec<String> = all.iter().map(|a| a.0.clone()).collect();
 
         let mut utxos = Vec::new();
@@ -259,6 +290,7 @@ impl Wallet {
                     confirmations: u.confirmations,
                     has_runes: u.runes.as_ref().map(|r| r.as_object().map_or(false, |o| !o.is_empty())),
                     inscriptions: u.inscriptions,
+                    vault: vault.contains(&u.address),
                 });
             }
             for t in api.history(chunk, 500)?.txs {
@@ -283,6 +315,16 @@ impl Wallet {
         for u in &utxos {
             if u.holds_assets() {
                 balance.in_assets += u.value;
+                if !u.vault && u.confirmations > 0 {
+                    balance.stray_assets += 1;
+                }
+            } else if u.vault {
+                // not yet indexed (e.g. a new inscription on its way): keep it with the assets
+                if u.inscriptions.is_some() {
+                    balance.in_vault += u.value;
+                } else {
+                    balance.in_assets += u.value;
+                }
             } else if spendable(u, &change) {
                 balance.spendable += u.value;
             } else {
@@ -295,6 +337,7 @@ impl Wallet {
             balance,
             used_receive,
             used_change,
+            used_vault,
             tip: info.tip,
             history_from: info.history_from,
             synced_at: std::time::SystemTime::now()
@@ -302,6 +345,15 @@ impl Wallet {
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
         })
+    }
+
+    /// Outputs that may pay for things: payment-account BSTY only, never the vault,
+    /// never anything holding inscriptions or runes, and never unknown unconfirmed outputs.
+    fn fee_coins<'a>(&self, state: &'a State) -> Result<Vec<&'a Utxo>> {
+        let change = self.change_set(state)?;
+        let mut coins: Vec<&Utxo> = state.utxos.iter().filter(|u| !u.vault && !u.holds_assets() && spendable(u, &change)).collect();
+        coins.sort_by(|a, b| b.value.cmp(&a.value).then(a.outpoint().cmp(&b.outpoint())));
+        Ok(coins)
     }
 
     pub fn change_set(&self, state: &State) -> Result<BTreeSet<String>> {
@@ -315,9 +367,7 @@ impl Wallet {
         if !(1.0..=1000.0).contains(&fee_rate) {
             return Err(Error::Amount("Choose a fee between 1 and 1000 sat/vB.".into()));
         }
-        let change = self.change_set(state)?;
-        let mut coins: Vec<&Utxo> = state.utxos.iter().filter(|u| !u.holds_assets() && spendable(u, &change)).collect();
-        coins.sort_by(|a, b| b.value.cmp(&a.value).then(a.outpoint().cmp(&b.outpoint())));
+        let coins = self.fee_coins(state)?;
         let available: u64 = coins.iter().map(|u| u.value).sum();
         let dest_len = dest.script_pubkey().len();
         let fee_for = |inputs: usize, with_change: bool| -> u64 {
@@ -430,56 +480,114 @@ impl Wallet {
     }
 
     /// Send one inscription (the whole output that holds it) to `to`, paying the fee
-    /// from other spendable BSTY. The inscription's output goes first, so it lands on
-    /// the recipient's first output.
+    /// from payment BSTY. The inscription's output goes first, so it lands on the
+    /// recipient's first output.
     pub fn plan_send_inscription(&self, state: &State, outpoint: &str, to: &str, fee_rate: f64) -> Result<(Vec<Utxo>, Vec<TxOut>, u64)> {
+        self.plan_send_inscriptions(state, &[outpoint.to_string()], to, fee_rate)
+    }
+
+    /// Send several inscription outputs to `to` in one transaction. Each output keeps
+    /// its own value (one output per inscription output, in the order given), and the
+    /// fee comes from payment BSTY.
+    pub fn plan_send_inscriptions(&self, state: &State, outpoints: &[String], to: &str, fee_rate: f64) -> Result<(Vec<Utxo>, Vec<TxOut>, u64)> {
         let dest = self.parse_address(to)?;
-        if !(1.0..=1000.0).contains(&fee_rate) {
-            return Err(Error::Amount("Choose a fee between 1 and 1000 sat/vB.".into()));
+        check_fee(fee_rate)?;
+        if outpoints.is_empty() {
+            return Err(Error::Amount("Choose at least one inscription to send.".into()));
         }
-        let asset = state
+        if outpoints.len() > 100 {
+            return Err(Error::Amount("Send at most 100 inscriptions at a time.".into()));
+        }
+        let mut assets: Vec<Utxo> = Vec::new();
+        for op in outpoints {
+            if assets.iter().any(|a| &a.outpoint() == op) {
+                continue; // two inscriptions on the same output: it moves once
+            }
+            let a = state
+                .utxos
+                .iter()
+                .find(|u| &u.outpoint() == op)
+                .ok_or_else(|| Error::Internal("That inscription isn't in this wallet any more.".into()))?;
+            if a.confirmations == 0 {
+                return Err(Error::Amount("Wait for the inscription to confirm before sending it.".into()));
+            }
+            assets.push(a.clone());
+        }
+        self.plan_moving(state, assets, &dest, fee_rate)
+    }
+
+    /// Move every inscription or rune output that is still in the payment wallet into
+    /// the vault (one vault output per moved output, same value), fees from payment BSTY.
+    pub fn plan_move_to_vault(&self, state: &State, fee_rate: f64) -> Result<(Vec<Utxo>, Vec<TxOut>, u64)> {
+        check_fee(fee_rate)?;
+        let mut assets: Vec<Utxo> = state.utxos.iter().filter(|u| !u.vault && u.holds_assets() && u.confirmations > 0).cloned().collect();
+        if assets.is_empty() {
+            return Err(Error::Amount("There are no inscriptions to move: they're all in your vault already.".into()));
+        }
+        // Runes not assigned by a runestone go to the first output, so put rune
+        // outputs first: their runes then stay on a vault output that held runes.
+        assets.sort_by_key(|u| (u.has_runes != Some(true), u.outpoint()));
+        assets.truncate(100);
+        let vault = self.vault_address()?;
+        self.plan_moving(state, assets, &vault, fee_rate)
+    }
+
+    /// Move plain BSTY that landed in the vault back to the payment wallet. Only
+    /// confirmed, indexed outputs with no inscriptions or runes are moved.
+    pub fn plan_vault_sweep(&self, state: &State, fee_rate: f64) -> Result<(Vec<Utxo>, Vec<TxOut>, u64)> {
+        check_fee(fee_rate)?;
+        let coins: Vec<Utxo> = state
             .utxos
             .iter()
-            .find(|u| u.outpoint() == outpoint)
-            .ok_or_else(|| Error::Internal("That inscription isn't in this wallet any more.".into()))?
-            .clone();
-        if asset.confirmations == 0 {
-            return Err(Error::Amount("Wait for the inscription to confirm before sending it.".into()));
+            .filter(|u| u.vault && u.confirmations > 0 && u.inscriptions.as_ref().map_or(false, |v| v.is_empty()) && u.has_runes != Some(true))
+            .cloned()
+            .collect();
+        let total: u64 = coins.iter().map(|u| u.value).sum();
+        let dest = self.address(Chain::Receive, state.used_receive.map_or(0, |u| u + 1))?;
+        let fee = (vbytes_outputs(coins.len().max(1), &[dest.script_pubkey().len()]) as f64 * fee_rate).ceil() as u64;
+        if coins.is_empty() || total < fee + DUST {
+            return Err(Error::Funds { needed: fee + DUST, available: total });
         }
-        let change = self.change_set(state)?;
-        let mut coins: Vec<&Utxo> = state.utxos.iter().filter(|u| !u.holds_assets() && spendable(u, &change)).collect();
-        coins.sort_by(|a, b| b.value.cmp(&a.value));
-        let dest_len = dest.script_pubkey().len();
-        let vb = |extra_inputs: usize, with_change: bool| tx_vbytes(1 + extra_inputs, dest_len, with_change);
-        let mut inputs = vec![asset.clone()];
+        Ok((coins, vec![TxOut { value: Amount::from_sat(total - fee), script_pubkey: dest.script_pubkey() }], fee))
+    }
+
+    /// Inputs `assets` first, each to its own output at `dest` with the same value, then
+    /// payment BSTY for the fee with change back to the payment wallet.
+    fn plan_moving(&self, state: &State, assets: Vec<Utxo>, dest: &Address, fee_rate: f64) -> Result<(Vec<Utxo>, Vec<TxOut>, u64)> {
+        let coins = self.fee_coins(state)?;
+        let dest_spk = dest.script_pubkey();
+        let change_addr = self.address(Chain::Change, state.used_change.map_or(0, |u| u + 1))?;
+        let lens = |with_change: bool| {
+            let mut v = vec![dest_spk.len(); assets.len()];
+            if with_change {
+                v.push(change_addr.script_pubkey().len());
+            }
+            v
+        };
+        let fee_at = |inputs: usize, with_change: bool| (vbytes_outputs(inputs, &lens(with_change)) as f64 * fee_rate).ceil() as u64;
+        let asset_outputs: Vec<TxOut> = assets.iter().map(|a| TxOut { value: Amount::from_sat(a.value), script_pubkey: dest_spk.clone() }).collect();
+        let mut inputs = assets.clone();
         let mut total = 0u64;
-        let change_index = state.used_change.map_or(0, |u| u + 1);
-        let change_addr = self.address(Chain::Change, change_index)?;
-        for c in coins.iter() {
-            inputs.push((*c).clone());
+        for c in coins {
+            inputs.push(c.clone());
             total += c.value;
-            let fee2 = (vb(inputs.len() - 1, true) as f64 * fee_rate).ceil() as u64;
-            let fee1 = (vb(inputs.len() - 1, false) as f64 * fee_rate).ceil() as u64;
+            let fee2 = fee_at(inputs.len(), true);
             if total >= fee2 + DUST {
-                let outputs = vec![
-                    TxOut { value: Amount::from_sat(asset.value), script_pubkey: dest.script_pubkey() },
-                    TxOut { value: Amount::from_sat(total - fee2), script_pubkey: change_addr.script_pubkey() },
-                ];
+                let mut outputs = asset_outputs.clone();
+                outputs.push(TxOut { value: Amount::from_sat(total - fee2), script_pubkey: change_addr.script_pubkey() });
                 return Ok((inputs, outputs, fee2));
             }
-            if total >= fee1 {
-                let outputs = vec![TxOut { value: Amount::from_sat(asset.value), script_pubkey: dest.script_pubkey() }];
-                return Ok((inputs, outputs, total));
+            if total >= fee_at(inputs.len(), false) {
+                return Ok((inputs, asset_outputs, total));
             }
         }
-        let needed = (vb(1, true) as f64 * fee_rate).ceil() as u64;
-        Err(Error::Funds { needed, available: total })
+        Err(Error::Funds { needed: fee_at(assets.len() + 1, true), available: total })
     }
 
     /// address -> (chain, index) for every address up to the gap on both chains.
     fn key_index(&self, state: &State) -> Result<BTreeMap<String, (Chain, u32)>> {
         let mut m = BTreeMap::new();
-        for (chain, used) in [(Chain::Receive, state.used_receive), (Chain::Change, state.used_change)] {
+        for (chain, used) in [(Chain::Receive, state.used_receive), (Chain::Change, state.used_change), (Chain::Vault, state.used_vault)] {
             let n = used.map_or(0, |u| u + 1) + GAP;
             for (a, c, i) in self.addresses(chain, 0, n)? {
                 m.insert(a, (c, i));
@@ -507,6 +615,20 @@ fn spendable(u: &Utxo, change: &BTreeSet<String>) -> bool {
     } else {
         change.contains(&u.address)
     }
+}
+
+fn check_fee(fee_rate: f64) -> Result<()> {
+    if !(1.0..=1000.0).contains(&fee_rate) {
+        return Err(Error::Amount("Choose a fee between 1 and 1000 sat/vB.".into()));
+    }
+    Ok(())
+}
+
+/// Virtual size of a transaction spending `inputs` P2TR key-path inputs to outputs
+/// with the given script lengths.
+pub fn vbytes_outputs(inputs: usize, script_lens: &[usize]) -> u64 {
+    let wu = 42 + inputs as u64 * 230 + script_lens.iter().map(|l| (9 + *l as u64) * 4).sum::<u64>();
+    wu.div_ceil(4)
 }
 
 /// Virtual size of a transaction spending `inputs` P2TR key-path inputs to one
@@ -593,9 +715,10 @@ mod tests {
                 confirmations,
                 inscriptions,
                 has_runes: Some(false),
+                vault: chain == Chain::Vault,
             })
             .collect();
-        State { utxos, used_receive: Some(0), used_change: Some(0), ..Default::default() }
+        State { utxos, used_receive: Some(0), used_change: Some(0), used_vault: Some(0), ..Default::default() }
     }
 
     #[test]
@@ -645,7 +768,127 @@ mod tests {
     }
 
     #[test]
+    fn vault_is_a_separate_account() {
+        let w = Wallet::from_mnemonic(ABANDON, Network::Bitcoin).unwrap();
+        let v = w.vault_address().unwrap();
+        assert!(v.to_string().starts_with("gb1p"));
+        assert_eq!(v, w.address(Chain::Vault, 0).unwrap());
+        // not any payment address, and not the inscription reveal keys (account 0, branch 2)
+        for i in 0..5 {
+            assert_ne!(v, w.address(Chain::Receive, i).unwrap());
+            assert_ne!(v, w.address(Chain::Change, i).unwrap());
+        }
+        // m/86'/0'/1'/0/0 for "abandon … about" (BIP86 path, account 1)
+        let secp = Secp256k1::new();
+        let m = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, ABANDON).unwrap();
+        let master = Xpriv::new_master(Network::Bitcoin, &m.to_seed("")).unwrap();
+        let k = master.derive_priv(&secp, &DerivationPath::from_str("m/86'/0'/1'/0/0").unwrap()).unwrap();
+        let (x, _) = UntweakedPublicKey::from_keypair(&Keypair::from_secret_key(&secp, &k.private_key));
+        assert_eq!(v, Address::p2tr(&secp, x, None, KnownHrp::from(Network::Bitcoin)));
+    }
+
+    #[test]
+    fn payments_never_spend_the_vault() {
+        let w = Wallet::from_mnemonic(ABANDON, Network::Bitcoin).unwrap();
+        let to = w.address(Chain::Receive, 7).unwrap().to_string();
+        let st = state_with(
+            &w,
+            vec![
+                (900_000_000, 10, Some(vec![]), Chain::Vault), // plain BSTY in the vault: not for payments
+                (50_000, 10, Some(vec!["b".repeat(64) + "i0"]), Chain::Vault),
+                (100_000_000, 10, Some(vec![]), Chain::Receive),
+            ],
+        );
+        match w.plan_send(&st, &to, Some(200_000_000), 2.0) {
+            Err(Error::Funds { available, .. }) => assert_eq!(available, 100_000_000),
+            other => panic!("{other:?}"),
+        }
+        let max = w.plan_send(&st, &to, None, 2.0).unwrap();
+        assert_eq!(max.inputs.len(), 1);
+        assert!(!max.inputs[0].vault);
+        // an inscription commit pays from the payment wallet too
+        let p = w.plan_inscription(&st, "text/plain", b"gm", 2.0, 0).unwrap();
+        assert!(p.commit.inputs.iter().all(|u| !u.vault));
+        assert_eq!(p.destination, w.vault_address().unwrap().to_string());
+    }
+
+    #[test]
+    fn move_to_vault_keeps_each_output_whole() {
+        let w = Wallet::from_mnemonic(ABANDON, Network::Bitcoin).unwrap();
+        let mut st = state_with(
+            &w,
+            vec![
+                (10_000, 3, Some(vec!["a".repeat(64) + "i0"]), Chain::Receive),
+                (546, 3, Some(vec!["c".repeat(64) + "i0", "d".repeat(64) + "i0"]), Chain::Receive),
+                (7_000, 0, Some(vec!["e".repeat(64) + "i0"]), Chain::Receive), // unconfirmed: waits
+                (20_000, 3, Some(vec!["f".repeat(64) + "i0"]), Chain::Vault),  // already safe
+                (3_000_000, 3, Some(vec![]), Chain::Receive),
+            ],
+        );
+        let vault = w.vault_address().unwrap();
+        let (inputs, outputs, fee) = w.plan_move_to_vault(&st, 2.0).unwrap();
+        assert_eq!(inputs.len(), 3);
+        assert_eq!(&inputs[2].value, &3_000_000);
+        let moved: Vec<u64> = inputs[..2].iter().map(|u| u.value).collect();
+        let outs: Vec<u64> = outputs[..2].iter().map(|o| o.value.to_sat()).collect();
+        assert_eq!(moved, outs);
+        assert!(outputs[..2].iter().all(|o| o.script_pubkey == vault.script_pubkey()));
+        assert_eq!(inputs.iter().map(|u| u.value).sum::<u64>(), outputs.iter().map(|o| o.value.to_sat()).sum::<u64>() + fee);
+        let (_txid, hex) = w.sign_inputs(&st, &inputs, outputs).unwrap();
+        assert!(hex.starts_with("02000000"));
+        // nothing left to move
+        st.utxos.retain(|u| u.vault || !u.holds_assets() || u.confirmations == 0);
+        assert!(matches!(w.plan_move_to_vault(&st, 2.0), Err(Error::Amount(_))));
+    }
+
+    #[test]
+    fn vault_sweep_moves_only_plain_bsty() {
+        let w = Wallet::from_mnemonic(ABANDON, Network::Bitcoin).unwrap();
+        let st = state_with(
+            &w,
+            vec![
+                (40_000_000, 4, Some(vec![]), Chain::Vault),
+                (60_000_000, 4, Some(vec![]), Chain::Vault),
+                (10_000, 4, Some(vec!["a".repeat(64) + "i0"]), Chain::Vault),
+                (5_000_000, 0, None, Chain::Vault), // not indexed yet
+            ],
+        );
+        let (inputs, outputs, fee) = w.plan_vault_sweep(&st, 3.0).unwrap();
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].value.to_sat() + fee, 100_000_000);
+        assert_eq!(outputs[0].script_pubkey, w.address(Chain::Receive, 1).unwrap().script_pubkey());
+        w.sign_inputs(&st, &inputs, outputs).unwrap(); // vault keys sign
+    }
+
+    #[test]
+    fn batch_send_of_inscriptions() {
+        let w = Wallet::from_mnemonic(ABANDON, Network::Bitcoin).unwrap();
+        let st = state_with(
+            &w,
+            vec![
+                (10_000, 3, Some(vec!["a".repeat(64) + "i0"]), Chain::Vault),
+                (546, 3, Some(vec!["b".repeat(64) + "i0"]), Chain::Vault),
+                (2_000_000, 3, Some(vec![]), Chain::Receive),
+            ],
+        );
+        let dest = w.address(Chain::Receive, 9).unwrap().to_string();
+        let ops = vec![st.utxos[1].outpoint(), st.utxos[0].outpoint(), st.utxos[1].outpoint()];
+        let (inputs, outputs, fee) = w.plan_send_inscriptions(&st, &ops, &dest, 2.0).unwrap();
+        assert_eq!(inputs[0].value, 546);
+        assert_eq!(inputs[1].value, 10_000);
+        assert_eq!(outputs[0].value.to_sat(), 546);
+        assert_eq!(outputs[1].value.to_sat(), 10_000);
+        assert_eq!(outputs.len(), 3); // two inscriptions + change
+        assert_eq!(inputs.iter().map(|u| u.value).sum::<u64>(), outputs.iter().map(|o| o.value.to_sat()).sum::<u64>() + fee);
+        w.sign_inputs(&st, &inputs, outputs).unwrap();
+        assert!(w.plan_send_inscriptions(&st, &[], &dest, 2.0).is_err());
+    }
+
+    #[test]
     fn vbytes() {
+        assert_eq!(vbytes_outputs(1, &[34]), tx_vbytes(1, 34, false));
+        assert_eq!(vbytes_outputs(2, &[34, 34]), tx_vbytes(2, 34, true));
         // 1 input, 1 P2TR output (34-byte script), no change: 10.5 + 57.5 + 43 = 111
         assert_eq!(tx_vbytes(1, 34, false), 111);
         assert_eq!(tx_vbytes(2, 34, true), 212);

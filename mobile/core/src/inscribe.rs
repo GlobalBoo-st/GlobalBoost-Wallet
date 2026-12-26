@@ -8,7 +8,7 @@
 //! The reveal key is derived from the wallet (account path /2/<index>), so an
 //! unfinished inscription can always be completed or recovered from the 12 words.
 
-use crate::{Chain, Error, Result, SendPlan, State, Wallet};
+use crate::{Error, Result, SendPlan, State, Wallet};
 use bitcoin::blockdata::opcodes;
 use bitcoin::hashes::Hash;
 use bitcoin::key::{Keypair, UntweakedPublicKey};
@@ -121,7 +121,8 @@ impl Wallet {
             return Err(Error::Amount("Choose a fee between 1 and 1000 sat/vB.".into()));
         }
         let (script, commit_address, control, kp) = self.reveal_parts(reveal_index, content_type, body)?;
-        let destination = self.address(Chain::Receive, state.used_receive.map_or(0, |u| u + 1))?;
+        // New inscriptions go straight to the vault.
+        let destination = self.vault_address()?;
         // size the reveal with a dummy signature of the right length
         let reveal = reveal_tx(Txid::all_zeros(), 0, &destination, POSTAGE, &script, &control, &[0u8; 64]);
         let reveal_fee = (reveal.vsize() as f64 * fee_rate).ceil() as u64;
@@ -208,7 +209,7 @@ fn reveal_tx(txid: Txid, vout: u32, destination: &Address, postage: u64, script:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Utxo, GAP};
+    use crate::{Chain, Utxo, GAP};
     use bitcoin::Network;
 
     const ABANDON: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -243,6 +244,7 @@ mod tests {
                 confirmations: 6,
                 inscriptions: Some(vec![]),
                 has_runes: Some(false),
+                vault: false,
             }],
             used_receive: Some(0),
             used_change: None,
@@ -253,7 +255,7 @@ mod tests {
         assert_eq!(p.commit.amount, POSTAGE + p.reveal_fee);
         assert_eq!(p.total, p.commit.fee + p.reveal_fee + POSTAGE);
         assert!(p.commit_address.starts_with("gb1p"));
-        assert_eq!(p.destination, w.address(Chain::Receive, 1).unwrap().to_string());
+        assert_eq!(p.destination, w.vault_address().unwrap().to_string());
         let s = w.sign_inscription(&st, &p, body).unwrap();
         assert_eq!(s.inscription_id, format!("{}i0", s.reveal_txid));
         // the reveal spends output 0 of the commit
