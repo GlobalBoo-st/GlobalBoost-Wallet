@@ -11,6 +11,13 @@ import { base58decode, NETWORKS, scriptFor, taprootAddress } from '../lib/addres
 import { parse, serialize, sigHash, sigMsg, txid } from '../lib/tx.js';
 import { CHAIN, DUST, fmtBsty, parseBsty, vbytes, Wallet } from '../lib/wallet.js';
 import { open, seal } from '../lib/crypt.js';
+import { POSTAGE, revealScript, leafHash } from '../lib/script.js';
+import { recoverEcdsa, signBip322, verifyBip322 } from '../lib/message.js';
+import { createPsbt, decodePsbt, IN } from '../lib/psbt.js';
+import { addressOf, parsePrivateKey } from '../lib/address.js';
+import { fromBiconomy, fromFrei } from '../lib/price.js';
+import { KeyWallet } from '../lib/wallet.js';
+import { vsize } from '../lib/tx.js';
 
 const here = new URL('.', import.meta.url);
 let n = 0;
@@ -147,5 +154,125 @@ assert.ok(!JSON.stringify(box).includes('abandon'));
 assert.equal(await open(box, 'correct horse'), ABANDON);
 await assert.rejects(open(box, 'wrong'), /PASSWORD/);
 ok('recovery phrase encryption');
+
+// ---------------------------------------------------------------- inscriptions (as mobile/core/src/inscribe.rs)
+{
+  const rk = await w.revealKey(0);
+  const xk = (await keyPathKeys(rk)).internal;
+  const sc = revealScript(xk, 'text/plain;charset=utf-8', new TextEncoder().encode('gm'));
+  assert.equal(sc[0], 32); assert.equal(sc[33], 0xac); assert.deepEqual([...sc.slice(34, 36)], [0x00, 0x63]);
+  assert.deepEqual([...sc.slice(36, 40)], [3, 0x6f, 0x72, 0x64]); assert.deepEqual([...sc.slice(40, 42)], [1, 1]); assert.equal(sc.at(-1), 0x68);
+  const big = revealScript(xk, 'image/png', new Uint8Array(1200).fill(7));
+  assert.equal(hex(big).split('4d0802').length - 1, 2); // two 520-byte pushes (OP_PUSHDATA2 0x0208)
+  const st2 = { usedReceive: 0, usedChange: null, usedVault: null, utxos: [await utxo(9, 100_000_000, 6, [])] };
+  const body = new TextEncoder().encode('hello from the GlobalBoost browser extension');
+  const ip = await w.planInscription(st2, 'text/plain;charset=utf-8', body, 2, 0);
+  assert.equal(ip.commit.amount, POSTAGE + ip.revealFee); assert.equal(ip.total, ip.commit.fee + ip.revealFee + POSTAGE);
+  assert.ok(ip.commitAddress.startsWith('gb1p')); assert.equal(ip.destination, await w.address(CHAIN.vault, 0));
+  const si = await w.signInscription(st2, ip, body);
+  assert.equal(si.inscriptionId, `${si.revealTxid}i0`);
+  const rv = parse(si.revealHex);
+  assert.equal(rv.inputs[0].txid, si.commitTxid); assert.equal(rv.inputs[0].witness.length, 3); assert.equal(rv.outputs[0].value, POSTAGE);
+  assert.ok(Math.ceil(vsize(rv) * 2) <= ip.revealFee + 2);
+  const [sig, scr, ctl] = rv.inputs[0].witness;
+  const lh = await leafHash(scr);
+  const h = await sigHash(rv, 0, [{ value: POSTAGE + ip.revealFee, script: await scriptFor(net, ip.commitAddress) }], 0, lh);
+  assert.ok(await verifySchnorr(sig, h, ctl.slice(1)));
+  // the commit address commits to the script: internal key tweaked by the leaf hash
+  assert.equal(taprootAddress(net, (await keyPathKeys(rk, lh)).outputKey), ip.commitAddress);
+  await assert.rejects(w.signInscription(st2, ip, new TextEncoder().encode('other')), /doesn.t match/);
+  await assert.rejects(w.planInscription(st2, 'text/plain', new Uint8Array(0), 2, 0), /nothing to inscribe/);
+  ok('inscribing: envelope, commit and reveal (script path)');
+}
+
+// ---------------------------------------------------------------- moving inscriptions, vault, speed up
+{
+  const ins = { ...(await utxo(20, 10_000, 4, ['ab'.repeat(32) + 'i0'])), vout: 1 };
+  const coin = await utxo(21, 50_000_000, 3, []);
+  const vaultCoin = await utxo(22, 4_000_000, 3, [], CHAIN.vault);
+  const st3 = { usedReceive: 0, usedChange: null, usedVault: 0, utxos: [ins, coin, vaultCoin] };
+  const dest = await w.address(CHAIN.receive, 3);
+  const mv = await w.planSendInscriptions(st3, [`${ins.txid}:1`], dest, 3);
+  assert.equal(mv.inputs[0], ins); assert.equal(mv.outputs[0].value, 10_000); assert.equal(hex(mv.outputs[0].script), hex(await scriptFor(net, dest)));
+  assert.equal(mv.inputs.length, 2); assert.equal(mv.outputs.reduce((a, o) => a + o.value, 0) + mv.fee, 50_010_000);
+  const tv = await w.planMoveToVault(st3, 3);
+  assert.equal(tv.to, await w.address(CHAIN.vault, 0)); assert.equal(tv.inputs[0], ins);
+  const sw = await w.planVaultSweep(st3, 3);
+  assert.deepEqual(sw.inputs, [vaultCoin]); assert.equal(sw.outputs[0].value + sw.fee, 4_000_000);
+  // locked coins are never used
+  await assert.rejects(w.planSend({ ...st3, locked: new Set([`${coin.txid}:0`]) }, dest, 1_000_000, 2), /FUNDS/);
+  // speed up: same payment, more fee from the change; cancel: everything back
+  const pay = await w.planSend(st3, dest, 20_000_000, 2);
+  const signedPay = await w.signPlan(st3, pay);
+  const rec = { txid: signedPay.txid, inputs: pay.inputs, outputs: [{ value: pay.amount, script: pay.destScript }, { value: pay.change, script: pay.changeScript }], changeIndex: 1, fee: pay.fee, feeRate: 2 };
+  const up = await w.planReplace(st3, rec, 10);
+  assert.equal(up.outputs[0].value, 20_000_000); assert.ok(up.fee > pay.fee * 4); assert.equal(up.outputs[1].value + up.fee + 20_000_000, 50_000_000);
+  await assert.rejects(w.planReplace(st3, rec, 2), /above the current/);
+  const cx = await w.planReplace(st3, rec, 5, { cancel: true });
+  assert.equal(cx.outputs.length, 1); assert.equal(cx.outputs[0].value + cx.fee, 50_000_000);
+  ok('inscription transfers, vault moves, coin locks, speed up and cancel');
+}
+
+// ---------------------------------------------------------------- messages
+{
+  const pub = await w.publicKey();
+  const e1 = await w.signMessage('hello GlobalBoost');
+  assert.equal(hex(await recoverEcdsa('hello GlobalBoost', e1)), pub);
+  assert.notEqual(hex(await recoverEcdsa('hello GlobaIBoost', e1) || new Uint8Array(0)), pub);
+  // BIP322 published vector (P2TR, "Hello World")
+  const vecSpk = await (async () => { const d = decodeSegwit('bc', 'bc1ppv609nr0vr25u07u95waq5lucwfm6tde4nydujnu8npg4q75mr5sxq8lt3'); return Uint8Array.of(0x51, 0x20, ...d.program); })();
+  assert.ok(await verifyBip322('Hello World', vecSpk, 'AUHd69PrJQEv+oKTfZ8l+WROBHuy9HKrbFCJu7U1iK2iiEy1vMU5EfMtjc+VSHM7aU0SDbak5IUZRVno2P5mjSafAQ=='));
+  assert.ok(!(await verifyBip322('Hello World!', vecSpk, 'AUHd69PrJQEv+oKTfZ8l+WROBHuy9HKrbFCJu7U1iK2iiEy1vMU5EfMtjc+VSHM7aU0SDbak5IUZRVno2P5mjSafAQ==')));
+  const b = await w.signMessage('sign in to ordinals.globalboo.st', 'bip322-simple');
+  const k0 = await scriptFor(net, await w.address(CHAIN.receive, 0));
+  assert.ok(await verifyBip322('sign in to ordinals.globalboo.st', k0, b));
+  ok('message signing: ECDSA (recoverable) and BIP322 (published vector)');
+}
+
+// ---------------------------------------------------------------- PSBT
+{
+  const mine = await utxo(30, 2_000_000, 5, []);
+  const theirs = { txid: id(31), vout: 2, value: 7_000_000, script: Uint8Array.of(0x51, 0x20, ...new Uint8Array(32).fill(9)) };
+  const tx = { version: 2, locktime: 0, inputs: [{ txid: mine.txid, vout: 0, sequence: 0xfffffffd }, { txid: theirs.txid, vout: 2, sequence: 0xfffffffd }],
+    outputs: [{ value: 8_000_000, script: await scriptFor(net, await w.address(CHAIN.receive, 5)) }] };
+  const myScript = await scriptFor(net, mine.address);
+  const ps = createPsbt(tx, [{ value: mine.value, script: myScript }, { value: theirs.value, script: theirs.script }]);
+  const again = decodePsbt(ps.toHex());
+  assert.equal(again.toHex(), ps.toHex());
+  assert.equal(decodePsbt(btoa(String.fromCharCode(...ps.toBytes()))).toHex(), ps.toHex());
+  const st4 = { usedReceive: 0, usedChange: null, usedVault: null, utxos: [mine] };
+  const done = await w.signPsbt(st4, again);
+  assert.deepEqual(done, [0]);
+  assert.ok(again.isFinal(0)); assert.ok(!again.isFinal(1));
+  await assert.rejects(Promise.resolve().then(() => again.extract()), /isn.t signed/);
+  const wit = again.get(0, IN.FINAL_SCRIPTWITNESS);
+  const h2 = await sigHash(again.tx, 0, [{ value: mine.value, script: myScript }, { value: theirs.value, script: theirs.script }], 0);
+  assert.ok(await verifySchnorr(wit.slice(2, 66), h2, myScript.slice(2)));
+  // a marketplace-style listing: SINGLE|ANYONECANPAY, not finalised
+  const ps2 = createPsbt({ ...tx, inputs: [tx.inputs[0]], outputs: [tx.outputs[0]] }, [{ value: mine.value, script: myScript }]);
+  ps2.set(0, IN.SIGHASH_TYPE, Uint8Array.of(0x83, 0, 0, 0));
+  await w.signPsbt(st4, ps2, { finalize: false, toSign: [{ index: 0, sighashTypes: [0x83] }] });
+  assert.equal(ps2.get(0, IN.TAP_KEY_SIG).length, 65); assert.equal(ps2.get(0, IN.TAP_KEY_SIG)[64], 0x83);
+  await assert.rejects(w.signPsbt(st4, decodePsbt(ps.toHex()), { toSign: [{ index: 1 }] }), /isn.t this wallet/);
+  ok('PSBT: parse, sign, finalise, sighash types');
+}
+
+// ---------------------------------------------------------------- accounts, imported keys, addresses, prices
+{
+  const a1 = await Wallet.fromMnemonic(ABANDON, net, 1);
+  assert.notEqual(await a1.address(CHAIN.receive, 0), await w.address(CHAIN.receive, 0));
+  assert.notEqual(await a1.address(CHAIN.receive, 0), await w.address(CHAIN.vault, 0)); // account 1 isn't the vault
+  const kw = new KeyWallet(net, await w.derive(CHAIN.receive, 0));
+  assert.equal(await kw.address(CHAIN.receive, 0), await w.address(CHAIN.receive, 0));
+  assert.equal(await kw.address(CHAIN.change, 4), await w.address(CHAIN.receive, 0));
+  assert.equal(hex(await parsePrivateKey(await w.exportKey())), await w.exportKey());
+  assert.equal(hex(await parsePrivateKey('5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ')), '0c28fca386c7a227600b2fe50b7cae11ec86d3bf1fbe471be89827e19d72aa1d');
+  await assert.rejects(parsePrivateKey('5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTx'), /isn.t a private key/);
+  for (const a of ['gb1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqjyrlsq']) assert.equal(await addressOf(net, await scriptFor(net, a)), a);
+  assert.equal(await addressOf(net, Uint8Array.of(0x6a, 1, 2)), null);
+  assert.deepEqual(fromBiconomy({ ticker: [{ symbol: 'BSTY_USDT', last: '0.0123', change: '-2.5' }, { symbol: 'BTC_USDT', last: '90000' }] }), { bstyUsd: 0.0123, change: -2.5, btcUsd: 90000 });
+  assert.equal(fromFrei({ BSTY_BTC: [{ last: '0.00000015', percent_change_24h: '1' }] }).bstyBtc, 0.00000015);
+  ok('accounts, imported keys, address display, prices');
+}
 
 console.log(`\nPASS: ${n} groups of tests`);

@@ -14,7 +14,8 @@ export async function keyPathKeys(priv, merkleRoot = new Uint8Array(0)) {
   const even = P.toBytes(true)[0] === 2;
   const d = (((even ? d0 : N - d0) + t) % N + N) % N;
   const Q = Point.BASE.multiply(d);
-  return { internal, tweak: bigIntTo32(t), outputKey: Q.toBytes(true).slice(1), tweakedPriv: bigIntTo32(d) };
+  const qb = Q.toBytes(true);
+  return { internal, tweak: bigIntTo32(t), outputKey: qb.slice(1), outputParity: qb[0] & 1, tweakedPriv: bigIntTo32(d) };
 }
 
 export const p2trScript = (outputKey) => concat(Uint8Array.of(0x51, 0x20), outputKey);

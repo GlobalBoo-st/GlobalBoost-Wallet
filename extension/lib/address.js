@@ -52,3 +52,36 @@ export async function scriptFor(net, address) {
   }
   throw bad('That isn\u2019t a GlobalBoost address.');
 }
+
+export function base58encode(b) {
+  let n = 0n;
+  for (const x of b) n = n * 256n + BigInt(x);
+  let s = '';
+  while (n > 0n) { s = B58[Number(n % 58n)] + s; n /= 58n; }
+  for (const x of b) { if (x !== 0) break; s = '1' + s; }
+  return s;
+}
+
+/** The address an output script pays, or null for scripts with no address (OP_RETURN, bare). */
+export async function addressOf(net, script) {
+  const s = script;
+  if ((s[0] === 0 || (s[0] >= 0x51 && s[0] <= 0x60)) && s.length >= 4 && s.length <= 42 && s[1] === s.length - 2) {
+    return encodeSegwit(net.hrp, s[0] === 0 ? 0 : s[0] - 0x50, s.slice(2));
+  }
+  const b58 = async (ver, h) => { const body = concat(Uint8Array.of(ver), h); return base58encode(concat(body, (await sha256d(body)).slice(0, 4))); };
+  if (s.length === 25 && s[0] === 0x76 && s[1] === 0xa9 && s[2] === 0x14 && s[23] === 0x88 && s[24] === 0xac) return b58(net.p2pkh, s.slice(3, 23));
+  if (s.length === 23 && s[0] === 0xa9 && s[1] === 0x14 && s[22] === 0x87) return b58(net.p2sh, s.slice(2, 22));
+  return null;
+}
+
+/** A private key typed by the user: 64 hex characters, or WIF (checksum checked, version byte not). */
+export async function parsePrivateKey(text) {
+  const t = String(text || '').trim();
+  if (/^[0-9a-f]{64}$/i.test(t)) return Uint8Array.from(t.match(/../g), (h) => parseInt(h, 16));
+  const raw = base58decode(t);
+  if (raw && (raw.length === 37 || (raw.length === 38 && raw[33] === 1))) {
+    const body = raw.slice(0, -4);
+    if (equal((await sha256d(body)).slice(0, 4), raw.slice(-4))) return body.slice(1, 33);
+  }
+  throw new Error('KEY: That isn\u2019t a private key. Paste 64 hex characters or a WIF key.');
+}

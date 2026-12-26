@@ -26,10 +26,11 @@ export async function txid(tx) {
 const SIGHASH_DEFAULT = 0, SIGHASH_ALL = 1, SIGHASH_NONE = 2, SIGHASH_SINGLE = 3, ANYONECANPAY = 0x80;
 
 /**
- * BIP341 SigMsg for a key-path spend (ext_flag 0, no annex), and the TapSighash of it.
+ * BIP341 SigMsg, and the TapSighash of it. Key path by default (ext_flag 0); pass the
+ * tapleaf hash for a script-path spend (ext_flag 1, BIP342). No annex.
  * prevouts: [{ value, script }] for every input.
  */
-export async function sigMsg(tx, index, prevouts, hashType = SIGHASH_DEFAULT) {
+export async function sigMsg(tx, index, prevouts, hashType = SIGHASH_DEFAULT, leafHash = null) {
   if (![0, 1, 2, 3, 0x81, 0x82, 0x83].includes(hashType)) throw new Error('bad hash type');
   const out = hashType & 3, acp = hashType & ANYONECANPAY;
   const parts = [Uint8Array.of(0), Uint8Array.of(hashType), u32le(tx.version), u32le(tx.locktime >>> 0)];
@@ -42,7 +43,7 @@ export async function sigMsg(tx, index, prevouts, hashType = SIGHASH_DEFAULT) {
   if (out !== SIGHASH_NONE && out !== SIGHASH_SINGLE) {
     parts.push(await sha256(concat(...tx.outputs.map((o) => concat(u64le(o.value), varint(o.script.length), o.script)))));
   }
-  parts.push(Uint8Array.of(0)); // spend_type: key path, no annex
+  parts.push(Uint8Array.of(leafHash ? 2 : 0)); // spend_type = ext_flag * 2 (no annex)
   if (acp) {
     const i = tx.inputs[index], p = prevouts[index];
     parts.push(reverse(unhex(i.txid)), u32le(i.vout), u64le(p.value), varint(p.script.length), p.script, u32le(i.sequence >>> 0));
@@ -54,11 +55,17 @@ export async function sigMsg(tx, index, prevouts, hashType = SIGHASH_DEFAULT) {
     if (!o) throw new Error('SIGHASH_SINGLE without a matching output');
     parts.push(await sha256(concat(u64le(o.value), varint(o.script.length), o.script)));
   }
+  if (leafHash) parts.push(leafHash, Uint8Array.of(0), u32le(0xffffffff)); // tapleaf hash, key_version 0, no OP_CODESEPARATOR
   return concat(...parts);
 }
 
-export async function sigHash(tx, index, prevouts, hashType = SIGHASH_DEFAULT) {
-  return taggedHash('TapSighash', await sigMsg(tx, index, prevouts, hashType));
+export async function sigHash(tx, index, prevouts, hashType = SIGHASH_DEFAULT, leafHash = null) {
+  return taggedHash('TapSighash', await sigMsg(tx, index, prevouts, hashType, leafHash));
+}
+
+/** Virtual size: (3 × stripped size + full size) / 4, rounded up. */
+export function vsize(tx) {
+  return Math.ceil((serialize(tx, false).length * 3 + serialize(tx, true).length) / 4);
 }
 
 export const SEQUENCE_RBF = 0xfffffffd;

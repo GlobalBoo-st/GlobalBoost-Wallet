@@ -191,11 +191,30 @@ if [ -n "${EXT_DRIVER:-}" ]; then
   x1 send "$A2" 0.7 2 | tee "$WORK/xsend.json"
   mine 1
   w2 sync | jq -e --argjson b "$b2" '.spendable == $b + 70000000' >/dev/null || fail "W2 didn't receive the extension's 0.7 BSTY"
-  step "extension: sends everything; the vault and both inscriptions stay"
+  step "extension: inscribes text (commit, then a script-path reveal) into the vault"
+  x1 inscribe "hello from the GlobalBoost browser extension" 2 | tee "$WORK/xins.json"
+  XID=$(jq -r .id "$WORK/xins.json")
+  jq -e --arg v "$V1" '.destination == $v' "$WORK/xins.json" >/dev/null || fail "the extension's inscription isn't headed for the vault"
+  mine 1
+  w1 sync | tee "$WORK/s1x.json"
+  jq -e --arg id "$XID" '(.vaultInscriptions | length) == 3 and (.vaultInscriptions | index($id)) != null' "$WORK/s1x.json" >/dev/null \
+    || fail "the phone wallet doesn't see the extension's inscription in the vault"
+  step "extension: speeds up a payment (BIP125 replacement at 5 sat/vB)"
+  b2=$(w2 sync | jq -r .spendable)
+  x1 speedup "$A2" 0.1 | tee "$WORK/xrbf.json"
+  jq -e '.fee > .oldFee' "$WORK/xrbf.json" >/dev/null || fail "the replacement didn't raise the fee"
+  mine 1
+  w2 sync | jq -e --argjson b "$b2" '.spendable == $b + 10000000' >/dev/null || fail "W2 didn't receive the sped-up 0.1 BSTY exactly once"
+  step "extension: signs a PSBT and broadcasts it"
+  b2=$(w2 sync | jq -r .spendable)
+  x1 psbt "$A2" 0.05 | tee "$WORK/xpsbt.json"
+  mine 1
+  w2 sync | jq -e --argjson b "$b2" '.spendable == $b + 5000000' >/dev/null || fail "W2 didn't receive the PSBT's 0.05 BSTY"
+  step "extension: sends everything; the vault and all three inscriptions stay"
   x1 send "$A2" max 2 | tee "$WORK/xmax.json"
   mine 1
   w1 sync | tee "$WORK/s1i.json"
-  jq -e '.spendable == 0 and (.vaultInscriptions | length) == 2' "$WORK/s1i.json" >/dev/null || fail "the extension's send max touched the vault"
+  jq -e '.spendable == 0 and (.vaultInscriptions | length) == 3' "$WORK/s1i.json" >/dev/null || fail "the extension's send max touched the vault"
   x1 sync | jq -e '.spendable == 0 and .pending == 0' >/dev/null || fail "extension still shows BSTY after sending everything"
   EXT_PASS=", browser extension"
 fi
