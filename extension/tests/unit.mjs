@@ -147,6 +147,7 @@ assert.equal(back.inputs.length, 2); assert.equal(back.inputs[0].witness[0].leng
 assert.equal(back.outputs[0].value, 120_000_000); assert.equal(await txid(back), signedTx.txid);
 const sh = await sigHash(back, 0, [{ value: 100_000_000, script: await scriptFor(net, await w.address(CHAIN.receive, 0)) }, { value: 30_000_000, script: await scriptFor(net, await w.address(CHAIN.change, 0)) }]);
 assert.ok(await verifySchnorr(back.inputs[0].witness[0], sh, unhex('a60869f0dbcf1dc659c9cecbaf8050135ea9e8cdc487053f1dc6880949dc684c')));
+assert.throws(() => parseBsty('1,5'), /without commas/); assert.throws(() => parseBsty('1,500'), /without commas/); assert.equal(parseBsty(' 1.5 '), 150_000_000);
 ok('wallet: addresses, coin selection, fees and signing');
 
 const box = await seal(ABANDON, 'correct horse');
@@ -254,6 +255,22 @@ ok('recovery phrase encryption');
   await w.signPsbt(st4, ps2, { finalize: false, toSign: [{ index: 0, sighashTypes: [0x83] }] });
   assert.equal(ps2.get(0, IN.TAP_KEY_SIG).length, 65); assert.equal(ps2.get(0, IN.TAP_KEY_SIG)[64], 0x83);
   await assert.rejects(w.signPsbt(st4, decodePsbt(ps.toHex()), { toSign: [{ index: 1 }] }), /isn.t this wallet/);
+  // signatures that would let anyone redirect the coin are refused, wherever the type comes from
+  for (const bad of [2, 0x82, 3]) {
+    const pb = createPsbt({ ...tx, inputs: [tx.inputs[0]], outputs: [tx.outputs[0]] }, [{ value: mine.value, script: myScript }]);
+    pb.set(0, IN.SIGHASH_TYPE, Uint8Array.of(bad, 0, 0, 0));
+    await assert.rejects(w.signPsbt(st4, pb), /won.t sign it/);
+    const pc = createPsbt({ ...tx, inputs: [tx.inputs[0]], outputs: [tx.outputs[0]] }, [{ value: mine.value, script: myScript }]);
+    await assert.rejects(w.signPsbt(st4, pc, { toSign: [{ index: 0, sighashTypes: [bad] }] }), /won.t sign it/);
+  }
+  // the plan the approval screen shows matches what is signed
+  const pv = decodePsbt(ps.toHex());
+  const { plan } = await w.planPsbt(st4, pv);
+  assert.deepEqual(plan.map((x) => [x.index, x.mode, x.ht]), [[0, 'key', 0]]);
+  // a full previous transaction that doesn't hash to the spent txid is refused
+  const fake = decodePsbt(ps.toHex());
+  fake.set(0, IN.NON_WITNESS_UTXO, serialize({ version: 2, locktime: 0, inputs: [{ txid: id(99), vout: 0, sequence: 0 }], outputs: [{ value: mine.value, script: myScript }] }, false));
+  await assert.rejects(w.signPsbt(st4, fake), /doesn.t match the coin/);
   ok('PSBT: parse, sign, finalise, sighash types');
 }
 

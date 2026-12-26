@@ -25,8 +25,7 @@ import { parse as parseTx } from './lib/tx.js';
 const NET = NETWORKS[globalThis.GB_NETWORK || 'main'];
 const DEFAULT_LOCK_MINUTES = 15;
 const REVEAL_START = 1_000_000; // reveal keys for inscriptions made here (the phone app counts up from 0)
-const S = { secrets: null, wallets: new Map(), state: null, stateKey: null, pendingWords: null, syncing: null, price: null };
-const approvals = new Map(); // id -> { id, origin, kind, params, resolve, windowId }
+const S = { secrets: null, wallets: new Map(), state: null, stateKey: null, pendingWords: null, syncing: null, price: null, running: new Set() };
 
 const local = (keys) => chrome.storage.local.get(keys);
 const setLocal = (o) => chrome.storage.local.set(o);
@@ -132,12 +131,16 @@ async function unlockWith(list) {
   S.secrets = list; S.wallets.clear(); S.state = null; S.stateKey = null;
   await chrome.storage.session.set({ unlocked: JSON.stringify(list) });
   await touch();
+  const { address0 } = await local('address0');
+  if (address0) emitAll('accountsChanged', async () => [address0]);
 }
 
 async function lock() {
+  const was = !!(await secretsList());
   S.secrets = null; S.wallets.clear(); S.state = null; S.stateKey = null; S.pendingWords = null;
-  await chrome.storage.session.clear();
+  await chrome.storage.session.remove('unlocked');
   await chrome.alarms.clear('lock');
+  if (was) emitAll('accountsChanged', async () => []); // as UniSat does when it locks
 }
 
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'lock') lock(); });
@@ -167,6 +170,9 @@ async function sync() {
   }
   const st = await S.syncing.p;
   st.locked = new Set((await acctData('locked')).value || []);
+  const unlockedCoins = new Set(w.feeCoins({ ...st, locked: new Set() }).map(outpoint));
+  const held = st.utxos.filter((u) => unlockedCoins.has(outpoint(u)) && st.locked.has(outpoint(u))).reduce((n, u) => n + u.value, 0);
+  st.balance = { ...st.balance, spendable: st.balance.spendable - held, held };
   S.state = st; S.stateKey = key;
   return st;
 }
@@ -287,7 +293,7 @@ async function inscribe(req) {
   await record(st, signed.commitTxid, p.commit.inputs, commitOutputs, p.commit.fee, p.commit.feeRate, { kind: 'commit' });
   try { await a.broadcast(signed.revealHex); }
   catch (e) {
-    await setAcctData('pendingReveal', { plan: { ...p, commit: { ...p.commit, destScript: hex(p.commit.destScript), changeScript: hex(p.commit.changeScript) } }, body: req.data, commitTxid: signed.commitTxid, inscriptionId: signed.inscriptionId, error: String(e.message || e) });
+    await setAcctData('pendingReveal', { plan: { ...p, commit: { ...p.commit, destScript: hex(p.commit.destScript), changeScript: hex(p.commit.changeScript) } }, body: req.data, commitTxid: signed.commitTxid, inscriptionId: signed.inscriptionId, error: String(e.message || e).replace(/^[A-Z]+: /, '') });
     S.state = null;
     throw new Error(`REVEAL: The first transaction went out but the second didn\u2019t (${String(e.message || e).replace(/^[A-Z]+: /, '')}). Your BSTY is safe: open Inscriptions and tap Finish inscribing.`);
   }
@@ -302,7 +308,7 @@ async function finishInscription() {
   const r = await w.resignReveal(pr.plan, b64bytes(pr.body), pr.commitTxid);
   try { await (await api()).broadcast(r.hex); }
   catch (e) {
-    if (!/already|txn-already-known/i.test(String(e.message))) { pr.error = String(e.message || e); await setAcctData('pendingReveal', pr); throw e; }
+    if (!/already|txn-already-known/i.test(String(e.message))) { pr.error = String(e.message || e).replace(/^[A-Z]+: /, ''); await setAcctData('pendingReveal', pr); throw e; }
   }
   await setAcctData('pendingReveal', undefined);
   S.state = null;
@@ -361,20 +367,28 @@ async function psbtView(hexs, options = {}) {
   const st = await stateNow(true);
   const keys = await w.keyIndex(st);
   const byScript = new Map([...keys.values()].map((k) => [hex(k.script), k]));
+  const toSign = Array.isArray(options.toSignInputs) ? options.toSignInputs : null;
   const views = [];
   for (const h of hexs) {
     const p = decodePsbt(h);
+    const { plan } = await w.planPsbt(st, p, { toSign }); // same plan the signer uses
+    if (!plan.length) throw new Error('PSBT: There\u2019s nothing in this PSBT for this wallet to sign.');
+    const signing = new Map(plan.map((x) => [x.index, x]));
     const ins = await Promise.all(p.tx.inputs.map(async (inp, i) => {
       const po = p.prevout(i);
-      const mine = po ? byScript.has(hex(po.script)) : false;
+      const ours = po ? byScript.has(hex(po.script)) : false;
+      const sp = signing.get(i);
       const u = st.utxos.find((x) => x.txid === inp.txid && x.vout === inp.vout);
-      return { txid: inp.txid, vout: inp.vout, value: po?.value ?? null, address: po ? await addressOf(NET, po.script) : null, mine, sighash: p.sighashType(i), inscriptions: u?.inscriptions || [], runes: u?.hasRunes === true, vault: !!u?.vault };
+      return { txid: inp.txid, vout: inp.vout, value: po?.value ?? null, address: po ? await addressOf(NET, po.script) : null, mine: ours, signs: !!sp, script: sp?.mode === 'script',
+        sighash: sp ? sp.ht : p.sighashType(i), inscriptions: u?.inscriptions || [], runes: u?.hasRunes === true, unknownAssets: !!sp && (!u || u.inscriptions === null), vault: !!u?.vault };
     }));
     const outs = await Promise.all(p.tx.outputs.map(async (o) => ({ value: o.value, address: await addressOf(NET, o.script), mine: byScript.has(hex(o.script)) })));
     const known = ins.every((x) => x.value !== null);
     const inTotal = ins.reduce((n, x) => n + (x.value || 0), 0), outTotal = outs.reduce((n, o) => n + o.value, 0);
-    const myIn = ins.filter((x) => x.mine).reduce((n, x) => n + x.value, 0), myOut = outs.filter((o) => o.mine).reduce((n, o) => n + o.value, 0);
-    views.push({ inputs: ins, outputs: outs, fee: known ? inTotal - outTotal : null, net: myOut - myIn, signs: ins.filter((x) => x.mine).length, assets: ins.filter((x) => x.mine && (x.inscriptions.length || x.runes)).length, autoFinalized: options.autoFinalized !== false });
+    const myIn = ins.filter((x) => x.mine).reduce((n, x) => n + (x.value || 0), 0), myOut = outs.filter((o) => o.mine).reduce((n, o) => n + o.value, 0);
+    views.push({ inputs: ins, outputs: outs, fee: known ? inTotal - outTotal : null, net: myOut - myIn, signs: plan.length,
+      assets: ins.filter((x) => x.signs && (x.inscriptions.length || x.runes)).length, unknown: ins.filter((x) => x.unknownAssets).length,
+      listing: ins.some((x) => x.signs && (x.sighash & 0x80)), autoFinalized: options.autoFinalized !== false });
   }
   return views;
 }
@@ -455,7 +469,7 @@ const commands = {
     if (!w || w.type !== 'words') throw new Error('Accounts can only be added to a wallet made from recovery words.');
     const index = Math.max(...w.accounts.map((a) => a.index)) + 1;
     const sec = (await secretsList()).find((x) => x.id === walletId);
-    w.accounts.push(await describeAccount(sec, index, String(name || '').trim().slice(0, 32) || `Account ${index + 1}`));
+    w.accounts.push(await describeAccount(sec, index, String(name || '').trim().slice(0, 40) || `Account ${index + 1}`));
     await setLocal({ meta: m });
     await setCurrent(walletId, index);
     return commands.status();
@@ -469,7 +483,7 @@ const commands = {
     if (list.some((x) => x.secret === secret.secret)) throw new Error('That wallet is already here.');
     secret.id = `w${Date.now().toString(36)}`;
     const m = await meta();
-    const label = String(name || '').trim().slice(0, 32) || (key ? `Imported key ${m.wallets.filter((x) => x.type === 'key').length + 1}` : `Wallet ${m.wallets.length + 1}`);
+    const label = String(name || '').trim().slice(0, 40) || (key ? `Imported key ${m.wallets.filter((x) => x.type === 'key').length + 1}` : `Wallet ${m.wallets.length + 1}`);
     m.wallets.push({ id: secret.id, name: label, type: secret.type, accounts: [await describeAccount(secret, 0, key ? 'Main address' : 'Account 1')] });
     await setLocal({ meta: m });
     await saveSecrets([...list, secret], password);
@@ -481,8 +495,8 @@ const commands = {
     const m = await meta();
     const w = m.wallets.find((x) => x.id === walletId);
     if (!w) throw new Error('That wallet isn\u2019t here.');
-    if (walletName !== undefined) w.name = String(walletName).trim().slice(0, 32) || w.name;
-    if (name !== undefined) { const a = w.accounts.find((x) => x.index === account); if (a) a.name = String(name).trim().slice(0, 32) || a.name; }
+    if (walletName !== undefined) w.name = String(walletName).trim().slice(0, 40) || w.name;
+    if (name !== undefined) { const a = w.accounts.find((x) => x.index === account); if (a) a.name = String(name).trim().slice(0, 40) || a.name; }
     await setLocal({ meta: m });
     return commands.status();
   },
@@ -641,7 +655,7 @@ const commands = {
       const s = String(server).trim().replace(/\/+$/, '');
       if (s && !/^https:\/\/[^/\s]+$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(s)) throw new Error('Use an https:// address, for example https://ordinals.globalboo.st');
       if (s && !(await chrome.permissions.contains({ origins: [s + '/*'] }))) throw new Error('PERMISSION: Allow the extension to reach that server first.');
-      await new Api(s || DEFAULT_SERVER).info();
+      if (s) await new Api(s).info();
       await setLocal({ server: s || null, insMeta: {} });
       S.state = null;
     }
@@ -669,26 +683,46 @@ const commands = {
     const { box, sites } = await local(['box', 'sites']);
     await openBox(box, password);
     for (const origin of Object.keys(sites || {})) emit(origin, 'accountsChanged', []);
+    for (const id of Object.keys(await approvalsAll())) await finish(id, err(4001, 'The wallet was removed.'));
     await lock();
     await chrome.storage.local.clear();
+    await chrome.storage.session.clear();
     return true;
   },
 
-  // website approvals
+  // website approvals (kept in session storage so they survive Chrome stopping this worker)
   async 'approval:get'({ id }) {
-    const a = approvals.get(id);
-    if (!a) throw new Error('This request has expired. Try again from the website.');
-    return { id, origin: a.origin, kind: a.kind, params: a.params };
+    const a = await needApproval(id);
+    const c = await current();
+    return { id, origin: a.origin, kind: a.kind, params: a.params, accountName: a.accountName, sameAccount: !c || accountKey(c) === a.account };
   },
-  async 'approval:answer'({ id, ok, result }) {
-    const a = approvals.get(id);
+  async 'approval:answer'({ id, ok }) {
+    const a = (await approvalsAll())[id];
     if (!a) return false;
-    approvals.delete(id);
-    a.resolve(ok ? { result } : err(4001, 'The user rejected the request.'));
-    return true;
+    if (!ok) {
+      if (a.kind === 'unlock') await snoozeUnlock(a.origin);
+      return finish(id, err(4001, 'The user rejected the request.'));
+    }
+    if (a.kind === 'connect') {
+      const { sites = {} } = await local('sites');
+      sites[a.origin] = { at: Date.now() };
+      await setLocal({ sites });
+      const { address0 } = await local('address0');
+      emit(a.origin, 'accountsChanged', [address0]);
+      return finish(id, { result: [address0] });
+    }
+    if (a.kind === 'unlock' && a.then) {
+      if (!(await secretsList())) return false;
+      const r = await dapp(a.then.method, a.then.params, a.origin, { tabId: a.tabId, frameId: a.frameId }).catch((e) => err(-32603, plain(e)));
+      return finish(id, r.pending ? err(-32603, 'Try the request again.') : r);
+    }
+    return finish(id, { result: true });
+  },
+  async 'approval:fail'({ id, message }) {
+    return finish(id, err(-32603, plain(message || 'The request failed.')));
   },
   async 'approval:preview'({ id, fee }) {
-    const a = need(id);
+    const a = await needApproval(id, true);
     if (a.kind === 'send') { const [to, sats] = a.params; return planView((await plan({ to, amount: sats, fee }, false)).p); }
     if (a.kind === 'sendInscription') { const [to, insId] = a.params; return commands.inscriptionsPreview({ ids: [insId], to, fee }); }
     if (a.kind === 'inscribeTransfer') { const [tick, amount] = a.params; return commands.brc20TransferPreview({ tick, amount, fee }); }
@@ -696,25 +730,57 @@ const commands = {
     throw new Error('Nothing to preview.');
   },
   async 'approval:run'({ id, fee }) {
-    const a = need(id);
-    let result, shown;
-    if (a.kind === 'send') { const [to, sats] = a.params; shown = await send({ to, amount: sats, fee }); result = shown.txid; }
-    else if (a.kind === 'sendInscription') { const [to, insId] = a.params; shown = await sendInscriptions({ ids: [insId], to, fee }); result = { txid: shown.txid }; }
-    else if (a.kind === 'inscribeTransfer') { const [tick, amount] = a.params; shown = await commands.brc20Transfer({ tick, amount, fee }); result = { inscriptionId: shown.id, commitTxid: shown.commit, revealTxid: shown.reveal }; }
-    else if (a.kind === 'signMessage') { const [message, type] = a.params; result = await (await needWallet()).signMessage(message, type); shown = { signature: result }; }
-    else if (a.kind === 'signPsbt') { const [hexs, opts, many] = a.params; const out = await signPsbts(hexs, opts); result = many ? out : out[0]; shown = { count: out.length }; }
-    else throw new Error('Unknown request.');
-    approvals.delete(id);
-    a.resolve({ result });
-    return shown;
+    if (S.running.has(id)) throw new Error('BUSY: Already working on it.');
+    S.running.add(id);
+    try {
+      const a = await needApproval(id, true);
+      let result, shown;
+      if (a.kind === 'send') { const [to, sats] = a.params; shown = await send({ to, amount: sats, fee }); result = shown.txid; }
+      else if (a.kind === 'sendInscription') { const [to, insId] = a.params; shown = await sendInscriptions({ ids: [insId], to, fee }); result = { txid: shown.txid }; }
+      else if (a.kind === 'inscribeTransfer') { const [tick, amount] = a.params; shown = await commands.brc20Transfer({ tick, amount, fee }); result = { inscriptionId: shown.id, commitTxid: shown.commit, revealTxid: shown.reveal }; }
+      else if (a.kind === 'signMessage') { const [message, type] = a.params; result = await (await needWallet()).signMessage(message, type); shown = { signature: result }; }
+      else if (a.kind === 'signPsbt') { const [hexs, opts, many] = a.params; const out = await signPsbts(hexs, opts); result = many ? out : out[0]; shown = { count: out.length }; }
+      else throw new Error('Unknown request.');
+      await finish(id, { result });
+      return shown;
+    } finally { S.running.delete(id); }
   },
 };
 
-function need(id) {
-  const a = approvals.get(id);
+const plain = (e) => String(e?.message || e).replace(/^[A-Z]+: /, '');
+
+async function approvalsAll() { return (await chrome.storage.session.get('approvals')).approvals || {}; }
+async function approvalPut(a) { const all = await approvalsAll(); all[a.id] = a; await chrome.storage.session.set({ approvals: all }); }
+
+/** The approval, checked to still be waiting (and, for ones that act, to be for the account now open). */
+async function needApproval(id, acting = false) {
+  const a = (await approvalsAll())[id];
   if (!a) throw new Error('This request has expired. Try again from the website.');
+  if (acting) {
+    const c = await current();
+    if (c && a.account && accountKey(c) !== a.account) throw new Error(`ACCOUNT: This request is for ${a.accountName || 'another account'}. Switch back to it, or reject this and try again from the website.`);
+  }
   return a;
 }
+
+/** Answer the website and forget the approval. */
+async function finish(id, response) {
+  const all = await approvalsAll();
+  const a = all[id];
+  if (!a) return false;
+  delete all[id];
+  await chrome.storage.session.set({ approvals: all });
+  if (a.tabId !== undefined) chrome.tabs.sendMessage(a.tabId, { dappResult: true, approval: id, ...response }, { frameId: a.frameId ?? 0 }).catch(() => {});
+  return true;
+}
+
+async function snoozeUnlock(origin) {
+  const { unlockSnooze = {} } = await chrome.storage.session.get('unlockSnooze');
+  unlockSnooze[origin] = Date.now();
+  await chrome.storage.session.set({ unlockSnooze });
+}
+
+function need(id) { return needApproval(id); }
 
 async function loadRecord(txid) {
   const { value: sent = {} } = await acctData('sent');
@@ -731,38 +797,50 @@ function emit(origin, event, payload) {
   });
 }
 
+async function emitAll(event, payloadFor) {
+  const { sites = {} } = await local('sites');
+  for (const origin of Object.keys(sites)) emit(origin, event, await payloadFor(origin));
+}
+
 async function connected(origin) {
   const { sites } = await local('sites');
   return !!(sites && sites[origin]);
 }
 
-function ask(kind, origin, params) {
-  for (const a of approvals.values()) if (a.origin === origin) return Promise.resolve(err(-32002, 'A request from this site is already waiting in GlobalBoost Wallet.'));
-  return new Promise((resolve) => {
-    const id = crypto.randomUUID();
-    const a = { id, origin, kind, params, resolve };
-    approvals.set(id, a);
-    chrome.windows.create({ url: chrome.runtime.getURL(`popup.html#approve=${id}`), type: 'popup', width: 380, height: 660, focused: true }, (win) => {
-      if (win) a.windowId = win.id;
-    });
-  });
+/** Open an approval window. The site's request is answered later through its tab. */
+async function ask(kind, origin, params, ctx, extra = {}) {
+  const all = await approvalsAll();
+  if (Object.values(all).some((a) => a.origin === origin)) return err(-32002, 'A request from this site is already waiting in GlobalBoost Wallet.');
+  const c = await current();
+  const a = { id: crypto.randomUUID(), origin, kind, params, tabId: ctx?.tabId, frameId: ctx?.frameId ?? 0, account: c ? accountKey(c) : null, accountName: c?.name || null, at: Date.now(), ...extra };
+  await approvalPut(a);
+  const win = await chrome.windows.create({ url: chrome.runtime.getURL(`popup.html#approve=${a.id}`), type: 'popup', width: 380, height: 660, focused: true }).catch(() => null);
+  if (!win) { await finish(a.id, err(-32603, 'GlobalBoost Wallet couldn\u2019t open its window.')); return err(-32603, 'GlobalBoost Wallet couldn\u2019t open its window.'); }
+  const now = await approvalsAll();
+  if (now[a.id]) { now[a.id].windowId = win.id; await chrome.storage.session.set({ approvals: now }); }
+  return { pending: a.id };
 }
 
-chrome.windows.onRemoved.addListener((windowId) => {
-  for (const a of approvals.values()) if (a.windowId === windowId) { approvals.delete(a.id); a.resolve(err(4001, 'The user rejected the request.')); }
+chrome.windows.onRemoved.addListener(async (windowId) => {
+  for (const a of Object.values(await approvalsAll())) if (a.windowId === windowId) {
+    if (a.kind === 'unlock') await snoozeUnlock(a.origin);
+    await finish(a.id, err(4001, 'The user rejected the request.'));
+  }
 });
 
 const CHAIN_INFO = { enum: 'GLOBALBOOST_MAINNET', name: 'GlobalBoost', network: 'livenet' };
 const notConnected = () => err(4100, 'Connect to GlobalBoost Wallet first (requestAccounts).');
 const badParams = (m) => err(-32602, m);
 
-async function unlocked(origin) {
+/** null when unlocked; otherwise an unlock window that runs the request afterwards (or a locked error if the user just said no). */
+async function unlocked(origin, ctx, method, params) {
   if (await secretsList()) return null;
-  const r = await ask('unlock', origin, []);
-  return r.error ? r : null;
+  const { unlockSnooze = {} } = await chrome.storage.session.get('unlockSnooze');
+  if (Date.now() - (unlockSnooze[origin] || 0) < 60_000) return err(4100, 'GlobalBoost Wallet is locked. Unlock it from the toolbar, then try again.');
+  return ask('unlock', origin, [], ctx, { then: { method, params } });
 }
 
-async function dapp(method, params, origin) {
+async function dapp(method, params, origin, ctx = {}) {
   const { box, address0 } = await local(['box', 'address0']);
   const isConnected = box && (await connected(origin));
   const feeOpt = (o) => {
@@ -779,14 +857,7 @@ async function dapp(method, params, origin) {
     case 'requestAccounts': {
       if (!box) return err(4100, 'Set up GlobalBoost Wallet first: click its icon in the toolbar.');
       if (isConnected) return { result: [address0] };
-      const r = await ask('connect', origin, []);
-      if (r.error) return r;
-      const { sites = {} } = await local('sites');
-      sites[origin] = { at: Date.now() };
-      await setLocal({ sites });
-      const { address0: now } = await local('address0');
-      emit(origin, 'accountsChanged', [now]);
-      return { result: [now] };
+      return ask('connect', origin, [], ctx);
     }
     case 'getPublicKey': {
       if (!isConnected) return notConnected();
@@ -794,13 +865,13 @@ async function dapp(method, params, origin) {
     }
     case 'getBalance': {
       if (!isConnected) return notConnected();
-      const u = await unlocked(origin); if (u) return u;
+      const u = await unlocked(origin, ctx, method, params); if (u) return u;
       const b = (await stateNow(true)).balance;
       return { result: { confirmed: b.spendable, unconfirmed: b.pending, total: b.spendable + b.pending } };
     }
     case 'getInscriptions': {
       if (!isConnected) return notConnected();
-      const u = await unlocked(origin); if (u) return u;
+      const u = await unlocked(origin, ctx, method, params); if (u) return u;
       const [cursor = 0, size = 20] = params;
       const list = inscriptionsOf(await stateNow(true));
       const page = list.slice(Math.max(0, Number(cursor) || 0), Math.max(0, Number(cursor) || 0) + Math.min(100, Math.max(1, Number(size) || 20)));
@@ -817,21 +888,24 @@ async function dapp(method, params, origin) {
       const [to, sats, options = {}] = params;
       if (typeof to !== 'string' || !to.trim()) return badParams(`${method}(to, sats): \`to\` must be an address.`);
       if (!Number.isSafeInteger(sats) || sats < DUST) return badParams(`${method}(to, sats): \`sats\` must be a whole number of sats, at least ${DUST}.`);
-      return ask('send', origin, [to.trim(), sats, { feeRate: feeOpt(options) }]);
+      try { await scriptFor(NET, to); } catch (e) { return badParams(`${method}: ${plain(e)}`); }
+      const label = typeof options?.label === 'string' ? options.label.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 60) : '';
+      return ask('send', origin, [to.trim(), sats, { feeRate: feeOpt(options), label }], ctx);
     }
     case 'sendInscription': {
       if (!isConnected) return notConnected();
       const [to, id, options = {}] = params;
       if (typeof to !== 'string' || !to.trim()) return badParams('sendInscription(address, inscriptionId): `address` must be an address.');
       if (!/^[0-9a-f]{64}i\d+$/.test(String(id))) return badParams('sendInscription(address, inscriptionId): that isn\u2019t an inscription ID.');
-      return ask('sendInscription', origin, [to.trim(), id, { feeRate: feeOpt(options) }]);
+      try { await scriptFor(NET, to); } catch (e) { return badParams(`sendInscription: ${plain(e)}`); }
+      return ask('sendInscription', origin, [to.trim(), id, { feeRate: feeOpt(options) }], ctx);
     }
     case 'inscribeTransfer': {
       if (!isConnected) return notConnected();
       const [tick, amount, options = {}] = params;
       if (typeof tick !== 'string' || !/^.{1,16}$/u.test(tick)) return badParams('inscribeTransfer(ticker, amount): `ticker` is missing.');
       if (!/^\d+(\.\d+)?$/.test(String(amount)) || Number(amount) <= 0) return badParams('inscribeTransfer(ticker, amount): `amount` must be a positive number.');
-      return ask('inscribeTransfer', origin, [tick, String(amount), { feeRate: feeOpt(options) }]);
+      return ask('inscribeTransfer', origin, [tick, String(amount), { feeRate: feeOpt(options) }], ctx);
     }
     case 'signMessage': {
       if (!isConnected) return notConnected();
@@ -839,7 +913,7 @@ async function dapp(method, params, origin) {
       if (typeof message !== 'string') return badParams('signMessage(message, type): `message` must be text.');
       if (!['ecdsa', 'bip322-simple'].includes(type)) return badParams('signMessage: type must be "ecdsa" or "bip322-simple".');
       if (message.length > 10000) return badParams('signMessage: the message is too long.');
-      return ask('signMessage', origin, [message, type]);
+      return ask('signMessage', origin, [message, type], ctx);
     }
     case 'signPsbt': case 'signPsbts': {
       if (!isConnected) return notConnected();
@@ -848,7 +922,7 @@ async function dapp(method, params, origin) {
       const hexs = many ? arg : [arg];
       if (!Array.isArray(hexs) || !hexs.length || hexs.length > 20 || hexs.some((h) => typeof h !== 'string')) return badParams(`${method}: pass ${many ? 'an array of PSBT hex strings' : 'a PSBT hex string'}.`);
       try { hexs.forEach((h) => decodePsbt(h)); } catch (e) { return badParams(String(e.message).replace(/^[A-Z]+: /, '')); }
-      return ask('signPsbt', origin, [hexs, options && typeof options === 'object' ? options : {}, many]);
+      return ask('signPsbt', origin, [hexs, options && typeof options === 'object' ? options : {}, many], ctx);
     }
     case 'pushPsbt': {
       if (!isConnected) return notConnected();
@@ -873,7 +947,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
       // Website request, relayed by content.js. Origin comes from the browser, not the page.
       const origin = sender.origin || (sender.url ? new URL(sender.url).origin : '');
       if (!sender.tab || !/^https:\/\/|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return err(4100, 'Not allowed here.');
-      try { return await dapp(m.method, Array.isArray(m.params) ? m.params : [], origin); }
+      try { return await dapp(m.method, Array.isArray(m.params) ? m.params : [], origin, { tabId: sender.tab.id, frameId: sender.frameId ?? 0 }); }
       catch (e) { return err(e.code || -32603, String(e.message || e).replace(/^[A-Z]+: /, '')); }
     }
     if (!fromExtension || !m || !commands[m.cmd]) return { error: 'Unknown request.' };

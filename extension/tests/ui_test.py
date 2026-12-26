@@ -74,7 +74,7 @@ def varint(n):
     return bytes([n]) if n < 0xfd else b"\xfd" + struct.pack("<H", n)
 
 
-def psbt_for(utxo, to_script_hex, amount=100_000, fee=500):
+def psbt_for(utxo, to_script_hex, amount=100_000, fee=500, sighash=None):
     """A one-input PSBT spending one of the wallet's coins: `amount` to the recipient, the
     rest back to the coin's own address (witness UTXO included)."""
     spk = bytes.fromhex(utxo["script"])
@@ -83,7 +83,8 @@ def psbt_for(utxo, to_script_hex, amount=100_000, fee=500):
     tx = (struct.pack("<I", 2) + b"\x01" + bytes.fromhex(utxo["txid"])[::-1] + struct.pack("<I", utxo["vout"]) + b"\x00" + struct.pack("<I", 0xfffffffd)
           + b"\x02" + outs + struct.pack("<I", 0))
     kv = lambda k, v: varint(len(k)) + k + varint(len(v)) + v
-    return (b"psbt\xff" + kv(b"\x00", tx) + b"\x00" + kv(b"\x01", struct.pack("<Q", utxo["value"]) + varint(len(spk)) + spk) + b"\x00" + b"\x00" + b"\x00").hex()
+    extra = kv(b"\x03", struct.pack("<I", sighash)) if sighash is not None else b""
+    return (b"psbt\xff" + kv(b"\x00", tx) + b"\x00" + kv(b"\x01", struct.pack("<Q", utxo["value"]) + varint(len(spk)) + spk) + extra + b"\x00" + b"\x00" + b"\x00").hex()
 
 
 try:
@@ -275,6 +276,26 @@ try:
         signed = site.evaluate("window.r5"); assert signed.startswith("70736274ff") and signed != ph
         txid5 = site.evaluate(f"{gb}.pushPsbt('{signed}')")
         assert state()["broadcasts"][-1]["txid"] == txid5 and len(state()["broadcasts"]) == n_before + 1
+
+        step("website: a signature that would let anyone redirect the coin is refused")
+        for bad in (0x82, 0x02):
+            site.evaluate(f"void (window.rbad = {gb}.signPsbt('{psbt_for(coin, script_of(TO), sighash=bad)}').then(() => 'signed', e => [e.code, e.message]))")
+            ap = ctx.wait_for_event("page", timeout=10000); ap.wait_for_selector("#a-x", timeout=20000)
+            assert "won\u2019t sign it" in ap.inner_text("#app"), ap.inner_text("#app")
+            ap.click("#a-x")
+            r = site.evaluate("window.rbad"); assert r != "signed" and r[0] == -32603 and "won" in r[1], r
+        site.evaluate(f"void (window.rbad = {gb}.signPsbt('{psbt_for(coin, script_of(TO))}', {{ toSignInputs: [{{ index: 0, sighashTypes: [130] }}] }}).then(() => 'signed', e => e.code))")
+        ap = ctx.wait_for_event("page", timeout=10000); ap.wait_for_selector("#a-x", timeout=20000); ap.click("#a-x")
+        assert site.evaluate("window.rbad") == -32603
+        assert site.evaluate(f"{gb}.sendBitcoin('bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq', 100000).then(() => 'sent', e => e.code)") == -32602  # checked before any window
+
+        step("website: an approval survives Chrome restarting the background worker")
+        site.evaluate(f"void (window.r7 = {gb}.sendBitcoin('{TO}', 20000))")
+        ap = ctx.wait_for_event("page", timeout=10000); ap.wait_for_selector("#a-yes", timeout=20000)
+        cdp2 = ctx.new_cdp_session(pg); cdp2.send("ServiceWorker.enable"); cdp2.send("ServiceWorker.stopAllWorkers"); time.sleep(1)
+        ap.click("#a-yes"); ap.wait_for_selector(".done .tick", timeout=30000)
+        assert site.evaluate("window.r7") == state()["broadcasts"][-1]["txid"]
+        ap.close()
 
         step("website: send inscription")
         mine()

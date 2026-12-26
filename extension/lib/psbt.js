@@ -1,7 +1,7 @@
 // PSBT (BIP174, version 0) with the Taproot fields of BIP371: parse, edit, serialise,
 // finalise and extract. Unknown fields are kept as they are.
 import { concat, equal, hex, unhex, varint } from './bytes.js';
-import { parse as parseTx, serialize } from './tx.js';
+import { parse as parseTx, serialize, txid as txidOf } from './tx.js';
 import { leafHash } from './script.js';
 
 export const IN = { NON_WITNESS_UTXO: 0x00, WITNESS_UTXO: 0x01, PARTIAL_SIG: 0x02, SIGHASH_TYPE: 0x03, FINAL_SCRIPTSIG: 0x07, FINAL_SCRIPTWITNESS: 0x08, TAP_KEY_SIG: 0x13, TAP_SCRIPT_SIG: 0x14, TAP_LEAF_SCRIPT: 0x15, TAP_BIP32: 0x16, TAP_INTERNAL_KEY: 0x17, TAP_MERKLE_ROOT: 0x18 };
@@ -90,6 +90,22 @@ export class Psbt {
       return o ? { value: o.value, script: o.script } : null;
     }
     return null;
+  }
+
+  /** A full previous transaction must hash to the txid the input spends (else its amounts can't be trusted). */
+  async verifyUtxos() {
+    for (let i = 0; i < this.tx.inputs.length; i++) {
+      const nw = this.get(i, IN.NON_WITNESS_UTXO);
+      if (!nw) continue;
+      const prev = parseTx(hex(nw));
+      if ((await txidOf(prev)) !== this.tx.inputs[i].txid) throw new Error(`PSBT: Input ${i}'s previous transaction doesn\u2019t match the coin it spends.`);
+      const w = this.get(i, IN.WITNESS_UTXO);
+      if (w) {
+        const o = prev.outputs[this.tx.inputs[i].vout];
+        let value = 0; for (let k = 0; k < 8; k++) value += w[k] * 2 ** (8 * k);
+        if (!o || o.value !== value) throw new Error(`PSBT: Input ${i} gives two different amounts for the same coin.`);
+      }
+    }
   }
 
   sighashType(i) {

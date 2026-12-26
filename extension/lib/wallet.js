@@ -21,6 +21,8 @@ export const GAP = 20;
 export const DUST = 330;
 export const SAT = 100_000_000;
 export const CHAIN = { receive: 0, change: 1, vault: 2 };
+/** Signature types that commit to the outputs. NONE (2, 0x82) and SINGLE (3) alone are refused. */
+export const SAFE_SIGHASH = [0, 1, 0x81, 0x83];
 
 export function fmtBsty(sats) {
   const neg = sats < 0, v = Math.abs(sats);
@@ -29,7 +31,9 @@ export function fmtBsty(sats) {
 
 /** "1.5" → 150000000. Throws AMOUNT errors like the phone wallet. */
 export function parseBsty(s) {
-  const t = String(s).trim().replace(/,/g, '');
+  const t = String(s).trim().replace(/[\s_]/g, '');
+  // No commas: "1,5" means 1.5 in many countries and 15 in others, and guessing wrong sends 10× too much.
+  if (t.includes(',')) throw new Error('AMOUNT: Type the amount without commas, with a dot for decimals: for example 1500 or 1.5.');
   if (!/^\d+(\.\d{1,8})?$/.test(t)) throw new Error('AMOUNT: Enter an amount like 25 or 0.5 (up to 8 decimals).');
   const [i, f = ''] = t.split('.');
   const v = Number(i) * SAT + Number(f.padEnd(8, '0'));
@@ -348,51 +352,65 @@ export class Wallet {
   // ---------------------------------------------------------------- PSBT
 
   /**
-   * Sign a PSBT's inputs that belong to this account. `toSign` (UniSat's toSignInputs)
-   * limits it to those inputs; otherwise every input of ours is signed. Key-path inputs
-   * use the address key; script-path leaves (<our key> OP_CHECKSIG …) use the untweaked key.
-   * Returns the indexes signed.
+   * Work out exactly which inputs of a PSBT this account will sign, how, and with which
+   * sighash type. The approval screen and the signer both use this, so what the user sees
+   * is what gets signed. `toSign` = UniSat's toSignInputs; without it, every input of ours.
+   * Only SIGHASH types that commit to the outputs are signed: DEFAULT, ALL, ALL|ANYONECANPAY
+   * and SINGLE|ANYONECANPAY (marketplace listings). NONE would let anyone redirect the coin.
    */
-  async signPsbt(state, psbt, { toSign = null, finalize = true } = {}) {
+  async planPsbt(state, psbt, { toSign = null } = {}) {
+    await psbt.verifyUtxos();
     const keys = await this.keyIndex(state);
     const byScript = new Map([...keys.values()].map((k) => [hex(k.script), k]));
     const byInternal = new Map([...keys.values()].map((k) => [hex(k.internal), k]));
     const prevouts = psbt.tx.inputs.map((_, i) => psbt.prevout(i));
     const wanted = toSign ? new Map(toSign.map((t) => [Number(t.index), t])) : null;
-    const signed = [];
+    if (wanted) for (const i of wanted.keys()) if (!(i >= 0 && i < psbt.tx.inputs.length)) throw new Error(`PSBT: There\u2019s no input ${i} to sign.`);
+    const plan = [];
     for (let i = 0; i < psbt.tx.inputs.length; i++) {
       if (psbt.isFinal(i)) continue;
       const want = wanted ? wanted.get(i) : null;
       if (wanted && !want) continue;
       const po = prevouts[i];
-      if (!po) { if (want) throw new Error(`PSBT: Input ${i} doesn’t say what it spends (no witness UTXO).`); continue; }
-      const types = want?.sighashTypes;
-      const ht = psbt.sighashType(i) ?? (Array.isArray(types) && types.length ? Number(types[0]) : 0);
-      if (types && !types.map(Number).includes(ht) && psbt.sighashType(i) !== null) throw new Error(`PSBT: Input ${i} asks for a sighash type the site didn’t allow.`);
-      const needAll = (ht & 0x80) === 0;
-      if (needAll && prevouts.some((p) => !p)) throw new Error('PSBT: Some inputs don’t say what they spend, so this can’t be signed safely.');
-      const allPrev = prevouts.map((p) => p || { value: 0, script: new Uint8Array(0) });
+      if (!po) { if (want) throw new Error(`PSBT: Input ${i} doesn\u2019t say what it spends.`); continue; }
       const k = byScript.get(hex(po.script));
-      const tweakOk = !want?.disableTweakSigner;
-      if (k && tweakOk) {
-        const sig = await signSchnorr(await sigHash(psbt.tx, i, allPrev, ht), k.priv);
-        psbt.set(i, IN.TAP_KEY_SIG, ht ? concatBytes(sig, Uint8Array.of(ht)) : sig);
-        signed.push(i);
+      const leaves = [];
+      if (!k || want?.disableTweakSigner) {
+        for (const leaf of psbt.leafScripts(i)) for (const [xi, kk] of byInternal) if (hex(leaf.script).includes(xi)) leaves.push({ leaf, key: kk });
+      }
+      if (!(k && !want?.disableTweakSigner) && !leaves.length) {
+        if (want) throw new Error(`PSBT: Input ${i} isn\u2019t this wallet\u2019s to sign.`);
+        continue;
+      }
+      const types = Array.isArray(want?.sighashTypes) ? want.sighashTypes.map(Number) : null;
+      const field = psbt.sighashType(i);
+      const ht = field ?? (types && types.length ? types[0] : 0);
+      if (field !== null && types && !types.includes(field)) throw new Error(`PSBT: Input ${i} asks for a signature type the site didn\u2019t allow.`);
+      if (!SAFE_SIGHASH.includes(ht)) throw new Error(`PSBT: Input ${i} asks for a signature that would let someone else change where the coins go (type 0x${ht.toString(16)}). GlobalBoost Wallet won\u2019t sign it.`);
+      if ((ht & 3) === 3 && !psbt.tx.outputs[i]) throw new Error(`PSBT: Input ${i} uses SINGLE but has no matching output.`);
+      if ((ht & 0x80) === 0 && prevouts.some((p) => !p)) throw new Error('PSBT: Some inputs don\u2019t say what they spend, so this can\u2019t be signed safely.');
+      plan.push(k && !want?.disableTweakSigner ? { index: i, mode: 'key', key: k, ht } : { index: i, mode: 'script', leaves, ht });
+    }
+    return { plan, prevouts };
+  }
+
+  /** Sign what planPsbt decided. Returns the indexes signed. */
+  async signPsbt(state, psbt, { toSign = null, finalize = true } = {}) {
+    const { plan, prevouts } = await this.planPsbt(state, psbt, { toSign });
+    const allPrev = prevouts.map((p) => p || { value: 0, script: new Uint8Array(0) });
+    for (const p of plan) {
+      if (p.mode === 'key') {
+        const sig = await signSchnorr(await sigHash(psbt.tx, p.index, allPrev, p.ht), p.key.priv);
+        psbt.set(p.index, IN.TAP_KEY_SIG, p.ht ? concatBytes(sig, Uint8Array.of(p.ht)) : sig);
       } else {
-        let did = false;
-        for (const leaf of psbt.leafScripts(i)) {
-          for (const [xi, kk] of byInternal) {
-            if (!hex(leaf.script).includes(xi)) continue;
-            const lh = await leafHash(leaf.script, leaf.version);
-            const sig = await signSchnorr(await sigHash(psbt.tx, i, allPrev, ht, lh), kk.ipriv);
-            psbt.set(i, IN.TAP_SCRIPT_SIG, ht ? concatBytes(sig, Uint8Array.of(ht)) : sig, concatBytes(kk.internal, lh));
-            did = true;
-          }
+        for (const { leaf, key } of p.leaves) {
+          const lh = await leafHash(leaf.script, leaf.version);
+          const sig = await signSchnorr(await sigHash(psbt.tx, p.index, allPrev, p.ht, lh), key.ipriv);
+          psbt.set(p.index, IN.TAP_SCRIPT_SIG, p.ht ? concatBytes(sig, Uint8Array.of(p.ht)) : sig, concatBytes(key.internal, lh));
         }
-        if (did) signed.push(i);
-        else if (want) throw new Error(`PSBT: Input ${i} isn’t this wallet’s to sign.`);
       }
     }
+    const signed = plan.map((p) => p.index);
     if (finalize) for (const i of signed) await psbt.finalize(i);
     return signed;
   }

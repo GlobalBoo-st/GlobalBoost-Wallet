@@ -69,16 +69,29 @@ const openTab = (url) => chrome.tabs.create({ url });
 
 function sheet(html, onMount) {
   return new Promise((resolve) => {
+    const prev = document.activeElement;
     const scrim = document.createElement('div');
     scrim.className = 'scrim';
-    scrim.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
+    scrim.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" tabindex="-1">${html}</div>`;
     document.body.appendChild(scrim);
     const box = scrim.firstElementChild;
-    const close = (v) => { scrim.remove(); resolve(v); };
+    const h = box.querySelector('h2');
+    if (h) { h.id = 'sheet-title'; box.setAttribute('aria-labelledby', 'sheet-title'); }
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); close(null); }
+      if (e.key === 'Tab') {
+        const f = $$('button:not([disabled]),input:not([type=hidden]),textarea,select,a[href],summary', box);
+        if (!f.length) return;
+        if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f.at(-1).focus(); }
+        else if (!e.shiftKey && document.activeElement === f.at(-1)) { e.preventDefault(); f[0].focus(); }
+      }
+    };
+    const close = (v) => { scrim.remove(); document.removeEventListener('keydown', onKey, true); prev?.focus?.(); resolve(v); };
+    document.addEventListener('keydown', onKey, true);
     scrim.addEventListener('click', (e) => { if (e.target === scrim) close(null); });
-    box.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(null); });
     $$('[data-x]', box).forEach((b) => b.addEventListener('click', () => close(null)));
     onMount?.(box, close);
+    if (!box.contains(document.activeElement)) (box.querySelector('input:not([readonly]),textarea') || box).focus();
   });
 }
 const closeSheets = () => $$('.scrim').forEach((s) => s.remove());
@@ -131,7 +144,7 @@ const SCREENS = {};
 function go(tab, ...args) {
   $('#toast').classList.remove('show');
   closeSheets();
-  S.tab = tab; showTabs(true);
+  S.tab = tab; showTabs(!['send', 'receive'].includes(tab));
   $$('#tabs [data-tab]').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'));
   SCREENS[tab](...args);
   window.scrollTo(0, 0);
@@ -146,15 +159,19 @@ async function boot() {
   if (!S.status.unlocked) return unlockScreen();
   enter();
 }
-function enter() { go('home'); refresh(); }
+function enter() { tok.data = null; tok.runes = {}; tok.error = ''; gal.filter = 'all'; go('home'); refresh(); }
 const rerender = () => { if (['home', 'ins', 'tokens'].includes(S.tab)) SCREENS[S.tab](); };
 
 async function refresh() {
   S.syncing = true; S.syncError = '';
   rerender();
   call('price').then((p) => { S.price = p; if (S.tab === 'home') home(); }).catch(() => {});
-  try { S.data = await call('sync'); }
-  catch (e) { if (code(e) === 'LOCKED') return unlockScreen(); S.syncError = msg(e); }
+  const acct = S.status?.account?.address;
+  let data = null;
+  try { data = await call('sync'); }
+  catch (e) { if (code(e) === 'LOCKED') return unlockScreen(); if (acct === S.status?.account?.address) S.syncError = msg(e); }
+  if (acct !== S.status?.account?.address) return; // the account changed while this was loading
+  if (data) S.data = data;
   S.syncing = false;
   rerender();
 }
@@ -173,7 +190,8 @@ function welcome() {
 }
 
 async function showWords() {
-  newWords ||= await call('newWords');
+  newWords ||= (await chrome.storage.session.get('newWords')).newWords || null;
+  if (!newWords) { newWords = await call('newWords'); await chrome.storage.session.set({ newWords }); }
   app.innerHTML = `${top('Write these down', { back: 'x-back' })}
     <p class="lead small">Copy all 12 words onto paper, in order, and keep it somewhere safe.</p>
     <div class="note warn">Anyone with these words can take your BSTY. Never type them into a website, send them to anyone, or take a screenshot.</div>
@@ -236,7 +254,7 @@ function setPassword(restoreWords) {
       const words = restoring ? restoreWords : newWords;
       if (!words) throw new Error('Start again: the recovery words were cleared.');
       await call('create', { password: a, words });
-      newWords = null; S.status = await call('status');
+      newWords = null; await chrome.storage.session.remove('newWords'); S.status = await call('status');
       toast(restoring ? 'Wallet restored' : 'Wallet created'); enter();
     } catch (e) { err.textContent = msg(e); btn.disabled = false; btn.textContent = restoring ? 'Restore wallet' : 'Create wallet'; }
   });
@@ -290,9 +308,9 @@ function home() {
   app.innerHTML = `<header class="top">${acctChip()}<span class="grow"></span><button class="btn icon" id="h-ref" aria-label="Refresh">${spinOr(S.syncing, 'refresh')}</button><button class="btn icon" id="h-lock" aria-label="Lock">${icon('lock')}</button></header>
     ${S.syncError ? `<div class="note err">Couldn\u2019t refresh. ${esc(S.syncError)}</div>` : ''}
     <section class="balance" aria-label="Balance"><span class="label">Available to send <button class="btn icon eye" id="h-eye" aria-label="${hide ? 'Show balance' : 'Hide balance'}">${icon(hide ? 'hide' : 'eye')}</button></span>
-      <span class="amount" style="display:block">${b ? (hide ? '••••' : bigBsty(b.spendable)) : '<span class="skel"></span>'}<span class="unit">BSTY</span></span>
+      <span class="amount${b && !hide && bsty(b.spendable).split('.')[0].length > 7 ? ' long' : ''}" style="display:block">${b ? (hide ? '••••' : bigBsty(b.spendable)) : '<span class="skel"></span>'}<span class="unit">BSTY</span></span>
       ${b && !hide && S.price?.usd ? `<span class="fiat">≈ ${esc(usd(b.spendable))}</span>` : ''}
-      <div class="extra">${b?.pending && !hide ? `<span class="wait">${esc(bsty(b.pending))} BSTY confirming</span>` : ''}${b?.inAssets && !hide ? `<span>${esc(bsty(b.inAssets))} BSTY held by inscriptions</span>` : ''}</div>
+      <div class="extra">${b?.pending && !hide ? `<span class="wait">${esc(bsty(b.pending))} BSTY confirming</span>` : ''}${b?.inAssets && !hide ? `<span>${esc(bsty(b.inAssets))} BSTY held by inscriptions</span>` : ''}${b?.held && !hide ? `<span>${esc(bsty(b.held))} BSTY marked “don’t spend”</span>` : ''}</div>
       <div class="quick"><button class="btn primary" data-go="send">${icon('out')}Send</button><button class="btn light" data-go="receive">${icon('in')}Receive</button></div></section>
     ${b?.strayAssets && !single ? strayNote(b.strayAssets) : ''}
     ${b?.inVault ? `<div class="note vaultnote">${hide ? 'Some BSTY' : `<b>${esc(bsty(b.inVault))} BSTY</b>`} is in your inscription vault, where it isn\u2019t spent. <button class="btn small" data-vault="out">Move to wallet</button></div>` : ''}
@@ -317,9 +335,10 @@ function txRow(t) {
 function txSheet(t) {
   if (!t) return;
   const inn = t.delta >= 0;
-  sheet(`<h2>${inn ? 'Received' : 'Sent'} ${esc(bsty(Math.abs(t.delta)))} BSTY</h2>
+  const hidden = S.status?.hideBalance;
+  sheet(`<h2>${inn ? 'Received' : 'Sent'}${hidden ? '' : ` ${esc(bsty(Math.abs(t.delta)))} BSTY`}</h2>
     <dl class="kv"><dt>Status</dt><dd>${t.confirmations ? `${t.confirmations.toLocaleString()} confirmation${t.confirmations > 1 ? 's' : ''}` : 'Waiting for a block'}</dd>
-      ${t.time ? `<dt>Time</dt><dd>${esc(new Date(t.time * 1000).toLocaleString())}</dd>` : ''}${usd(Math.abs(t.delta)) ? `<dt>Value now</dt><dd>${esc(usd(Math.abs(t.delta)))}</dd>` : ''}
+      ${t.time ? `<dt>Time</dt><dd>${esc(new Date(t.time * 1000).toLocaleString())}</dd>` : ''}${usd(Math.abs(t.delta)) && !hidden ? `<dt>Value now</dt><dd>${esc(usd(Math.abs(t.delta)))}</dd>` : ''}
       <dt>Transaction</dt><dd class="mono small">${esc(short(t.txid, 12))}</dd></dl>
     ${t.replaceable ? '<p class="muted small">Still waiting? Pay a higher fee so it confirms sooner, or cancel it and keep your BSTY.</p><div class="actions"><button class="btn" id="tx-cancel">Cancel payment</button><button class="btn primary" id="tx-speed">' + icon('bolt') + 'Speed up</button></div>' : ''}
     <div class="actions"><button class="btn" id="tx-copy">${icon('copy')}Copy ID</button><button class="btn" id="tx-open">${icon('ext')}Explorer</button></div>`,
@@ -376,7 +395,7 @@ async function vaultFlow(dir) {
     $('#vf-ok', box).addEventListener('click', async () => {
       $('#vf-ok', box).disabled = true; $('#vf-ok', box).innerHTML = '<span class="spin"></span>';
       try { await call('vaultMove', { dir, fee }); close(); toast(dir === 'in' ? 'Moving to vault' : 'Moving to wallet'); refresh(); }
-      catch (e) { $('#vf-body', box).innerHTML = `<div class="note err">${esc(msg(e))}</div>`; $('#vf-ok', box).textContent = 'Move'; }
+      catch (e) { $('#vf-body', box).innerHTML = `<div class="note err">${esc(msg(e))}</div>`; $('#vf-ok', box).textContent = 'Move'; $('#vf-ok', box).disabled = false; }
     });
   });
 }
@@ -406,8 +425,8 @@ function accountsSheet() {
 
 function renameSheet() {
   const a = S.status.account;
-  sheet(`<h2>Rename</h2><div class="field"><label class="lbl" for="rn-a">Account name</label><input id="rn-a" maxlength="32" value="${esc(a.name)}"></div>
-    <div class="field"><label class="lbl" for="rn-w">Wallet name</label><input id="rn-w" maxlength="32" value="${esc(a.walletName)}"></div>
+  sheet(`<h2>Rename</h2><div class="field"><label class="lbl" for="rn-a">Account name</label><input id="rn-a" type="text" maxlength="40" value="${esc(a.name)}"></div>
+    <div class="field"><label class="lbl" for="rn-w">Wallet name</label><input id="rn-w" type="text" maxlength="40" value="${esc(a.walletName)}"></div>
     <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="rn-ok">Save</button></div>`,
   (box, close) => $('#rn-ok', box).addEventListener('click', async () => {
     S.status = await call('renameAccount', { wallet: a.wallet, account: a.account, name: $('#rn-a', box).value, walletName: $('#rn-w', box).value });
@@ -420,7 +439,7 @@ function addWalletSheet() {
   sheet(`<h2>Add a wallet</h2>
     <div class="seg thin" role="group"><button type="button" data-aw="words" aria-pressed="true">Recovery words</button><button type="button" data-aw="key" aria-pressed="false">Private key</button></div>
     <div class="field"><label class="lbl" for="aw-secret" id="aw-lbl">12 recovery words</label><textarea id="aw-secret" class="wordsbox" rows="3" autocomplete="off" autocapitalize="none" spellcheck="false"></textarea></div>
-    <div class="field"><label class="lbl" for="aw-name">Name (optional)</label><input id="aw-name" maxlength="32"></div>
+    <div class="field"><label class="lbl" for="aw-name">Name (optional)</label><input id="aw-name" type="text" maxlength="40"></div>
     <div class="field"><label class="lbl" for="aw-pw">Your password</label><input id="aw-pw" type="password" autocomplete="current-password"><div class="err" id="aw-err"></div></div>
     <p class="hint" id="aw-hint">Another wallet you already have. It\u2019s saved encrypted with your password, next to your first one.</p>
     <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="aw-ok">Add</button></div>`,
@@ -479,7 +498,7 @@ async function pickContact() {
 
 function addressField(id, value) {
   return `<div class="field"><label class="lbl" for="${id}">To</label><input id="${id}" class="mono" type="text" placeholder="gb1… address" autocomplete="off" autocapitalize="none" spellcheck="false" value="${esc(value)}">
-    <div class="tools"><button class="btn small" id="${id}-paste">${icon('paste')}Paste</button><button class="btn small" id="${id}-book">${icon('book')}Contacts</button></div><div class="err" id="${id}-err"></div></div>`;
+    <div class="err" id="${id}-err"></div><div class="tools"><button class="btn small" id="${id}-paste">${icon('paste')}Paste</button><button class="btn small" id="${id}-book">${icon('book')}Contacts</button></div></div>`;
 }
 function bindAddress(id, root, onChange) {
   const inp = $(`#${id}`, root);
@@ -492,16 +511,18 @@ function send() {
   const b = S.data?.balance;
   contactsList();
   app.innerHTML = `${top('Send', { back: 's-back' })}
-    <div class="field"><label class="lbl" for="s-amt">Amount</label><div class="amountbox"><input id="s-amt" type="text" inputmode="decimal" placeholder="0" autocomplete="off" value="${esc(sendForm.amount)}"><span class="unit">BSTY</span></div>
-      <div class="amountmeta"><span id="s-avail">${b ? `${esc(bsty(b.spendable))} BSTY available` : '&nbsp;'}</span><button class="btn small" id="s-max">Send all</button></div><div class="err" id="s-amt-err"></div></div>
+    <div class="field"><label class="lbl" for="s-amt">Amount</label><div class="amountbox"><input id="s-amt" type="text" inputmode="decimal" placeholder="0" autocomplete="off" value="${esc(sendForm.amount === 'max' ? '' : sendForm.amount)}"><span class="unit">BSTY</span></div>
+      <div class="amountmeta"><span id="s-avail">${b && !S.status?.hideBalance ? `${esc(bsty(b.spendable))} BSTY available` : '&nbsp;'}</span><button class="btn small" id="s-max">Send all</button></div><div class="err" id="s-amt-err"></div></div>
     ${addressField('s-to', sendForm.to)}
     <label class="lbl">Network fee</label>${feeSeg(sendForm.fee, S.data?.fees)}
     <button class="btn primary block" id="s-review" style="margin-top:18px">Review</button>`;
   $('#s-back').addEventListener('click', () => go('home'));
   const amt = $('#s-amt');
   bindAddress('s-to', app, (v) => { sendForm.to = v; });
-  amt.addEventListener('input', () => { sendForm.amount = amt.value.trim(); $('#s-amt-err').textContent = ''; });
-  $('#s-max').addEventListener('click', () => { amt.value = 'max'; sendForm.amount = 'max'; });
+  amt.addEventListener('input', () => { sendForm.amount = amt.value.trim(); amt.placeholder = '0'; amt.classList.toggle('long', amt.value.length > 10); $('#s-amt-err').textContent = ''; });
+  const allNote = () => { amt.value = ''; amt.placeholder = 'All'; $('#s-amt-err').textContent = ''; if (b && !S.status?.hideBalance) $('#s-avail').textContent = `Sends all ${bsty(b.spendable)} BSTY, minus the fee`; };
+  if (sendForm.amount === 'max') allNote();
+  $('#s-max').addEventListener('click', () => { sendForm.amount = 'max'; allNote(); });
   bindFees(app, (f) => { sendForm.fee = f; });
   $('#s-review').addEventListener('click', review);
 }
@@ -546,11 +567,10 @@ async function review() {
 }
 
 function contactSheet(c, after) {
-  sheet(`<h2>${c.name ? 'Edit contact' : 'Save contact'}</h2><div class="field"><label class="lbl" for="ct-name">Name</label><input id="ct-name" maxlength="40" value="${esc(c.name)}"></div>
-    <div class="field"><label class="lbl" for="ct-addr">Address</label><input id="ct-addr" class="mono" value="${esc(c.address)}" ${c.address ? 'readonly' : ''} autocomplete="off" spellcheck="false"><div class="err" id="ct-err"></div></div>
+  sheet(`<h2>${c.name ? 'Edit contact' : 'Save contact'}</h2><div class="field"><label class="lbl" for="ct-name">Name</label><input id="ct-name" type="text" maxlength="40" value="${esc(c.name)}"></div>
+    <div class="field"><label class="lbl" for="ct-addr">Address</label><input id="ct-addr" type="text" class="mono" value="${esc(c.address)}" ${c.address ? 'readonly' : ''} autocomplete="off" spellcheck="false"><div class="err" id="ct-err"></div></div>
     <div class="actions">${c.name ? '<button class="btn danger" id="ct-del">Delete</button>' : '<button class="btn" data-x>Cancel</button>'}<button class="btn primary" id="ct-ok">Save</button></div>`,
   (box, close) => {
-    setTimeout(() => $('#ct-name', box).focus(), 30);
     $('#ct-ok', box).addEventListener('click', async () => {
       try { S.contacts = await call('saveContact', { name: $('#ct-name', box).value, address: $('#ct-addr', box).value }); close(); toast('Contact saved'); after?.(); }
       catch (e) { $('#ct-err', box).textContent = msg(e); }
@@ -599,7 +619,7 @@ function insScreen() {
   const inVault = all.filter((i) => i.vault).length;
   const single = S.status?.account?.type === 'key';
   app.innerHTML = `${top('Inscriptions', { tools: `<button class="btn small primary" id="i-new">${icon('plus')}Inscribe</button>` })}
-    ${pr ? `<div class="note warn"><b>An inscription is half done.</b> The first transaction went out; the second didn\u2019t (${esc(pr.error)}). Your BSTY is safe. <br><button class="btn small primary" id="i-finish">Finish inscribing</button></div>` : ''}
+    ${pr ? `<div class="note warn"><b>An inscription is half done.</b> The first transaction went out; the second didn\u2019t (${esc(String(pr.error).replace(/^[A-Z]+: /, ''))}). Your BSTY is safe. <br><button class="btn small primary" id="i-finish">Finish inscribing</button></div>` : ''}
     ${S.data?.balance?.strayAssets && !single ? strayNote(S.data.balance.strayAssets) : ''}
     ${!S.data ? `<div class="empty">${S.syncing ? '<b>Loading</b>' : '<b>Couldn\u2019t load</b>Go to Wallet and tap refresh.'}</div>` : all.length ? `<div class="countrow"><p class="count">${icon('vault')}${single ? `${all.length} inscription${all.length === 1 ? '' : 's'}` : inVault === all.length ? (all.length === 1 ? 'One inscription, in your vault' : `${all.length} inscriptions, all in your vault`) : `${all.length} inscription${all.length === 1 ? '' : 's'}, ${inVault} in your vault`}</p></div>
       <div class="chips filters" role="group" aria-label="Show">${INS_FILTERS.filter(([k]) => k === 'all' || counts[k]).map(([k, label]) => `<button type="button" data-f="${k}" aria-pressed="${gal.filter === k}">${label} <span>${k === 'all' ? all.length : counts[k] || 0}</span></button>`).join('')}</div>
@@ -621,14 +641,14 @@ function insCard(i) {
   const m = gal.meta.get(i.id);
   const badge = !i.confirmations ? '<span class="ibadge">Confirming…</span>' : !i.vault && S.status?.account?.type !== 'key' ? '<span class="ibadge warn">Not in vault</span>' : '';
   return `<button class="icard" data-ins="${esc(i.id)}" aria-label="${esc(num(m?.number) || 'Inscription')}"><div class="ithumb">${thumbHtml(i)}${badge}</div>
-    <div class="imeta"><b>${esc(num(m?.number) || short(i.id, 5))}</b><span>${esc(String(m?.contentType || '').split(';')[0] || '…')}</span></div></button>`;
+    <div class="imeta"><b>${esc(num(m?.number) || short(i.id, 5))}</b><span>${esc((String(m?.contentType || '').split(';')[0].split('/').pop() || '…').toUpperCase())}</span></div></button>`;
 }
 
 function insSheet(i) {
   if (!i) return;
   const m = gal.meta.get(i.id) || {};
   sheet(`<div class="ibig">${thumbHtml(i, true)}</div><h2>${esc(num(m.number) || 'Inscription')}</h2>
-    <dl class="kv"><dt>Type</dt><dd>${esc(m.contentType || '…')}</dd>${m.length ? `<dt>Size</dt><dd>${m.length < 1000 ? `${m.length.toLocaleString()} bytes` : `${(m.length / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })} KB`}</dd>` : ''}
+    <dl class="kv"><dt>Type</dt><dd>${esc(String(m.contentType || '…').split(';')[0])}</dd>${m.length ? `<dt>Size</dt><dd>${m.length < 1000 ? `${m.length.toLocaleString()} bytes` : `${(m.length / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })} KB`}</dd>` : ''}
       <dt>Where</dt><dd>${i.vault ? 'Your vault' : S.status?.account?.type === 'key' ? 'This address' : 'Your payment wallet'}</dd><dt>Output value</dt><dd>${esc(bsty(i.value))} BSTY</dd>
       <dt>ID</dt><dd class="mono small">${esc(short(i.id, 10))}</dd></dl>
     ${i.shared ? '<div class="note warn">This output holds more than one inscription. Sending one sends them all.</div>' : ''}
@@ -643,7 +663,7 @@ function insSheet(i) {
 }
 
 function sendInsScreen(i) {
-  S.tab = 'sub';
+  S.tab = 'sub'; showTabs(false);
   const f = { to: '', fee: 'normal' };
   const m = gal.meta.get(i.id) || {};
   contactsList();
@@ -688,14 +708,14 @@ const insForm = { mode: 'text', text: '', file: null, fee: 'normal' };
 const b64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
 
 function inscribeScreen() {
-  S.tab = 'sub';
+  S.tab = 'sub'; showTabs(false);
   const f = insForm;
   app.innerHTML = `${top('Inscribe', { back: 'n-back' })}
     <p class="lead small">Put text or a file on the GlobalBoost chain for good. It lands in your ${S.status?.account?.type === 'key' ? 'address' : 'vault'}.</p>
     <div class="seg thin" role="group"><button type="button" data-nm="text" aria-pressed="${f.mode === 'text'}">Text</button><button type="button" data-nm="file" aria-pressed="${f.mode === 'file'}">${icon('image')}File</button></div>
     ${f.mode === 'text' ? `<div class="field"><label class="lbl" for="n-text">Text</label><textarea id="n-text" rows="6" spellcheck="false">${esc(f.text)}</textarea>
-        <div class="hint"><span id="n-bytes">${new TextEncoder().encode(f.text).length.toLocaleString()} bytes</span> of 389 KB. A BRC-20 mint is text too, for example <span class="mono">{"p":"brc-20","op":"mint","tick":"bst","amt":"1000"}</span></div></div>`
-      : `<div class="field"><label class="lbl" for="n-file">File</label><input id="n-file" type="file" accept="image/*,text/*,application/json,audio/*,video/*,model/*,application/pdf">
+        <div class="err" id="n-err"></div><div class="hint"><span id="n-bytes">${new TextEncoder().encode(f.text).length.toLocaleString()} bytes</span> of 389 KB. A BRC-20 mint is text too, for example <span class="mono">{"p":"brc-20","op":"mint","tick":"bst","amt":"1000"}</span></div></div>`
+      : `<div class="field"><label class="lbl" for="n-file">File</label><input id="n-file" class="sr" type="file" accept="image/*,text/*,application/json,audio/*,video/*,model/*,application/pdf"><label for="n-file" class="btn block filebtn">${icon('image')}${f.file ? 'Choose a different file' : 'Choose a file'}</label>
         ${f.file ? `<div class="filecard"><div class="ismall">${f.file.preview ? `<img src="${esc(f.file.preview)}" alt="">` : `<div class="ttype">${esc((f.file.name.split('.').pop() || '').toUpperCase().slice(0, 5))}</div>`}</div><div><b>${esc(f.file.name)}</b><span class="muted small">${esc(f.file.type)}, ${(f.file.size / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })} KB</span></div></div>` : '<div class="hint">Up to 389 KB. Images, text, audio, video, 3D models, PDFs.</div>'}<div class="err" id="n-err"></div></div>`}
     <label class="lbl">Network fee</label>${feeSeg(f.fee, S.data?.fees)}
     <div class="err" id="n-err2"></div>
@@ -728,7 +748,7 @@ function inscribeRequest() {
 
 async function reviewInscribe() {
   let req;
-  try { req = inscribeRequest(); } catch (e) { $('#n-err2').textContent = msg(e); return; }
+  try { req = inscribeRequest(); } catch (e) { $('#n-err').textContent = msg(e); return; }
   const btn = $('#n-review'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Working out the cost…';
   let p;
   try { p = await call('inscribePreview', req); }
@@ -787,7 +807,7 @@ function tokens() {
     <h3 style="margin-top:4px">BRC-20</h3>
     ${tok.error ? `<div class="note err">${esc(tok.error)}</div>` : ''}
     ${!d ? (tok.loading ? '<div class="empty"><b>Loading balances</b></div>' : '') : d.tokens.length ? `<div class="group">${d.tokens.map((t) => `<button class="link" data-tick="${esc(t.tick)}"><div class="tx"><div class="ico tok" aria-hidden="true">${esc([...tickName(t.tick)][0].toUpperCase())}</div>
-        <div class="mid"><b>${esc(tickName(t.tick))}</b><span>${tokenAmt(t.available)} available${t.transferable ? `, ${tokenAmt(t.transferable)} ready to send` : ''}</span></div><div class="amt">${tokenAmt(t.total)}</div></div></button>`).join('')}</div>`
+        <div class="mid"><b title="${esc(tickName(t.tick))}">${esc(tickName(t.tick))}</b><span>${tokenAmt(t.available)} available${t.transferable ? `, ${tokenAmt(t.transferable)} ready to send` : ''}</span></div><div class="amt">${tokenAmt(t.total)}</div></div></button>`).join('')}</div>`
       : '<div class="empty"><b>No BRC-20 tokens yet</b>Mint one by inscribing its mint text, or receive some at your vault address.</div>'}
     <h3>Runes</h3>
     ${runes.length ? `<div class="group">${runes.map((r) => { const info = tok.runes[r.id]; return `<div class="tx"><div class="ico tok" aria-hidden="true">${esc(info?.symbol || 'ᚱ')}</div><div class="mid"><b>${esc(info?.name || r.id)}</b><span class="mono">${esc(r.id)}</span></div><div class="amt">${runeAmount(r)}</div></div>`; }).join('')}</div>`
@@ -814,7 +834,7 @@ function tokenSheet(t) {
 }
 
 function transferScreen(t) {
-  S.tab = 'sub';
+  S.tab = 'sub'; showTabs(false);
   const f = { amount: '', fee: 'normal' };
   app.innerHTML = `${top(`Transfer ${tickName(t.tick)}`, { back: 'tr-back' })}
     <div class="field"><label class="lbl" for="tr-amt">Amount</label><div class="amountbox"><input id="tr-amt" type="text" inputmode="decimal" placeholder="0" autocomplete="off"><span class="unit">${esc(tickName(t.tick))}</span></div>
@@ -862,7 +882,7 @@ async function settings() {
       : '<p class="muted small">No sites yet. When a website asks to connect, you\u2019ll be asked first.</p>'}
     <h3>Security</h3>
     <div class="list">
-      ${single ? '' : `<button class="item" id="st-words">${icon('key')}See recovery words</button>`}
+      ${single ? '' : `<button class="item" id="st-words">${icon('eye')}See recovery words</button>`}
       <button class="item" id="st-key">${icon('key')}Export private key</button>
       <button class="item" id="st-lock">${icon('lock')}Lock now</button>
       <div class="item">${icon('timer')}<span class="lab">Lock after</span></div>
@@ -885,22 +905,20 @@ async function settings() {
   $('#st-lock').addEventListener('click', async () => { await call('lock'); unlockScreen(); });
   $('#st-site').addEventListener('click', () => openTab(ORD_SITE + '/'));
   $('#st-words')?.addEventListener('click', async () => {
-    const pw = await askPassword('See recovery words', 'Make sure no one can see your screen.');
-    if (!pw) return;
-    try {
-      const words = await call('revealWords', { password: pw });
+    const words = await askPassword('See recovery words', 'Make sure no one can see your screen.', (pw) => call('revealWords', { password: pw }));
+    if (!words) return;
+    {
       sheet(`<h2>Your recovery words</h2><div class="note warn">Anyone with these words can take your BSTY.</div><ol class="words">${words.split(' ').map((w) => `<li>${esc(w)}</li>`).join('')}</ol><div class="actions"><button class="btn primary" data-x>Done</button></div>`);
-    } catch (e) { toast(msg(e)); }
+    }
   });
   $('#st-key').addEventListener('click', async () => {
-    const pw = await askPassword('Export private key', 'This key controls this account\u2019s main address. Anyone who sees it can take what\u2019s there.');
-    if (!pw) return;
-    try {
-      const k = await call('exportKey', { password: pw });
+    const k = await askPassword('Export private key', 'This key controls this account\u2019s main address. Anyone who sees it can take what\u2019s there.', (pw) => call('exportKey', { password: pw }));
+    if (!k) return;
+    {
       sheet(`<h2>Private key</h2><div class="note warn">Never paste this into a website or send it to anyone.</div><p class="muted small">For ${esc(short(st.account.address, 8))}. Import it into a Taproot (BIP86) wallet to get the same address.</p>
         <div class="addr mono small" style="word-break:break-all">${esc(k)}</div><div class="actions"><button class="btn" id="pk-copy">${icon('copy')}Copy</button><button class="btn primary" data-x>Done</button></div>`,
       (box) => $('#pk-copy', box).addEventListener('click', () => copy(k, 'Key copied')));
-    } catch (e) { toast(msg(e)); }
+    }
   });
   $('#st-server').addEventListener('click', () => sheet(`<h2>Wallet server</h2><p class="muted">It reads the blockchain for this wallet and passes on the transactions you sign. It never sees your keys.</p>
     <div class="field"><label class="lbl" for="sv-url">Server address</label><input id="sv-url" type="url" class="mono" value="${esc(st.server)}"><div class="err" id="sv-err"></div></div>
@@ -908,7 +926,9 @@ async function settings() {
   (box, close) => {
     const save = async (url) => {
       try {
-        if (url) { const ok = await chrome.permissions.request({ origins: [url.replace(/\/+$/, '') + '/*'] }); if (!ok) throw new Error('The extension needs permission to reach that server.'); }
+        const u = url.replace(/\/+$/, '');
+        if (u && !/^https:\/\/[^/\s]+$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(u)) throw new Error('Use an https:// address, for example https://ordinals.globalboo.st');
+        if (u) { const ok = await chrome.permissions.request({ origins: [u + '/*'] }); if (!ok) throw new Error('The extension needs permission to reach that server.'); }
         S.status = await call('settings', { server: url }); close(); toast('Saved'); settings(); refresh();
       } catch (e) { $('#sv-err', box).textContent = msg(e); }
     };
@@ -916,31 +936,35 @@ async function settings() {
     $('#sv-reset', box).addEventListener('click', () => save(''));
   }));
   $('#st-delw')?.addEventListener('click', async () => {
-    const pw = await askPassword(`Remove ${st.account.walletName}`, 'This removes this wallet and its accounts from the extension. Your other wallets stay. Make sure you have its recovery words or key.');
-    if (!pw) return;
-    try { S.status = await call('removeWallet', { password: pw, wallet: st.account.wallet }); S.data = null; toast('Removed'); enter(); } catch (e) { toast(msg(e)); }
+    const r = await askPassword(`Remove ${st.account.walletName}`, 'This removes this wallet and its accounts from the extension. Your other wallets stay. Make sure you have its recovery words or key.', (pw) => call('removeWallet', { password: pw, wallet: st.account.wallet }));
+    if (!r) return;
+    S.status = r; S.data = null; toast('Removed'); enter();
   });
   $('#st-del').addEventListener('click', async () => {
-    const pw = await askPassword('Remove wallet', 'This removes every wallet from this browser. You can restore them any time with their recovery words. Without them, your BSTY is gone for good.');
-    if (!pw) return;
-    try { await call('remove', { password: pw }); S.data = null; S.status = await call('status'); toast('Wallet removed'); welcome(); }
-    catch (e) { toast(msg(e)); }
+    const r = await askPassword('Remove wallet', 'This removes every wallet from this browser. You can restore them any time with their recovery words. Without them, your BSTY is gone for good.', (pw) => call('remove', { password: pw }));
+    if (!r) return;
+    S.data = null; S.status = await call('status'); toast('Wallet removed'); welcome();
   });
 }
 
-function askPassword(title, text) {
+/** Ask for the password and run `run(password)` in the sheet: a wrong password shows there, the sheet stays. */
+function askPassword(title, text, run) {
   return sheet(`<h2>${esc(title)}</h2><p class="muted">${esc(text)}</p>
-    <div class="field"><label class="lbl" for="ap-pw">Password</label><input id="ap-pw" type="password" autocomplete="current-password"></div>
+    <div class="field"><label class="lbl" for="ap-pw">Password</label><input id="ap-pw" type="password" autocomplete="current-password"><div class="err" id="ap-err"></div></div>
     <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn primary" id="ap-ok">Continue</button></div>`,
   (box, close) => {
-    const inp = $('#ap-pw', box); setTimeout(() => inp.focus(), 30);
-    $('#ap-ok', box).addEventListener('click', () => close(inp.value));
-    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') close(inp.value); });
+    const inp = $('#ap-pw', box), b = $('#ap-ok', box);
+    const go2 = async () => {
+      b.disabled = true;
+      try { close(await run(inp.value)); } catch (e) { $('#ap-err', box).textContent = msg(e); b.disabled = false; inp.select(); }
+    };
+    b.addEventListener('click', go2);
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') go2(); });
   });
 }
 
 async function addressBook() {
-  S.tab = 'sub';
+  S.tab = 'sub'; showTabs(false);
   const list = await contactsList();
   app.innerHTML = `${top('Address book', { back: 'ab-back', tools: `<button class="btn small" id="ab-add">${icon('plus')}Add</button>` })}
     ${list.length ? `<div class="list contacts">${list.map((c) => `<button class="item" data-c="${esc(c.address)}"><span class="avatar" aria-hidden="true">${esc([...c.name][0].toUpperCase())}</span><span class="lab"><b>${esc(c.name)}</b><span class="mono">${esc(short(c.address, 6))}</span></span></button>`).join('')}</div>`
@@ -951,16 +975,16 @@ async function addressBook() {
 }
 
 async function coinsScreen() {
-  S.tab = 'sub';
+  S.tab = 'sub'; showTabs(false);
   app.innerHTML = `${top('Coins', { back: 'co-back' })}${working('Loading…')}`;
   $('#co-back').addEventListener('click', () => go('settings'));
   let coins;
   try { coins = await call('coins'); } catch (e) { if (code(e) === 'LOCKED') return unlockScreen(); app.innerHTML += `<div class="note err">${esc(msg(e))}</div>`; return; }
   const label = (c) => (c.inscriptions ? `${c.inscriptions} inscription${c.inscriptions > 1 ? 's' : ''}` : c.runes ? 'Runes' : c.vault ? 'Vault' : !c.confirmations ? 'Confirming' : c.locked ? 'Won\u2019t be spent' : 'Spendable');
   app.innerHTML = `${top('Coins', { back: 'co-back' })}
-    <p class="muted small">Every output this account holds. Coins with inscriptions or runes, and vault coins, are never used to pay. Mark any other coin "Don\u2019t spend" to keep it out of payments too.</p>
+    <p class="muted small">Every output this account holds. Coins with inscriptions or runes, and vault coins, are never used to pay. Mark any other coin \u201cDon\u2019t spend\u201d to keep it out of payments too.</p>
     ${coins.length ? `<div class="list coins">${coins.map((c) => `<div class="item"><span class="lab"><b>${esc(bsty(c.value))} BSTY</b><small>${esc(label(c))}, <span class="mono">${esc(short(c.outpoint, 6))}</span></small></span>
-      ${c.inscriptions || c.runes || c.vault ? '' : `<button class="btn small${c.locked ? ' primary' : ''}" data-lockc="${esc(c.outpoint)}" data-on="${c.locked ? '0' : '1'}" style="margin-left:auto">${c.locked ? 'Allow' : 'Don\u2019t spend'}</button>`}</div>`).join('')}</div>` : '<div class="empty">No coins yet.</div>'}`;
+      ${c.inscriptions || c.runes || c.vault ? '' : `<button class="btn small${c.locked ? ' primary' : ''}" data-lockc="${esc(c.outpoint)}" data-on="${c.locked ? '0' : '1'}" style="margin-left:auto">${c.locked ? 'Allow spending' : 'Don\u2019t spend'}</button>`}</div>`).join('')}</div>` : '<div class="empty">No coins yet.</div>'}`;
   $('#co-back').addEventListener('click', () => go('settings'));
   $$('[data-lockc]').forEach((b) => b.addEventListener('click', async () => { await call('lockCoin', { outpoint: b.dataset.lockc, locked: b.dataset.on === '1' }); toast(b.dataset.on === '1' ? 'This coin won\u2019t be spent' : 'Coin can be spent'); coinsScreen(); refreshQuiet(); }));
 }
@@ -982,7 +1006,7 @@ async function priceSheet() {
 }
 
 function signScreen() {
-  S.tab = 'sub';
+  S.tab = 'sub'; showTabs(false);
   let type = 'ecdsa';
   app.innerHTML = `${top('Sign a message', { back: 'sg-back' })}
     <p class="muted small">Prove you control ${esc(short(S.status.account.address, 8))} without moving any BSTY. Only sign messages you wrote or understand.</p>
@@ -1003,9 +1027,9 @@ function signScreen() {
 }
 
 function verifyScreen() {
-  S.tab = 'sub';
+  S.tab = 'sub'; showTabs(false);
   app.innerHTML = `${top('Check a signature', { back: 'vf-back' })}
-    <div class="field"><label class="lbl" for="vf-addr">Address</label><input id="vf-addr" class="mono" autocomplete="off" spellcheck="false"></div>
+    <div class="field"><label class="lbl" for="vf-addr">Address</label><input id="vf-addr" type="text" class="mono" autocomplete="off" spellcheck="false"></div>
     <div class="field"><label class="lbl" for="vf-msg">Message</label><textarea id="vf-msg" rows="3"></textarea></div>
     <div class="field"><label class="lbl" for="vf-sig">Signature</label><textarea id="vf-sig" class="mono" rows="3" spellcheck="false"></textarea></div>
     <button class="btn primary block" id="vf-go">Check</button><div id="vf-out" style="margin-top:12px"></div>`;
@@ -1022,36 +1046,58 @@ Object.assign(SCREENS, { home, send, receive, ins: insScreen, tokens, settings }
 
 // ------------------------------------------------------------------ website approvals
 
+/** Keep the background worker awake while an approval window is open; reconnect if Chrome restarted it. */
+function keepAlive() {
+  let port = null;
+  const connect = () => { port = chrome.runtime.connect({ name: 'approval' }); port.onDisconnect.addListener(() => { port = null; }); };
+  connect();
+  setInterval(() => { try { if (!port) connect(); port.postMessage('ping'); } catch { port = null; } }, 20000);
+}
+
+/** Text from a website, shown so nothing can hide: invisible and direction-changing characters become visible codes. */
+const reveal = (t) => esc(t).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, (c) => `<span class="ctl">[U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}]</span>`);
+
+let A = null; // the open request: { id, origin, kind, params, accountName, sameAccount }
+
 async function approve(id) {
   showTabs(false);
-  const keep = chrome.runtime.connect({ name: 'approval' });
-  setInterval(() => keep.postMessage('ping'), 20000);
-  let a;
-  try { a = await call('approval:get', { id }); }
+  keepAlive();
+  try { A = await call('approval:get', { id }); }
   catch (e) { app.innerHTML = `${top('GlobalBoost Wallet')}<div class="note err">${esc(msg(e))}</div><button class="btn block" id="a-close">Close</button>`; $('#a-close').addEventListener('click', () => window.close()); return; }
+  const a = A;
   const host = a.origin.replace(/^https?:\/\//, '');
-  const acct = S.status.account;
-  const site = `<div class="site"><span class="fav" aria-hidden="true">${esc(host[0].toUpperCase())}</span><span><b>${esc(host)}</b><small>${a.origin.startsWith('https://') ? 'Secure connection' : 'Local test site'}</small></span></div>`;
-  const reject = async () => { await call('approval:answer', { id, ok: false }); window.close(); };
+  const letter = /^[\d.:[\]]+$/.test(host) ? '#' : host.replace(/^www\./, '')[0].toUpperCase();
+  const acct = a.accountName ? `<p class="muted small acctline">From <b>${esc(a.accountName)}</b></p>` : '';
+  const site = `<div class="site"><span class="fav" aria-hidden="true">${esc(letter)}</span><span><b>${esc(host)}</b><small>${a.origin.startsWith('https://') ? 'Secure connection' : 'Local test site'}</small></span></div>${a.kind === 'connect' || a.kind === 'unlock' ? '' : acct}
+    ${a.sameAccount === false ? `<div class="note warn">You switched account after this request came in. Switch back to ${esc(a.accountName || 'that account')} to continue, or reject it.</div>` : ''}`;
+  const reject = async () => { await call('approval:answer', { id, ok: false }).catch(() => {}); window.close(); };
 
   if (a.kind === 'connect') {
+    const st = S.status.account;
     app.innerHTML = `${top('Connect to this site?', { mark: true })}${site}
-      ${acct ? `<p class="muted small" style="margin:-4px 0 10px">As <b>${esc(acct.name)}</b> <span class="mono">${esc(short(acct.address, 6))}</span></p>` : ''}
+      ${st ? `<p class="muted small" style="margin:-4px 0 10px">As <b>${esc(st.name)}</b> <span class="mono">${esc(short(st.address, 6))}</span></p>` : ''}
       <ul class="perm"><li>${icon('check')}<span>See your main BSTY address and public key</span></li><li>${icon('check')}<span>See your balance and inscriptions, when the wallet is unlocked</span></li>
         <li>${icon('check')}<span>Ask you to send, sign or inscribe. You approve each request here</span></li><li class="no">${icon('no')}<span>It can never move anything without your approval or see your recovery words</span></li></ul>
       <p class="muted small">Only connect to sites you trust. You can disconnect any time in More.</p>
       <div class="row stick"><button class="btn grow" id="a-no">Cancel</button><button class="btn primary grow" id="a-yes">Connect</button></div>`;
     $('#a-no').addEventListener('click', reject);
-    $('#a-yes').addEventListener('click', async () => { await call('approval:answer', { id, ok: true }); window.close(); });
+    $('#a-yes').addEventListener('click', async (e) => {
+      e.currentTarget.disabled = true;
+      const ok = await call('approval:answer', { id, ok: true }).catch(() => false);
+      if (ok) window.close(); else failScreen('This request has expired. Try again from the website.');
+    });
     return;
   }
 
   const locked = !(await call('status')).unlocked;
   const what = { send: 'send BSTY', sendInscription: 'send an inscription', inscribeTransfer: 'inscribe a BRC-20 transfer', signMessage: 'sign a message', signPsbt: 'sign a transaction', unlock: 'read your wallet' }[a.kind] || 'use your wallet';
-  const continueWith = () => {
-    if (a.kind === 'unlock') return call('approval:answer', { id, ok: true }).then(() => window.close());
+  const continueWith = async () => {
+    if (a.kind === 'unlock') {
+      const ok = await call('approval:answer', { id, ok: true }).catch(() => false);
+      return ok ? window.close() : failScreen('This request has expired. Try again from the website.');
+    }
     return Promise.resolve(({ send: approveSend, sendInscription: approveSendInscription, inscribeTransfer: approveTransfer, signMessage: approveSign, signPsbt: approvePsbt })[a.kind](id, a, site, reject))
-      .catch((e) => { app.innerHTML = `${top('GlobalBoost Wallet', { mark: true })}<div class="note err">${esc(msg(e))}</div><button class="btn block" id="a-no">Reject</button>`; $('#a-no').addEventListener('click', reject); });
+      .catch((e) => failScreen(msg(e)));
   };
   if (locked) {
     app.innerHTML = `${top('Unlock to continue', { mark: true })}${site}<p class="muted">This site wants to ${esc(what)}. Unlock your wallet to ${a.kind === 'unlock' ? 'continue' : 'review it'}.</p>
@@ -1063,40 +1109,52 @@ async function approve(id) {
   continueWith();
 }
 
+/** Something went wrong after the user looked at the request: tell the site what, not "rejected". */
+function failScreen(text) {
+  app.innerHTML = `${top('GlobalBoost Wallet', { mark: true })}<div class="note err">${esc(text)}</div><button class="btn primary block" id="a-x">Close and tell the site</button>`;
+  $('#a-x').addEventListener('click', async () => { await call('approval:fail', { id: A.id, message: text }).catch(() => {}); window.close(); });
+}
+function failBody(e) {
+  if (code(e) === 'BUSY') return;
+  if (code(e) === 'ACCOUNT') { $('#a-body').innerHTML = `<div class="note warn">${esc(msg(e))}</div><button class="btn block" id="a-no2">Reject</button>`; $('#a-no2').addEventListener('click', async () => { await call('approval:answer', { id: A.id, ok: false }).catch(() => {}); window.close(); }); return; }
+  failScreen(msg(e));
+}
+
 function approvedScreen(title, text, rows) {
   app.innerHTML = doneScreen({ title, text, rows, buttons: '<button class="btn primary block" id="a-done">Close</button>' });
   $('#a-done').addEventListener('click', () => window.close());
 }
-function failBody(e, reject) { $('#a-body').innerHTML = `<div class="note err">${esc(msg(e))}</div><button class="btn block" id="a-no2">Close</button>`; $('#a-no2').addEventListener('click', reject); }
 
-/** Shared layout for requests that cost a fee: render the preview, offer fee choice, run on approve. */
-function feeApproval({ id, a, site, reject, title, lead, big, previewRows, warn, yes, working: workText, done }) {
+/** Requests that cost a fee: fee speed first, then what it costs; changing the fee updates the numbers in place. */
+function feeApproval({ id, a, site, reject, title, lead, big, previewRows, warn, yes, working: workText, done, after }) {
   const opts = a.params[2] || {};
   let fee = opts.feeRate || 'normal';
-  const render = async () => {
-    app.innerHTML = `${top(title, { mark: true })}${site}<p class="muted" style="margin-top:-6px">${lead}</p>${big || ''}<div id="a-body">${working('Checking…')}</div>`;
+  app.innerHTML = `${top(title, { mark: true })}${site}<p class="muted" style="margin-top:-6px">${lead}</p>${big || ''}<div id="a-fee"></div><div id="a-body">${working('Checking…')}</div>`;
+  after?.();
+  let fees = null;
+  const seg = () => { $('#a-fee').innerHTML = typeof fee === 'number' ? `<p class="hint">Fee rate set by the site: ${fee} sat/vB.</p>` : `<label class="lbl" style="margin-top:12px">Fee speed</label>${feeSeg(fee, fees)}`; bindFees($('#a-fee'), (f) => { fee = f; body(); }); };
+  const body = async () => {
+    $('#a-body').querySelector('dl')?.classList.add('dim');
     try {
-      const st = await call('sync');
       const p = await call('approval:preview', { id, fee });
-      $('#a-body').innerHTML = `<dl class="kv" style="margin-top:12px">${previewRows(p)}</dl>
-        ${typeof fee === 'number' ? `<p class="hint">Fee rate set by the site: ${fee} sat/vB.</p>` : `<label class="lbl" style="margin-top:14px">Network fee</label>${feeSeg(fee, st.fees)}`}
-        <div class="note warn">${warn}</div>
+      $('#a-body').innerHTML = `<dl class="kv" style="margin-top:12px">${previewRows(p)}</dl><div class="note warn">${warn}</div>
         <div class="row stick"><button class="btn grow" id="a-no">Reject</button><button class="btn primary grow" id="a-yes">${yes}</button></div>`;
-      $$('[data-fee]').forEach((x) => x.addEventListener('click', () => { fee = x.dataset.fee; render(); }));
       $('#a-no').addEventListener('click', reject);
-      $('#a-yes').addEventListener('click', async () => {
-        $('#a-body').innerHTML = working(workText);
-        try { done(await call('approval:run', { id, fee })); } catch (e) { failBody(e, reject); }
+      $('#a-yes').addEventListener('click', async (e) => {
+        e.currentTarget.disabled = true;
+        $('#a-body').innerHTML = working(workText); $('#a-fee').innerHTML = '';
+        try { done(await call('approval:run', { id, fee })); } catch (er) { failBody(er); }
       });
-    } catch (e) { failBody(e, reject); }
+    } catch (e) { failBody(e); }
   };
-  render();
+  call('sync').then((st) => { fees = st.fees; seg(); }).catch(() => seg());
+  body();
 }
 
 function approveSend(id, a, site, reject) {
-  const [, sats] = a.params;
-  feeApproval({ id, a, site, reject, title: 'Send BSTY?', lead: 'This site is asking you to send:',
-    big: `<div class="big-amt">${esc(bsty(sats))} <span class="muted" style="font-size:18px">BSTY</span></div>${usd(sats) ? `<p class="muted small" style="margin:-6px 0 0">≈ ${esc(usd(sats))}</p>` : ''}`,
+  const [, sats, opts = {}] = a.params;
+  feeApproval({ id, a, site, reject, title: 'Send BSTY?', lead: opts.label ? `This site is asking you to send, for <b>${reveal(opts.label)}</b> <span class="muted small">(name given by the site)</span>:` : 'This site is asking you to send:',
+    big: `<div class="big-amt${bsty(sats).length > 12 ? ' long' : ''}">${esc(bsty(sats))} <span class="muted">BSTY</span></div>${usd(sats) ? `<p class="muted small" style="margin:-6px 0 0">≈ ${esc(usd(sats))}</p>` : ''}`,
     previewRows: (p) => `<dt>To</dt><dd class="chunks">${chunks(p.to)}</dd><dt>Network fee</dt><dd>${esc(bsty(p.fee))} BSTY</dd><div class="sep"></div><dt>Total</dt><dd class="tot">${esc(bsty(p.amount + p.fee))} BSTY</dd>`,
     warn: 'Only approve if you expected this payment. It can\u2019t be reversed.', yes: 'Send', working: 'Signing and sending…',
     done: (r) => approvedScreen('Sent', `${esc(bsty(r.amount))} BSTY is on its way to the address the site gave. The site has been told the transaction ID.`, `<dt>Network fee</dt><dd>${esc(bsty(r.fee))} BSTY</dd><dt>Transaction</dt><dd class="mono small">${esc(short(r.txid, 10))}</dd>`) });
@@ -1104,8 +1162,19 @@ function approveSend(id, a, site, reject) {
 
 function approveSendInscription(id, a, site, reject) {
   const [, insId] = a.params;
+  const i = { id: insId };
   feeApproval({ id, a, site, reject, title: 'Send an inscription?', lead: 'This site is asking you to send this inscription:',
-    big: `<p class="mono small" style="word-break:break-all">${esc(insId)}</p>`,
+    big: `<div class="filecard" id="a-ins"><div class="ismall">${thumbHtml(i)}</div><div><b>Inscription</b><span class="muted small mono">${esc(short(insId, 8))}</span></div></div>`,
+    after: async () => {
+      gal.base ||= await call('contentBase').catch(() => null);
+      const meta = await call('inscriptionMeta', { ids: [insId] }).catch(() => ({}));
+      if (meta[insId]) gal.meta.set(insId, meta[insId]);
+      const ct = gal.meta.get(insId)?.contentType || '';
+      if ((ct.startsWith('text/') || ct.includes('json')) && !gal.text.has(insId)) gal.text.set(insId, await call('inscriptionText', { id: insId }).catch(() => ''));
+      const m = gal.meta.get(insId) || {};
+      const card = $('#a-ins');
+      if (card) { card.innerHTML = `<div class="ismall">${thumbHtml(i)}</div><div><b>${esc(num(m.number) || 'Inscription')}</b><span class="muted small">${esc(String(m.contentType || '').split(';')[0])}, <span class="mono">${esc(short(insId, 8))}</span></span></div>`; wireFallbacks(card); }
+    },
     previewRows: (p) => `<dt>To</dt><dd class="chunks">${chunks(p.to)}</dd><dt>Network fee</dt><dd>${esc(bsty(p.fee))} BSTY</dd>`,
     warn: 'Once it\u2019s sent, only the recipient can send it back. Approve only if you meant to sell or give it away.', yes: 'Send', working: 'Signing and sending…',
     done: (r) => approvedScreen('Sent', 'The inscription is on its way. The site has been told the transaction ID.', `<dt>Network fee</dt><dd>${esc(bsty(r.fee))} BSTY</dd><dt>Transaction</dt><dd class="mono small">${esc(short(r.txid, 10))}</dd>`) });
@@ -1113,23 +1182,28 @@ function approveSendInscription(id, a, site, reject) {
 
 function approveTransfer(id, a, site, reject) {
   const [tick, amount] = a.params;
+  const odd = /[^\x21-\x7e]/.test(tick);
   feeApproval({ id, a, site, reject, title: 'Inscribe a transfer?', lead: 'This site is asking you to make this BRC-20 amount ready to send:',
-    big: `<div class="big-amt">${tokenAmt(amount)} <span class="muted" style="font-size:18px">${esc(tick)}</span></div>`,
-    previewRows: (p) => `<dt>Cost</dt><dd class="tot">${esc(bsty(p.total))} BSTY</dd><dt>Inscribed to</dt><dd class="mono small">${esc(short(p.destination, 8))}</dd>`,
+    big: `<div class="big-amt">${tokenAmt(amount)} <span class="muted">${reveal(tick)}</span></div>${odd ? '<div class="note warn">This ticker has unusual letters. Check it\u2019s the token you mean.</div>' : ''}`,
+    previewRows: (p) => `<dt>Total</dt><dd class="tot">${esc(bsty(p.total))} BSTY</dd><dt>Inscribed to</dt><dd class="mono small">${esc(short(p.destination, 8))}</dd>`,
     warn: 'This inscribes a transfer to your own address. Nothing leaves your wallet until you send it.', yes: 'Inscribe', working: 'Signing and sending two transactions…',
-    done: (r) => approvedScreen('Inscribed', 'The transfer is inscribed. It\u2019s ready to send once it confirms.', `<dt>Cost</dt><dd>${esc(bsty(r.total))} BSTY</dd><dt>Inscription</dt><dd class="mono small">${esc(short(r.id, 10))}</dd>`) });
+    done: (r) => approvedScreen('Inscribed', 'The transfer is inscribed. It\u2019s ready to send once it confirms.', `<dt>Total</dt><dd>${esc(bsty(r.total))} BSTY</dd><dt>Inscription</dt><dd class="mono small">${esc(short(r.id, 10))}</dd>`) });
 }
 
 function approveSign(id, a, site, reject) {
   const [message, type] = a.params;
   app.innerHTML = `${top('Sign this message?', { mark: true })}${site}
     <p class="muted" style="margin-top:-6px">Signing proves you control ${esc(short(S.status.account.address, 6))}. It doesn\u2019t move any BSTY.</p>
-    <pre class="msgbox">${esc(message)}</pre><p class="hint">${type === 'bip322-simple' ? 'BIP-322 signature' : 'Standard signature'}</p>
+    <pre class="msgbox" id="a-msg" tabindex="0">${reveal(message)}</pre><p class="hint" id="a-hint">${type === 'bip322-simple' ? 'BIP-322 signature' : 'Standard signature'}, ${message.split('\n').length.toLocaleString()} line${message.includes('\n') ? 's' : ''}</p>
     <div id="a-body"><div class="note warn">Only sign messages you understand. Never sign something that looks like a transaction or a promise you didn\u2019t make.</div>
     <div class="row stick"><button class="btn grow" id="a-no">Reject</button><button class="btn primary grow" id="a-yes">Sign</button></div></div>`;
+  const box = $('#a-msg'), yes = $('#a-yes');
+  const atEnd = () => box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
+  if (!atEnd()) { yes.disabled = true; $('#a-hint').textContent += '. Scroll to the end to sign.'; box.addEventListener('scroll', () => { if (atEnd()) yes.disabled = false; }); }
   $('#a-no').addEventListener('click', reject);
-  $('#a-yes').addEventListener('click', async () => {
-    try { await call('approval:run', { id }); approvedScreen('Signed', 'The site has the signature.', ''); } catch (e) { failBody(e, reject); }
+  yes.addEventListener('click', async () => {
+    yes.disabled = true;
+    try { await call('approval:run', { id }); approvedScreen('Signed', 'The site has the signature.', ''); } catch (e) { failBody(e); }
   });
 }
 
@@ -1137,23 +1211,35 @@ async function approvePsbt(id, a, site, reject) {
   const [hexs, , many] = a.params;
   app.innerHTML = `${top(many ? `Sign ${hexs.length} transactions?` : 'Sign this transaction?', { mark: true })}${site}<div id="a-body">${working('Reading it…')}</div>`;
   let views;
-  try { views = await call('approval:preview', { id }); } catch (e) { return failBody(e, reject); }
-  const sh = (t) => (!t ? '' : { 1: 'ALL', 2: 'NONE', 3: 'SINGLE', 0x81: 'ALL|ANYONECANPAY', 0x82: 'NONE|ANYONECANPAY', 0x83: 'SINGLE|ANYONECANPAY' }[t] || `0x${t.toString(16)}`);
+  try { views = await call('approval:preview', { id }); } catch (e) { return failBody(e); }
+  const sh = (t) => (!t ? '' : { 1: 'ALL', 0x81: 'ALL|ANYONECANPAY', 0x83: 'SINGLE|ANYONECANPAY' }[t] || `0x${t.toString(16)}`);
   const row = (x, side) => `<div class="pio${x.mine ? ' mine' : ''}"><span class="lab"><b>${x.value === null ? '?' : esc(bsty(x.value))} BSTY</b><small class="mono">${x.address ? esc(short(x.address, 6)) : side === 'in' ? esc(short(`${x.txid}:${x.vout}`, 6)) : 'no address'}</small></span>
-    <span class="tags">${x.mine ? '<span class="tag you">You</span>' : ''}${x.inscriptions?.length ? `<span class="tag warn">${x.inscriptions.length} inscription${x.inscriptions.length > 1 ? 's' : ''}</span>` : ''}${x.runes ? '<span class="tag warn">runes</span>' : ''}${sh(x.sighash) ? `<span class="tag">${sh(x.sighash)}</span>` : ''}</span></div>`;
-  const anyAssets = views.some((v) => v.assets), anyOdd = views.some((v) => v.inputs.some((x) => x.mine && x.sighash && x.sighash !== 1));
+    <span class="tags">${x.signs ? '<span class="tag you">You sign</span>' : x.mine ? '<span class="tag">Yours</span>' : ''}${x.script ? '<span class="tag">script path</span>' : ''}${x.inscriptions?.length ? `<span class="tag warn">${x.inscriptions.length} inscription${x.inscriptions.length > 1 ? 's' : ''}</span>` : ''}${x.runes ? '<span class="tag warn">runes</span>' : ''}${x.unknownAssets ? '<span class="tag warn">contents unknown</span>' : ''}${x.signs && sh(x.sighash) ? `<span class="tag">${sh(x.sighash)}</span>` : ''}</span></div>`;
+  const anyAssets = views.some((v) => v.assets), anyUnknown = views.some((v) => v.unknown), listing = views.some((v) => v.listing);
   $('#a-body').innerHTML = `${views.map((v, n) => `${many ? `<h3>Transaction ${n + 1}</h3>` : ''}
     <dl class="kv"><dt>Your balance change</dt><dd class="tot ${v.net >= 0 ? 'chg-up' : ''}">${esc(bsty(v.net, { sign: true }))} BSTY</dd>${v.fee !== null ? `<dt>Network fee</dt><dd>${esc(bsty(v.fee))} BSTY</dd>` : ''}<dt>You sign</dt><dd>${v.signs} input${v.signs === 1 ? '' : 's'}</dd></dl>
     <details class="pdetails"><summary>Inputs and outputs</summary><h4>Spends</h4>${v.inputs.map((x) => row(x, 'in')).join('')}<h4>Pays</h4>${v.outputs.map((x) => row(x, 'out')).join('')}</details>`).join('')}
     ${anyAssets ? '<div class="note warn"><b>This signs coins that hold inscriptions or runes.</b> That is normal when you list or sell one on a marketplace. If you didn\u2019t mean to, reject it.</div>' : ''}
-    ${anyOdd ? '<div class="note warn">Part of this signature lets others add to the transaction (a listing). Your signed coins can only be spent the way shown.</div>' : ''}
+    ${anyUnknown ? '<div class="note warn">The wallet can\u2019t confirm whether some coins you sign hold inscriptions. Refresh your wallet first if you\u2019re unsure.</div>' : ''}
+    ${listing ? '<div class="note warn">This is a listing-style signature (ANYONECANPAY): others can add their own coins to the transaction. What you sign stays fixed: your coins can only pay the outputs your signature covers.</div>' : ''}
     <div class="note warn">Only sign if you understand what this does. Signed transactions can\u2019t be taken back.</div>
     <div class="row stick"><button class="btn grow" id="a-no">Reject</button><button class="btn primary grow" id="a-yes">Sign</button></div>`;
   $('#a-no').addEventListener('click', reject);
-  $('#a-yes').addEventListener('click', async () => {
+  $('#a-yes').addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
     $('#a-body').innerHTML = working('Signing…');
-    try { await call('approval:run', { id }); approvedScreen('Signed', 'The site has the signed transaction. It goes out only when the site sends it.', ''); } catch (e) { failBody(e, reject); }
+    try { await call('approval:run', { id }); approvedScreen('Signed', 'The site has the signed transaction. It goes out only when the site sends it.', ''); } catch (er) { failBody(er); }
   });
 }
+
+// Locked elsewhere (auto-lock, another window): stop showing the wallet.
+chrome.storage.session.onChanged.addListener(async (ch) => {
+  if (!ch.unlocked || ch.unlocked.newValue) return;
+  const st = await call('status').catch(() => null);
+  if (!st || !st.exists || st.unlocked) return; // removed, or unlocked again meanwhile
+  S.status = st;
+  if (document.body.classList.contains('window')) location.reload();
+  else if (S.tab !== 'locked') { closeSheets(); unlockScreen(); }
+});
 
 boot().catch((e) => { app.innerHTML = `<div class="note err">${esc(msg(e))}</div>`; });
