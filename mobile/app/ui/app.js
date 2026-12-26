@@ -185,13 +185,48 @@ async function loadTicker() {
 
 // ------------------------------------------------------------------ onboarding
 
+// ------------------------------------------------------------------ 3D splash (like the BSTY Ordinals site hero)
+
+// A small original pixel artwork: a mirrored 8x8 pattern in brand colours, the same every time.
+function pixelArt() {
+  const pal = ['#0D1E45', '#E1051D', '#7CC4FF', '#F3F6FC', '#003180'];
+  let seed = 20141225, rects = '';
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 4; x++) {
+    const r = rnd(); if (r < 0.34) continue;
+    const c = pal[1 + Math.floor(rnd() * 4)];
+    rects += `<rect x="${x}" y="${y}" width="1" height="1" fill="${c}"/><rect x="${7 - x}" y="${y}" width="1" height="1" fill="${c}"/>`;
+  }
+  return `<svg viewBox="-1 -1 10 10" shape-rendering="crispEdges"><rect x="-1" y="-1" width="10" height="10" fill="${pal[0]}"/>${rects}</svg>`;
+}
+function splash(compact = false) {
+  const edge = Array.from({ length: 12 }, (_, i) => `<i style="--z:${i - 5.5}"></i>`).join('');
+  const coin = `<div class="sp-coin"><div class="coin"><div class="face front"><img src="img/globalboost-g.svg" alt=""></div>${edge}<div class="face back"><span>BSTY</span></div></div></div>`;
+  return `<div class="splash${compact ? ' compact' : ''}" aria-hidden="true"><div class="sp-glow"></div><div class="sp-stars"></div>
+    <div class="sp-stage">
+      ${compact ? '' : `<div class="sp-card left"><div class="sp-media brc"><b>BSTY</b><span class="op">mint</span><small>1,000</small></div><div class="sp-cap"><b>#2,002</b><small>BRC-20</small></div></div>
+      <div class="sp-card right"><div class="sp-media">${pixelArt()}</div><div class="sp-cap"><b>#1,337</b><small>image</small></div></div>`}
+      ${coin}<div class="sp-floor"></div>
+    </div></div>`;
+}
+// Tilt the scene a little with the phone (or the pointer), like looking around it.
+function tiltSplash() {
+  const st = $('.sp-stage'); if (!st || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const set = (x, y) => { st.style.setProperty('--tx', `${Math.max(-1, Math.min(1, x)) * 9}deg`); st.style.setProperty('--ty', `${Math.max(-1, Math.min(1, y)) * 7}deg`); };
+  const onTilt = (e) => { if (!document.contains(st)) return window.removeEventListener('deviceorientation', onTilt); if (e.gamma != null) set(e.gamma / 30, (e.beta - 45) / 40); };
+  const onMove = (e) => { if (!document.contains(st)) return window.removeEventListener('pointermove', onMove); set(e.clientX / innerWidth * 2 - 1, e.clientY / innerHeight * 2 - 1); };
+  window.addEventListener('deviceorientation', onTilt); window.addEventListener('pointermove', onMove);
+}
+
 function welcome() {
   showTabs(false);
-  app.innerHTML = `<div class="hero"><img src="img/globalboost-g.svg" alt=""><h1>Your BSTY, in your pocket</h1>
+  app.innerHTML = `${splash()}
+    <div class="splash-copy"><h1 class="splash-title"><span class="grad">Your BSTY, in your pocket</span></h1>
     <p>Send, receive and inscribe on GlobalBoost. Your keys are made on this phone and never leave it.</p></div>
     <div class="stack"><button class="btn primary block" id="w-new">Create a wallet</button>
     <button class="btn block" id="w-restore">I already have a wallet</button>
     <p class="muted small">A new wallet gives you 12 recovery words to write down. Already have them? Restore your wallet with those words.</p></div>`;
+  tiltSplash();
   $('#w-new').addEventListener('click', showWords);
   $('#w-restore').addEventListener('click', restoreView);
 }
@@ -299,7 +334,7 @@ function setPassword(restoring = false) {
 
 function lockScreen() {
   showTabs(false);
-  app.innerHTML = `<div class="hero"><img src="img/globalboost-g.svg" alt=""><h1>Welcome back</h1><p>Enter your password to open your wallet.</p></div>
+  app.innerHTML = `${splash(true)}<div class="splash-copy"><h1 class="splash-title"><span class="grad">Welcome back</span></h1><p>Enter your password to open your wallet.</p></div>
     <div class="field"><label class="lbl" for="u-pw">Password</label><input id="u-pw" type="password" autocomplete="current-password"><div class="err" id="u-err"></div></div>
     <button class="btn primary block" id="u-go">Unlock</button>`;
   const go = async () => {
@@ -307,6 +342,7 @@ function lockScreen() {
     try { await invoke('unlock', { password: $('#u-pw').value }); S.status = await invoke('status'); enter(); }
     catch (e) { $('#u-err').textContent = msg(e); b.disabled = false; b.textContent = 'Unlock'; $('#u-pw').select(); }
   };
+  tiltSplash();
   $('#u-go').addEventListener('click', go);
   $('#u-pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
   $('#u-pw').focus();
