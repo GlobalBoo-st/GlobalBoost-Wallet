@@ -1,0 +1,62 @@
+name: android-scan
+
+# Diagnostic: runs the release Android build (with WebView debugging on) in an emulator,
+# opens the QR scanner the way the app does, and saves the crash log.
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/android-scan.yml", "mobile/app/tests/android_scan.py"]
+  workflow_dispatch:
+
+jobs:
+  scan:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mobile-android-x86
+          workspaces: ". -> target"
+      - name: Set up the Android project
+        working-directory: mobile/app
+        run: |
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          npm install --no-audit --no-fund
+          npx tauri android init --ci
+          npx tauri icon src-tauri/icons/icon.png
+      - name: Build the release APK for the emulator (x86_64, WebView debugging on)
+        working-directory: mobile/app
+        run: npx tauri android build --apk --target x86_64 --features devtools --ci
+      - name: Sign with a throwaway key
+        run: |
+          set -eu
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          APK=$(find mobile/app/src-tauri/gen/android -name '*release*unsigned*.apk' | head -1)
+          "$BT/zipalign" -f -p 4 "$APK" aligned.apk
+          keytool -genkeypair -keystore t.jks -alias t -keyalg RSA -keysize 2048 -validity 30 -storepass testtest -keypass testtest -dname "CN=test" >/dev/null 2>&1
+          "$BT/apksigner" sign --ks t.jks --ks-pass pass:testtest --ks-key-alias t --out "$RUNNER_TEMP/app.apk" aligned.apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - run: pip install websocket-client==1.8.0
+      - name: Open the scanner in the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
+          script: python3 mobile/app/tests/android_scan.py "$RUNNER_TEMP/app.apk" "$RUNNER_TEMP/scan"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: android-scan-log, path: "${{ runner.temp }}/scan", if-no-files-found: ignore }

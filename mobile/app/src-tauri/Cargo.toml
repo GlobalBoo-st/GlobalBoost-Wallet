@@ -28,3 +28,7 @@ getrandom = "0.2"
 # Camera QR scanning (Android only).
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-barcode-scanner = "2"
+
+[features]
+# Only for diagnostic builds (the emulator QR test): lets the test drive the WebView.
+devtools = ["tauri/devtools"]
