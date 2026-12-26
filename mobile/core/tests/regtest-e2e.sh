@@ -201,15 +201,15 @@ if [ -n "${EXT_DRIVER:-}" ]; then
     || fail "the phone wallet doesn't see the extension's inscription in the vault"
   step "extension: speeds up a payment (BIP125 replacement at 5 sat/vB)"
   b2=$(w2 sync | jq -r .spendable)
-  x1 speedup "$A2" 0.1 | tee "$WORK/xrbf.json"
+  x1 speedup "$A2" 0.02 | tee "$WORK/xrbf.json"
   jq -e '.fee > .oldFee' "$WORK/xrbf.json" >/dev/null || fail "the replacement didn't raise the fee"
   mine 1
-  w2 sync | jq -e --argjson b "$b2" '.spendable == $b + 10000000' >/dev/null || fail "W2 didn't receive the sped-up 0.1 BSTY exactly once"
+  w2 sync | jq -e --argjson b "$b2" '.spendable == $b + 2000000' >/dev/null || fail "W2 didn't receive the sped-up 0.02 BSTY exactly once"
   step "extension: signs a PSBT and broadcasts it"
   b2=$(w2 sync | jq -r .spendable)
-  x1 psbt "$A2" 0.05 | tee "$WORK/xpsbt.json"
+  x1 psbt "$A2" 0.01 | tee "$WORK/xpsbt.json"
   mine 1
-  w2 sync | jq -e --argjson b "$b2" '.spendable == $b + 5000000' >/dev/null || fail "W2 didn't receive the PSBT's 0.05 BSTY"
+  w2 sync | jq -e --argjson b "$b2" '.spendable == $b + 1000000' >/dev/null || fail "W2 didn't receive the PSBT's 0.01 BSTY"
   step "extension: sends everything; the vault and all three inscriptions stay"
   x1 send "$A2" max 2 | tee "$WORK/xmax.json"
   mine 1
