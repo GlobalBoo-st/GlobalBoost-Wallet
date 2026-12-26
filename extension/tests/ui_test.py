@@ -296,6 +296,24 @@ try:
 
         step("remove")
         pg.click("#st-del"); pg.fill("#ap-pw", "correct horse"); pg.click("#ap-ok"); pg.wait_for_selector("#w-new")
+
+        step("create a new wallet while Chrome stops the background worker")
+        pg.click("#w-new"); pg.wait_for_selector("ol.words li")
+        words = [li.inner_text().strip() for li in pg.query_selector_all("ol.words li")]
+        assert len(words) == 12
+        cdp = ctx.new_cdp_session(pg)
+        cdp.send("ServiceWorker.enable"); cdp.send("ServiceWorker.stopAllWorkers")  # what Chrome does after ~30 s idle
+        time.sleep(1)
+        pg.check("#w-ok"); pg.click("#w-next")
+        for el in pg.query_selector_all("input[id^=v]"):
+            el.fill(words[int(el.get_attribute("id")[1:])])
+        pg.click("#v-ok"); pg.wait_for_selector("#p1")
+        pg.fill("#p1", "another horse"); pg.fill("#p2", "another horse"); pg.click("#p-ok")
+        until(pg, "!!document.querySelector('.balance')", 30)
+        assert pg.inner_text("#p-err") == "" if pg.query_selector("#p-err") else True
+        pg.click("[data-tab=settings]"); pg.click("#st-words"); pg.fill("#ap-pw", "another horse"); pg.click("#ap-ok")
+        pg.wait_for_selector(".sheet ol.words li")
+        assert [li.inner_text().strip() for li in pg.query_selector_all(".sheet ol.words li")] == words, "saved words differ from the ones shown"
         ctx.close()
 except Exception:
     print('page errors so far:', errors, flush=True)

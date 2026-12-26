@@ -231,7 +231,11 @@ function setPassword(restoreWords) {
     if (a !== b) { err.textContent = 'The two passwords don\u2019t match.'; return; }
     const btn = ev.currentTarget; btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${restoring ? 'Restoring…' : 'Creating…'}`;
     try {
-      await call('create', restoring ? { password: a, words: restoreWords } : { password: a });
+      // Pass the words from this screen: Chrome stops the background worker when it's idle,
+      // so it may not remember words it made a few minutes ago.
+      const words = restoring ? restoreWords : newWords;
+      if (!words) throw new Error('Start again: the recovery words were cleared.');
+      await call('create', { password: a, words });
       newWords = null; S.status = await call('status');
       toast(restoring ? 'Wallet restored' : 'Wallet created'); enter();
     } catch (e) { err.textContent = msg(e); btn.disabled = false; btn.textContent = restoring ? 'Restore wallet' : 'Create wallet'; }
