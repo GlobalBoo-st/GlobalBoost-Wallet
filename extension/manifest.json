@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "GlobalBoost Wallet",
   "short_name": "GlobalBoost",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "BSTY wallet for Chrome and Brave: send and receive BSTY, inscriptions, BRC-20 and runes, and connect to GlobalBoost websites. Your keys stay in your browser.",
   "icons": {
     "16": "icons/icon16.png",
@@ -28,6 +28,7 @@
   ],
   "host_permissions": [
     "https://ordinals.globalboo.st/*",
+    "https://api.coinpaprika.com/*",
     "https://www.biconomy.com/*",
     "https://api.freiexchange.com/*"
   ],

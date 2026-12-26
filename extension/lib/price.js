@@ -1,10 +1,12 @@
-// The BSTY price in US dollars, from the same public markets as the desktop and Android
-// wallets: Biconomy BSTY/USDT first, otherwise FreiExchange BSTY/BTC valued at Biconomy's
-// BTC/USDT. Only these two hosts are contacted, with no cookies or identifiers.
+// The BSTY price in US dollars. First the same live quote globalboo.st shows (CoinPaprika,
+// asset bsty-globalboost-y), so the wallet and the website agree. If that can't be reached:
+// Biconomy BSTY/USDT, then FreiExchange BSTY/BTC valued at Biconomy's BTC/USDT, as in the
+// desktop and Android wallets. No cookies or identifiers are sent.
 export const MARKETS = [
   { name: 'Biconomy', pair: 'BSTY/USDT', url: 'https://www.biconomy.com/exchange/BSTY_USDT' },
   { name: 'FreiExchange', pair: 'BSTY/BTC', url: 'https://freiexchange.com/market/BSTY/BTC' },
 ];
+const PAPRIKA = 'https://api.coinpaprika.com/v1/tickers/bsty-globalboost-y';
 const BICONOMY = 'https://www.biconomy.com/api/v1/tickers';
 const FREI = 'https://api.freiexchange.com/public/ticker/BSTY';
 
@@ -15,6 +17,11 @@ async function getJson(url) {
   const t = setTimeout(() => ctl.abort(), 12000);
   try { const r = await fetch(url, { signal: ctl.signal, credentials: 'omit' }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return await r.json(); }
   finally { clearTimeout(t); }
+}
+
+export function fromPaprika(j) {
+  const q = j?.quotes?.USD;
+  return { bstyUsd: num(q?.price), change: q && Number.isFinite(Number(q.percent_change_24h)) ? Number(q.percent_change_24h) : null };
 }
 
 export function fromBiconomy(j) {
@@ -30,6 +37,8 @@ export function fromFrei(j) {
 }
 
 export async function fetchPrice() {
+  const pp = await getJson(PAPRIKA).then(fromPaprika).catch(() => null);
+  if (pp?.bstyUsd) return { usd: pp.bstyUsd, change: pp.change, source: 'CoinPaprika, as on globalboo.st', at: Date.now() };
   const [b, f] = await Promise.allSettled([getJson(BICONOMY).then(fromBiconomy), getJson(FREI).then(fromFrei)]);
   const bi = b.status === 'fulfilled' ? b.value : {};
   const fr = f.status === 'fulfilled' ? f.value : {};

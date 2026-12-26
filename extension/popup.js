@@ -970,6 +970,7 @@ async function priceSheet() {
       <p class="muted small">From ${esc(p.source)}, ${esc(new Date(p.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }))}. Your balance: ${S.data?.balance ? esc(usd(S.data.balance.spendable + S.data.balance.pending)) : '…'}</p>`
     : '<p class="muted">The markets couldn\u2019t be reached just now.</p>'}
     <h3>Trade BSTY</h3><div class="group">
+      <button class="link" data-url="https://globalboo.st/"><div class="mkt"><div class="mid"><b>globalboo.st</b><span>Price chart and markets</span></div>${icon('ext')}</div></button>
       <button class="link" data-url="https://www.biconomy.com/exchange/BSTY_USDT"><div class="mkt"><div class="mid"><b>BSTY/USDT</b><span>Biconomy</span></div>${icon('ext')}</div></button>
       <button class="link" data-url="https://freiexchange.com/market/BSTY/BTC"><div class="mkt"><div class="mid"><b>BSTY/BTC</b><span>FreiExchange</span></div>${icon('ext')}</div></button></div>
     <div class="actions"><button class="btn primary" data-x>Done</button></div>`,

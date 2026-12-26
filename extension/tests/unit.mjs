@@ -15,7 +15,7 @@ import { POSTAGE, revealScript, leafHash } from '../lib/script.js';
 import { recoverEcdsa, signBip322, verifyBip322 } from '../lib/message.js';
 import { createPsbt, decodePsbt, IN } from '../lib/psbt.js';
 import { addressOf, parsePrivateKey } from '../lib/address.js';
-import { fromBiconomy, fromFrei } from '../lib/price.js';
+import { fromBiconomy, fromFrei, fromPaprika } from '../lib/price.js';
 import { KeyWallet } from '../lib/wallet.js';
 import { vsize } from '../lib/tx.js';
 
@@ -271,6 +271,8 @@ ok('recovery phrase encryption');
   for (const a of ['gb1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqjyrlsq']) assert.equal(await addressOf(net, await scriptFor(net, a)), a);
   assert.equal(await addressOf(net, Uint8Array.of(0x6a, 1, 2)), null);
   assert.deepEqual(fromBiconomy({ ticker: [{ symbol: 'BSTY_USDT', last: '0.0123', change: '-2.5' }, { symbol: 'BTC_USDT', last: '90000' }] }), { bstyUsd: 0.0123, change: -2.5, btcUsd: 90000 });
+  assert.deepEqual(fromPaprika({ id: 'bsty-globalboost-y', quotes: { USD: { price: 0.0192, percent_change_24h: 0.67 } } }), { bstyUsd: 0.0192, change: 0.67 });
+  assert.equal(fromPaprika({}).bstyUsd, null);
   assert.equal(fromFrei({ BSTY_BTC: [{ last: '0.00000015', percent_change_24h: '1' }] }).bstyBtc, 0.00000015);
   ok('accounts, imported keys, address display, prices');
 }
