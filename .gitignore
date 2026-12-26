@@ -12,3 +12,4 @@ build-desktop.log
 ui/assets/geo/
 vendor/bootstrap/
 bootstrap-out/
+__pycache__/
