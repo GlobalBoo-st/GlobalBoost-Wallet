@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>Test dApp</title>
+<h1>Test dApp</h1><p id="out">waiting</p>
+<script>
+  window.events = [];
+  window.addEventListener('globalboost#initialized', () => { document.getElementById('out').textContent = 'provider ready'; });
+  if (window.globalboost) document.getElementById('out').textContent = 'provider ready';
+  setTimeout(() => window.globalboost && window.globalboost.on('accountsChanged', (a) => window.events.push(a)), 0);
+</script>

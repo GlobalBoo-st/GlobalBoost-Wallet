@@ -1,0 +1,103 @@
+name: extension
+
+on:
+  push:
+    branches: [main]
+    paths: ["extension/**", "mobile/core/**", ".github/workflows/extension.yml"]
+  pull_request:
+    paths: ["extension/**", ".github/workflows/extension.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: browser extension (unit, browser, regtest)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Unit tests (BIP39, BIP32, BIP86, BIP340, BIP341 vectors, signing, encryption)
+        run: node extension/tests/unit.mjs
+      - name: Browser test (Chromium with the extension loaded)
+        run: |
+          pip install playwright==1.49.1
+          python -m playwright install --with-deps chromium
+          python extension/tests/ui_test.py "$RUNNER_TEMP/shots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: extension-screens, path: "${{ runner.temp }}/shots", if-no-files-found: ignore }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mobile-core
+      - name: Build the phone wallet test driver (to compare against)
+        run: cargo build --release -p gbwallet --bin gbwallet-cli
+      - name: Install GlobalBoost Core 25
+        run: |
+          set -eu
+          REL=https://github.com/GlobalBoost/GlobalBoost-Y/releases/download/v25.x
+          TGZ=globalboost-25.0.0-x86_64-pc-linux-gnu.tar.gz
+          TGZ_SHA=60ba638934e15137f2aaffdf21da68ba546fb27864bf81ca14fe7b3f75d2e26c
+          MIRROR=https://github.com/GlobalBoo-st/GlobalBoost-Wallet/releases/download/v0.6.0/GlobalBoost_0.6.0_amd64.deb
+          MIRROR_SHA=e0daa848fa119624bb6586fb76a2cf21175c5941fa4b8510e77ed9c19b6e50c1
+          BIN_SHA=d75efe8f5831ea2377bf79ce17f4406b665bd19f0516cf1c95d8d557594d0f2d
+          cd "$RUNNER_TEMP"
+          if curl -fsSL --retry 3 -o core.tgz "$REL/$TGZ" && echo "$TGZ_SHA  core.tgz" | sha256sum -c -; then
+            tar -xzf core.tgz && sudo install -m 0755 x86_64-pc-linux-gnu/globalboostd /usr/local/bin/globalboostd
+          else
+            curl -fsSL --retry 3 -o gb.deb "$MIRROR" && echo "$MIRROR_SHA  gb.deb" | sha256sum -c -
+            dpkg-deb -x gb.deb deb && sudo install -m 0755 deb/usr/bin/globalboostd /usr/local/bin/globalboostd
+          fi
+          echo "$BIN_SHA  /usr/local/bin/globalboostd" | sha256sum -c -
+      - name: Fetch bsty-ord and the BSTY Ordinals site (light-wallet API)
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o ord.tgz https://github.com/globaltoshi/BSTY-Ordinals/releases/download/v0.3.2/bsty-ordinals-v0.3.2-linux-x86_64.tar.gz
+          echo "b84001132971b63904f25d6ae7164fde647a641b3ea41321de357c3215f1e58f  ord.tgz" | sha256sum -c -
+          tar -xzf ord.tgz
+          git clone --depth 1 https://github.com/globaltoshi/BSTY-Ordinals.git bsty-ordinals
+      - name: Regtest end to end (phone wallet, then the extension on the same chain)
+        env:
+          EXT_DRIVER: extension/tests/regtest_driver.mjs
+        run: |
+          chmod +x mobile/core/tests/regtest-e2e.sh
+          mobile/core/tests/regtest-e2e.sh target/release/gbwallet-cli \
+            "$RUNNER_TEMP/bsty-ordinals-v0.3.2-linux-x86_64/bsty-ord" /usr/local/bin/globalboostd "$RUNNER_TEMP/bsty-ordinals" | tee "$RUNNER_TEMP/e2e.log"
+          grep -q "browser extension)" "$RUNNER_TEMP/e2e.log"
+
+  package:
+    name: package and release
+    needs: test
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Zip the extension
+        id: zip
+        run: |
+          set -eu
+          VER=$(jq -r .version extension/manifest.json)
+          OUT="GlobalBoost-Wallet-Extension-$VER.zip"
+          cd extension
+          zip -r -X "../$OUT" . -x 'tests/*' -x 'release-notes/*' -x 'package.json'
+          cd ..
+          unzip -l "$OUT" | grep -q ' manifest.json$'
+          sha256sum "$OUT" > "$OUT.sha256"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"; echo "zip=$OUT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with: { name: extension-zip, path: "GlobalBoost-Wallet-Extension-*.zip*" }
+      - name: Publish the release
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          TAG="extension-v${{ steps.zip.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG already exists; nothing to publish"; exit 0; fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "GlobalBoost Wallet for Chrome and Brave ${{ steps.zip.outputs.version }}" \
+            --notes-file "extension/release-notes/$TAG.md" "${{ steps.zip.outputs.zip }}" "${{ steps.zip.outputs.zip }}.sha256"

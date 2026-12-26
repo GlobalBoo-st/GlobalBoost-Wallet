@@ -174,4 +174,30 @@ w1 sync | tee "$WORK/s1g.json"
 jq -e --argjson b "$before" '.inVault == 0 and .spendable > $b and (.vaultInscriptions | length) == 2' "$WORK/s1g.json" >/dev/null \
   || fail "vault sweep didn't move only the plain BSTY"
 
-printf '\nPASS: light wallet end to end (receive, send, inscription vault, send max keeps inscriptions, transfers, batch transfer, vault sweep, inscribing)\n'
+if [ -n "${EXT_DRIVER:-}" ]; then
+  # The browser extension's wallet code (extension/lib, run in Node) on the same chain and words.
+  x1() { GBW_WORDS="$W1" node "$EXT_DRIVER" "$SERVER" "$@"; }
+  step "extension: same addresses as the phone wallet for the same words"
+  x1 addresses | tee "$WORK/xa.json"
+  jq -e --arg a "$A1" --arg b "$A1B" --arg v "$V1" '.receive0 == $a and .receive1 == $b and .vault0 == $v' "$WORK/xa.json" >/dev/null \
+    || fail "extension addresses differ from the phone wallet's"
+  step "extension: same balance as the phone wallet"
+  x1 sync | tee "$WORK/xs.json"
+  w1 sync > "$WORK/s1h.json"
+  jq -e --slurpfile p "$WORK/s1h.json" '.spendable == $p[0].spendable and .usedChange == $p[0].usedChange and (.vaultInscriptions | length) == 2' "$WORK/xs.json" >/dev/null \
+    || fail "extension balance differs from the phone wallet's"
+  step "extension: sends 0.7 BSTY to W2"
+  b2=$(w2 sync | jq -r .spendable)
+  x1 send "$A2" 0.7 2 | tee "$WORK/xsend.json"
+  mine 1
+  w2 sync | jq -e --argjson b "$b2" '.spendable == $b + 70000000' >/dev/null || fail "W2 didn't receive the extension's 0.7 BSTY"
+  step "extension: sends everything; the vault and both inscriptions stay"
+  x1 send "$A2" max 2 | tee "$WORK/xmax.json"
+  mine 1
+  w1 sync | tee "$WORK/s1i.json"
+  jq -e '.spendable == 0 and (.vaultInscriptions | length) == 2' "$WORK/s1i.json" >/dev/null || fail "the extension's send max touched the vault"
+  x1 sync | jq -e '.spendable == 0 and .pending == 0' >/dev/null || fail "extension still shows BSTY after sending everything"
+  EXT_PASS=", browser extension"
+fi
+
+printf '\nPASS: light wallet end to end (receive, send, inscription vault, send max keeps inscriptions, transfers, batch transfer, vault sweep, inscribing%s)\n' "${EXT_PASS:-}"
