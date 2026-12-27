@@ -153,3 +153,69 @@ input:focus-visible, textarea:focus-visible, .check input:focus-visible { outlin
 .list > div.item:last-child { border-bottom: 0; padding-bottom: 6px; }
 /* 21 long wallet names */
 h3.wname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------------------------------------------------------- 0.3: the spark */
+/* A light runs around the window's edge at a steady speed (pathLength 100 = one lap), with a
+   fading red trail behind a white head. A second spark joins while the wallet signs or sends,
+   and the whole edge flashes green when that succeeds. */
+@keyframes spark-lap { from { stroke-dashoffset: var(--o); } to { stroke-dashoffset: calc(var(--o) - 100); } }
+@keyframes spark-ok { 0% { opacity: 0; } 18% { opacity: .95; } 100% { opacity: 0; } }
+@keyframes spark-in { from { opacity: 0; } to { opacity: 1; } }
+.spark { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 60; overflow: visible; }
+.spark rect { x: 1.25px; y: 1.25px; width: calc(100% - 2.5px); height: calc(100% - 2.5px); rx: 10px; fill: none; stroke-linecap: round; }
+.spark-run rect { animation: spark-lap 9s linear infinite; }
+.spark-tail { stroke: var(--red); stroke-width: 1.5; stroke-dasharray: 18 82; --o: 0; opacity: .32; }
+.spark-tail2 { stroke: #ff3b4e; stroke-width: 2; stroke-dasharray: 9 91; --o: -9; opacity: .7; }
+.spark-head { stroke: #fff; stroke-width: 2.5; stroke-dasharray: 1.6 98.4; --o: -16.4; }
+.spark-glow { stroke: #ff2a3f; stroke-width: 7; stroke-dasharray: 6 94; --o: -12; opacity: .55; filter: url(#spark-blur); }
+.spark-second { display: none; }
+.spark-second rect { animation-delay: -4.5s; }
+.spark-second .spark-tail, .spark-second .spark-tail2, .spark-second .spark-glow { stroke: var(--sky, #7cc4ff); }
+body.busy .spark-second { display: inline; animation: spark-in .3s ease-out; }
+.spark-ring { stroke: var(--mint, #4be3a2); stroke-width: 2.5; opacity: 0; }
+body.flash-ok .spark-ring { animation: spark-ok .9s ease-out; }
+body.no-spark .spark-run { display: none; }
+@media (prefers-reduced-motion: reduce) { .spark-run, body.busy .spark-second { display: none; } }
+
+/* ---------------------------------------------------------- 0.3: polish */
+/* one tab indicator that slides to the open tab */
+.tabs button[aria-current="page"]::before { display: none; }
+.tabs { --ti: 0; }
+.tabs::after { content: ""; position: absolute; top: -1px; height: 3px; width: 28px; border-radius: 0 0 3px 3px; background: var(--red); left: calc((100% - 8px) / 4 * var(--ti) + 4px + (100% - 8px) / 8 - 14px); transition: left .28s cubic-bezier(.3, .7, .2, 1); }
+.tabs button svg { transition: transform .2s; }
+.tabs button[aria-current="page"] svg { transform: translateY(-1px) scale(1.06); }
+/* toasts say whether something worked */
+.toast { display: flex; align-items: center; gap: 8px; }
+.toast svg.i { width: 18px; height: 18px; color: #0b8a5c; flex: none; }
+.toast.err { background: #FFE3E6; color: #7a0010; }
+/* copy buttons answer in place */
+.btn.copied { background: var(--mint) !important; border-color: var(--mint) !important; color: #052b1d !important; }
+.btn.copied svg.i { color: inherit; }
+#r-addr { cursor: copy; border-radius: 12px; }
+#r-addr:hover { background: rgba(255,255,255,.04); }
+/* refresh shows whether the wallet is up to date */
+#h-ref { position: relative; }
+.sync-dot { position: absolute; right: 9px; bottom: 9px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--night); background: var(--mint); }
+.sync-dot.busy { background: var(--amber); }
+.sync-dot.err { background: var(--alert); }
+/* a new balance shows what changed */
+@keyframes chip-in { 0% { opacity: 0; transform: translateY(6px); } 15% { opacity: 1; transform: none; } 80% { opacity: 1; } 100% { opacity: 0; } }
+.balance { position: relative; }
+.delta-chip { position: absolute; right: 18px; top: 16px; font: 700 13px var(--text); padding: 4px 10px; border-radius: 999px; animation: chip-in 4s ease-out forwards; pointer-events: none; }
+.delta-chip.up { background: rgba(52, 211, 153, .18); color: var(--mint); }
+.delta-chip.down { background: rgba(255,255,255,.1); color: var(--on-navy); }
+/* waiting transactions breathe */
+@keyframes wait-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(251, 191, 36, .45); } 50% { box-shadow: 0 0 0 6px rgba(251, 191, 36, 0); } }
+.tx .ico.wait { animation: wait-pulse 2.2s ease-in-out infinite; }
+/* loading rows and empty states */
+.skelbox { background: rgba(255,255,255,.08) !important; }
+.tx .mid .skel { display: block; margin: 4px 0; height: .8em; }
+.empty svg.i { display: block; width: 34px; height: 34px; margin: 0 auto 10px; color: var(--haze); }
+/* switches */
+.switchrow { cursor: pointer; }
+.switch { appearance: none; margin-left: auto; width: 46px; height: 28px; flex: none; border-radius: 999px; background: rgba(255,255,255,.16); border: 0 !important; position: relative; cursor: pointer; transition: background .2s; min-height: 0 !important; padding: 0 !important; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .2s; }
+.switch:checked { background: var(--red); }
+.switch:checked::after { transform: translateX(18px); }
+.switch:focus-visible { outline: 2.5px solid var(--paper); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .tabs::after, .tabs button svg, .switch, .switch::after { transition: none; } .tx .ico.wait, .delta-chip { animation: none; } }

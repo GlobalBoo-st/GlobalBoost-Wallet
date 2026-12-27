@@ -28,7 +28,17 @@ function usd(sats) {
 }
 const tokenAmt = (s) => { const n = Number(s); return Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: 8 }) : esc(s); };
 
+// Commands that sign or send: the spark speeds up (a second light joins) while they run and the
+// window's edge flashes green when one succeeds.
+const SPARK_BUSY = new Set(['send', 'sendInscriptions', 'inscribe', 'finishInscription', 'brc20Transfer', 'vaultMove', 'replace', 'approval:run', 'signMessage', 'create', 'addWallet']);
+let busyCount = 0;
+function sparkFlash() { document.body.classList.remove('flash-ok'); void document.body.offsetWidth; document.body.classList.add('flash-ok'); setTimeout(() => document.body.classList.remove('flash-ok'), 950); }
 function call(cmd, args = {}) {
+  if (!SPARK_BUSY.has(cmd)) return callRaw(cmd, args);
+  busyCount++; document.body.classList.add('busy');
+  return callRaw(cmd, args).then((r) => { sparkFlash(); return r; }).finally(() => { if (--busyCount === 0) document.body.classList.remove('busy'); });
+}
+function callRaw(cmd, args = {}) {
   return new Promise((resolve, reject) => {
     chrome.runtime.sendMessage({ cmd, args }, (r) => {
       if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
@@ -62,8 +72,22 @@ const top = (title, { back = '', tools = '', mark = false } = {}) =>
 const working = (text) => `<div class="working"><span class="spin"></span><p>${esc(text)}</p></div>`;
 
 let toastTimer;
-function toast(text) { const t = $('#toast'); t.textContent = text; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600); }
-async function copy(text, what = 'Copied') { try { await navigator.clipboard.writeText(text); toast(what); } catch { toast('Copy failed'); } }
+function toast(text, kind = 'ok') {
+  const t = $('#toast');
+  t.className = `toast ${kind}`;
+  t.innerHTML = `${kind === 'err' ? '' : icon('check')}<span>${esc(text)}</span>`;
+  void t.offsetWidth; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), kind === 'err' ? 4200 : 2400);
+}
+/** Copy, and let the button itself say so for a moment (falls back to a toast). */
+async function copy(text, what = 'Copied', btn = null) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { return toast('Copy failed', 'err'); }
+  if (!btn) return toast(what);
+  if (!btn.dataset.label) btn.dataset.label = btn.innerHTML;
+  btn.classList.add('copied'); btn.innerHTML = `${icon('check')}Copied`;
+  clearTimeout(btn._t); btn._t = setTimeout(() => { btn.classList.remove('copied'); btn.innerHTML = btn.dataset.label; }, 1600);
+}
 function qrSvg(text) { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); }
 const openTab = (url) => chrome.tabs.create({ url });
 
@@ -145,13 +169,16 @@ function go(tab, ...args) {
   $('#toast').classList.remove('show');
   closeSheets();
   S.tab = tab; showTabs(!['send', 'receive'].includes(tab));
-  $$('#tabs [data-tab]').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'));
+  $$('#tabs [data-tab]').forEach((b, i) => { b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'); if (b.dataset.tab === tab) $('#tabs').style.setProperty('--ti', i); });
   SCREENS[tab](...args);
   window.scrollTo(0, 0);
 }
 $$('#tabs [data-tab]').forEach((b) => b.addEventListener('click', () => go(b.dataset.tab)));
 
+function applySpark() { document.body.classList.toggle('no-spark', !S.sparkOn); }
 async function boot() {
+  S.sparkOn = (await chrome.storage.local.get('spark')).spark !== false;
+  applySpark();
   S.status = await call('status');
   const m = location.hash.match(/^#approve=([\w-]+)$/);
   if (m) { document.body.classList.add('window'); return approve(m[1]); }
@@ -302,20 +329,28 @@ function acctChip() {
 
 function home() {
   const d = S.data, b = d?.balance, hist = d?.history || [], hide = S.status?.hideBalance;
+  // a change since the last time the balance was shown (shown once, as a small chip)
+  const acctNow = S.status?.account?.address;
+  if (b && S.seen && S.seen.acct === acctNow && S.seen.sats !== b.spendable) S.chip = { sats: b.spendable - S.seen.sats, at: Date.now() };
+  if (b) S.seen = { acct: acctNow, sats: b.spendable };
+  const chipAge = S.chip ? (Date.now() - S.chip.at) / 1000 : 9;
+  const delta = chipAge < 4 && S.seen?.acct === acctNow ? S.chip.sats : 0;
   const groups = [];
   for (const t of hist) { const k = dayName(t.confirmations ? t.time : 0); (groups.at(-1)?.k === k ? groups.at(-1) : groups[groups.push({ k, items: [] }) - 1]).items.push(t); }
   const single = S.status?.account?.type === 'key';
-  app.innerHTML = `<header class="top">${acctChip()}<span class="grow"></span><button class="btn icon" id="h-ref" aria-label="Refresh">${spinOr(S.syncing, 'refresh')}</button><button class="btn icon" id="h-lock" aria-label="Lock">${icon('lock')}</button></header>
+  app.innerHTML = `<header class="top">${acctChip()}<span class="grow"></span><button class="btn icon" id="h-ref" aria-label="Refresh. ${esc(syncText())}" title="${esc(syncText())}">${spinOr(S.syncing, 'refresh')}<span class="sync-dot ${S.syncing ? 'busy' : S.syncError ? 'err' : S.data ? 'ok' : 'busy'}" aria-hidden="true"></span></button><button class="btn icon" id="h-lock" aria-label="Lock">${icon('lock')}</button></header>
     ${S.syncError ? `<div class="note err">Couldn\u2019t refresh. ${esc(S.syncError)}</div>` : ''}
     <section class="balance" aria-label="Balance"><span class="label">Available to send <button class="btn icon eye" id="h-eye" aria-label="${hide ? 'Show balance' : 'Hide balance'}">${icon(hide ? 'hide' : 'eye')}</button></span>
-      <span class="amount${b && !hide && bsty(b.spendable).split('.')[0].length > 7 ? ' long' : ''}" style="display:block">${b ? (hide ? '••••' : bigBsty(b.spendable)) : '<span class="skel"></span>'}<span class="unit">BSTY</span></span>
+      ${delta && !hide ? `<span class="delta-chip ${delta > 0 ? 'up' : 'down'}" style="animation-delay:-${chipAge.toFixed(2)}s" aria-hidden="true">${esc(bsty(delta, { sign: true }))}</span>` : ''}<span class="amount${b && !hide && bsty(b.spendable).split('.')[0].length > 7 ? ' long' : ''}" style="display:block">${b ? (hide ? '••••' : bigBsty(b.spendable)) : '<span class="skel"></span>'}<span class="unit">BSTY</span></span>
       ${b && !hide && S.price?.usd ? `<span class="fiat">≈ ${esc(usd(b.spendable))}</span>` : ''}
       <div class="extra">${b?.pending && !hide ? `<span class="wait">${esc(bsty(b.pending))} BSTY confirming</span>` : ''}${b?.inAssets && !hide ? `<span>${esc(bsty(b.inAssets))} BSTY held by inscriptions</span>` : ''}${b?.held && !hide ? `<span>${esc(bsty(b.held))} BSTY marked “don’t spend”</span>` : ''}</div>
       <div class="quick"><button class="btn primary" data-go="send">${icon('out')}Send</button><button class="btn light" data-go="receive">${icon('in')}Receive</button></div></section>
     ${b?.strayAssets && !single ? strayNote(b.strayAssets) : ''}
     ${b?.inVault ? `<div class="note vaultnote">${hide ? 'Some BSTY' : `<b>${esc(bsty(b.inVault))} BSTY</b>`} is in your inscription vault, where it isn\u2019t spent. <button class="btn small" data-vault="out">Move to wallet</button></div>` : ''}
     ${hist.length ? groups.map((g) => `<h3 class="day">${esc(g.k)}</h3><div class="group">${g.items.map(txRow).join('')}</div>`).join('')
-      : `<div class="empty">${d ? '<b>No activity yet</b>Tap Receive to get your address, then send some BSTY to it.' : S.syncing ? '<b>Loading your wallet</b>This takes a few seconds the first time.' : '<b>Couldn\u2019t load</b>Tap refresh to try again.'}</div>`}`;
+      : d ? `<div class="empty">${icon('wait')}<b>No activity yet</b>Tap Receive to get your address, then send some BSTY to it.</div>`
+      : S.syncing ? `<h3 class="day"><span class="skel" style="width:9ch"></span></h3><div class="group" aria-label="Loading activity">${'<div class="tx"><div class="ico skelbox"></div><div class="mid"><span class="skel" style="width:12ch"></span><span class="skel" style="width:8ch"></span></div><div class="amt"><span class="skel" style="width:7ch"></span></div></div>'.repeat(3)}</div>`
+      : `<div class="empty">${icon('refresh')}<b>Couldn\u2019t load</b>Tap refresh to try again.</div>`}`;
   $('#h-ref').addEventListener('click', refresh);
   $('#h-lock').addEventListener('click', async () => { await call('lock'); unlockScreen(); });
   $('#h-eye').addEventListener('click', async () => { S.status = await call('settings', { hideBalance: !hide }); home(); });
@@ -325,9 +360,21 @@ function home() {
   $$('[data-vault]').forEach((x) => x.addEventListener('click', () => vaultFlow(x.dataset.vault)));
 }
 
+function ago(t) {
+  const s = Math.max(0, Date.now() / 1000 - t);
+  if (s < 60) return 'Just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 6 * 3600) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(t * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+function syncText() {
+  if (S.syncing) return 'Updating';
+  if (S.syncError) return 'Couldn\u2019t update';
+  return S.data?.tip ? `Up to date, block ${S.data.tip.toLocaleString()}` : 'Not loaded yet';
+}
 function txRow(t) {
   const inn = t.delta >= 0, wait = !t.confirmations;
-  const status = wait ? (t.replaceable ? 'Waiting for a block · can speed up' : 'Waiting for a block') : t.confirmations < 3 ? `${t.confirmations} confirmation${t.confirmations > 1 ? 's' : ''}` : new Date(t.time * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const status = wait ? (t.replaceable ? 'Waiting for a block, can speed up' : 'Waiting for a block') : t.confirmations < 3 ? `${t.confirmations} confirmation${t.confirmations > 1 ? 's' : ''}` : ago(t.time);
   return `<button class="link" data-tx="${esc(t.txid)}"><div class="tx"><div class="ico ${wait ? 'wait' : inn ? 'in' : 'out'}">${icon(wait ? 'wait' : inn ? 'in' : 'out')}</div>
     <div class="mid"><b>${inn ? 'Received' : 'Sent'}</b><span>${esc(status)}</span></div><div class="amt ${inn ? 'in' : ''}">${S.status?.hideBalance ? '•••' : esc(bsty(t.delta, { sign: true }))}</div></div></button>`;
 }
@@ -343,7 +390,7 @@ function txSheet(t) {
     ${t.replaceable ? '<p class="muted small">Still waiting? Pay a higher fee so it confirms sooner, or cancel it and keep your BSTY.</p><div class="actions"><button class="btn" id="tx-cancel">Cancel payment</button><button class="btn primary" id="tx-speed">' + icon('bolt') + 'Speed up</button></div>' : ''}
     <div class="actions"><button class="btn" id="tx-copy">${icon('copy')}Copy ID</button><button class="btn" id="tx-open">${icon('ext')}Explorer</button></div>`,
   (box, close) => {
-    $('#tx-copy', box).addEventListener('click', () => copy(t.txid, 'Transaction ID copied'));
+    $('#tx-copy', box).addEventListener('click', (e) => copy(t.txid, 'Transaction ID copied', e.currentTarget));
     $('#tx-open', box).addEventListener('click', () => openTab(EXPLORER + t.txid));
     $('#tx-speed', box)?.addEventListener('click', () => { close(); replaceSheet(t, false); });
     $('#tx-cancel', box)?.addEventListener('click', () => { close(); replaceSheet(t, true); });
@@ -416,7 +463,7 @@ function accountsSheet() {
     }));
     $$('[data-addacct]', box).forEach((b) => b.addEventListener('click', async () => {
       try { S.status = await call('addAccount', { wallet: b.dataset.addacct }); S.data = null; close(); toast(`${S.status.account.name} added`); enter(); }
-      catch (e) { if (code(e) === 'LOCKED') { close(); unlockScreen(); } else toast(msg(e)); }
+      catch (e) { if (code(e) === 'LOCKED') { close(); unlockScreen(); } else toast(msg(e), 'err'); }
     }));
     $('#ac-rename', box).addEventListener('click', () => { close(); renameSheet(); });
     $('#ac-new', box).addEventListener('click', () => { close(); addWalletSheet(); });
@@ -479,7 +526,8 @@ async function receive(kind = 'bsty', fresh = false) {
     const a = await call('receiveAddress', { fresh, vault });
     $('#r-qr').innerHTML = qrSvg(a) + '<img src="img/globalboost-g.svg" alt="">';
     $('#r-addr').innerHTML = chunks(a); $('#r-addr').setAttribute('aria-label', a);
-    $('#r-copy').disabled = false; $('#r-copy').addEventListener('click', () => copy(a, 'Address copied'));
+    $('#r-copy').disabled = false; $('#r-copy').addEventListener('click', (e) => copy(a, 'Address copied', e.currentTarget));
+    $('#r-addr').addEventListener('click', () => copy(a, 'Address copied', $('#r-copy')));
   } catch (e) { if (code(e) === 'LOCKED') return unlockScreen(); $('#r-addr').textContent = msg(e); }
 }
 
@@ -562,7 +610,7 @@ async function review() {
     $('#d-save')?.addEventListener('click', () => contactSheet({ address: r.to, name: '' }, () => { $('#d-save')?.remove(); }));
   } catch (e) {
     if (code(e) === 'LOCKED') return unlockScreen();
-    go('send'); toast(msg(e));
+    go('send'); toast(msg(e), 'err');
   }
 }
 
@@ -628,7 +676,7 @@ function insScreen() {
   $('#i-new').addEventListener('click', () => inscribeScreen());
   $('#i-finish')?.addEventListener('click', async (e) => {
     e.currentTarget.disabled = true;
-    try { const r = await call('finishInscription'); toast('Inscribed'); openDoneIns(r.id); } catch (er) { toast(msg(er)); refresh(); }
+    try { const r = await call('finishInscription'); toast('Inscribed'); openDoneIns(r.id); } catch (er) { toast(msg(er), 'err'); refresh(); }
   });
   $$('[data-vault]').forEach((x) => x.addEventListener('click', () => vaultFlow(x.dataset.vault)));
   $$('[data-f]').forEach((b) => b.addEventListener('click', () => { gal.filter = b.dataset.f; insScreen(); }));
@@ -698,7 +746,7 @@ function sendInsScreen(i) {
         buttons: `<div class="row"><button class="btn grow" id="d-open">${icon('ext')}Explorer</button><button class="btn primary grow" id="d-home">Done</button></div>` });
       $('#d-open').addEventListener('click', () => openTab(EXPLORER + r.txid));
       $('#d-home').addEventListener('click', () => { go('ins'); refresh(); });
-    } catch (e) { if (code(e) === 'LOCKED') return unlockScreen(); go('ins'); toast(msg(e)); }
+    } catch (e) { if (code(e) === 'LOCKED') return unlockScreen(); go('ins'); toast(msg(e), 'err'); }
   });
 }
 
@@ -765,7 +813,7 @@ async function reviewInscribe() {
     const r = await call('inscribe', req);
     insForm.text = ''; insForm.file = null;
     openDoneIns(r.id, r.total);
-  } catch (e) { if (code(e) === 'LOCKED') return unlockScreen(); go('ins'); toast(msg(e)); refresh(); }
+  } catch (e) { if (code(e) === 'LOCKED') return unlockScreen(); go('ins'); toast(msg(e), 'err'); refresh(); }
 }
 
 function openDoneIns(id, total) {
@@ -857,7 +905,7 @@ function transferScreen(t) {
     if (!ok) return;
     showTabs(false); app.innerHTML = working('Signing and sending two transactions…');
     try { const r = await call('brc20Transfer', { tick: t.tick, amount: f.amount, fee: f.fee }); tok.data = null; openDoneIns(r.id, r.total); }
-    catch (e) { if (code(e) === 'LOCKED') return unlockScreen(); go('tokens'); toast(msg(e)); }
+    catch (e) { if (code(e) === 'LOCKED') return unlockScreen(); go('tokens'); toast(msg(e), 'err'); }
   });
 }
 
@@ -888,6 +936,8 @@ async function settings() {
       <div class="item">${icon('timer')}<span class="lab">Lock after</span></div>
     </div>
     <div class="seg thin" role="group" aria-label="Lock after">${[[5, '5 min'], [15, '15 min'], [60, '1 hour'], [0, 'Never']].map(([m, l]) => `<button type="button" data-lockm="${m}" aria-pressed="${st.autoLock === m}">${l}</button>`).join('')}</div>
+    <h3>Appearance</h3>
+    <div class="list"><label class="item switchrow" for="st-spark">${icon('bolt')}<span class="lab">Spark around the edge</span><input type="checkbox" role="switch" id="st-spark" class="switch" ${S.sparkOn ? 'checked' : ''}></label></div>
     <h3>Connection</h3>
     <div class="list"><button class="item" id="st-server">${icon('server')}<span class="lab">Wallet server</span><span class="end">${esc(st.server.replace(/^https?:\/\//, ''))}</span></button>
       <button class="item" id="st-site">${icon('globe')}BSTY Ordinals website</button></div>
@@ -897,6 +947,7 @@ async function settings() {
   $$('[data-dis]').forEach((b) => b.addEventListener('click', async () => { await call('disconnect', { origin: b.dataset.dis }); toast('Disconnected'); settings(); }));
   $$('[data-lockm]').forEach((b) => b.addEventListener('click', async () => { S.status = await call('settings', { autoLock: Number(b.dataset.lockm) }); settings(); toast('Saved'); }));
   $('#st-accts').addEventListener('click', accountsSheet);
+  $('#st-spark').addEventListener('change', async (e) => { S.sparkOn = e.currentTarget.checked; await chrome.storage.local.set({ spark: S.sparkOn }); applySpark(); });
   $('#st-contacts').addEventListener('click', addressBook);
   $('#st-coins').addEventListener('click', coinsScreen);
   $('#st-price').addEventListener('click', priceSheet);
@@ -917,7 +968,7 @@ async function settings() {
     {
       sheet(`<h2>Private key</h2><div class="note warn">Never paste this into a website or send it to anyone.</div><p class="muted small">For ${esc(short(st.account.address, 8))}. Import it into a Taproot (BIP86) wallet to get the same address.</p>
         <div class="addr mono small" style="word-break:break-all">${esc(k)}</div><div class="actions"><button class="btn" id="pk-copy">${icon('copy')}Copy</button><button class="btn primary" data-x>Done</button></div>`,
-      (box) => $('#pk-copy', box).addEventListener('click', () => copy(k, 'Key copied')));
+      (box) => $('#pk-copy', box).addEventListener('click', (e) => copy(k, 'Key copied', e.currentTarget)));
     }
   });
   $('#st-server').addEventListener('click', () => sheet(`<h2>Wallet server</h2><p class="muted">It reads the blockchain for this wallet and passes on the transactions you sign. It never sees your keys.</p>
@@ -1021,7 +1072,7 @@ function signScreen() {
     try {
       const sig = await call('signMessage', { message: m, type });
       $('#sg-out').innerHTML = `<label class="lbl" style="margin-top:14px">Signature</label><div class="addr mono small" id="sg-sig" style="word-break:break-all">${esc(sig)}</div><button class="btn block" id="sg-copy">${icon('copy')}Copy signature</button>`;
-      $('#sg-copy').addEventListener('click', () => copy(sig, 'Signature copied'));
+      $('#sg-copy').addEventListener('click', (e) => copy(sig, 'Signature copied', e.currentTarget));
     } catch (e) { if (code(e) === 'LOCKED') return unlockScreen(); $('#sg-err').textContent = msg(e); }
   });
 }

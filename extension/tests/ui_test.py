@@ -312,6 +312,12 @@ try:
         step("disconnect")
         pg.bring_to_front(); pg.click("[data-tab=settings]"); pg.wait_for_selector("[data-dis]"); shot(pg, "23-settings")
         pg.click("[data-dis]"); until(pg, "!document.querySelector('[data-dis]')")
+        step("spark")
+        assert pg.evaluate("getComputedStyle(document.querySelector('.spark-run .spark-head')).animationName") == "spark-lap"
+        assert pg.evaluate("!document.body.classList.contains('no-spark')")
+        pg.click("label[for=st-spark]"); until(pg, "document.body.classList.contains('no-spark')")
+        pg.reload(); pg.wait_for_selector(".balance"); until(pg, "document.body.classList.contains('no-spark')")  # remembered
+        pg.click("[data-tab=settings]"); pg.click("label[for=st-spark]"); until(pg, "!document.body.classList.contains('no-spark')")
         until(site, "window.events.some(a => a.length === 0)")
         assert site.evaluate(f"{gb}.getAccounts()") == []
 
