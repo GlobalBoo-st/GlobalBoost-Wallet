@@ -142,12 +142,23 @@ with sync_playwright() as p:
     pg.click("label[for=st-spark-force]"); pg.wait_for_function("!document.body.classList.contains('spark-force')")
     pg.emulate_media(reduced_motion="no-preference"); pg.click("[data-tab=home]"); pg.click("[data-tab=settings]")
     assert pg.locator("#st-spark-force").count() == 0
-    # Network: chain stats, a hash rate chart you can touch, and the node's peers
-    pg.click("#st-net"); pg.wait_for_selector(".peer"); pg.wait_for_selector(".net-plot svg")
-    assert pg.locator(".peer").count() == 9 and "latest" in pg.inner_text(".net-pick")
+    # Chain stats: supply, mining, activity, mempool, market, holders, blocks, coin facts; a touchable hash rate chart
+    pg.click("#st-stats"); pg.wait_for_selector(".net-plot svg"); pg.wait_for_selector(".distbar")
+    txt = pg.inner_text("#app")
+    for want in ["Market cap", "Next halving", "Block 630,000", "of about 30M BSTY mined", "Who holds BSTY", "Latest blocks", "Taproot", "Fees waiting", "24 hours"]:
+        assert want in txt, want
+    assert "latest" in pg.inner_text(".net-pick")
+    pg.query_selector(".net-plot svg").scroll_into_view_if_needed()
     box = pg.query_selector(".net-plot svg").bounding_box(); pg.mouse.click(box["x"] + box["width"] * 0.3, box["y"] + 40)
     assert "latest" not in pg.inner_text(".net-pick")
-    shot("14c-network")
+    pg.evaluate("window.scrollTo(0, 0)"); shot("14c-stats")
+    pg.screenshot(path=os.path.join(OUT, "14c-stats-full.png"), full_page=True)
+    pg.click("#s-back"); pg.wait_for_selector("#st-net")
+    # Network: node, software versions, the explorer's view, peers
+    pg.click("#st-net"); pg.wait_for_selector(".peer")
+    assert pg.locator(".peer").count() == 9 and pg.locator(".ver").count() == 3
+    assert "Agrees with the explorer" in pg.inner_text("#app")
+    pg.screenshot(path=os.path.join(OUT, "14e-network-full.png"), full_page=True)
     pg.click("#n-back"); pg.wait_for_selector("#st-net")
     pg.click("[data-tab=settings]"); pg.click("#st-mkt"); pg.wait_for_selector(".mkt"); shot("15-markets")
     assert pg.locator(".mkt").count() == 2

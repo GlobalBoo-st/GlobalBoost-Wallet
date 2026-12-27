@@ -94,14 +94,25 @@ const cmds = {
     return {
       chain: 'main', height: tip, headers: tip, best_hash: '7c1f' + '0a'.repeat(30), best_time: now - 240, difficulty: 1873.42, sync_progress: 0.99999, size_on_disk: 2.31e9,
       hashrate: 5.62e9, hashrate_history: Array.from({ length: 30 }, (_, i) => ({ height: tip - (29 - i) * 137, hashrate: 4.4e9 + 1.1e9 * Math.sin(i / 4) + i * 3e7 })),
-      transactions: 1874231, tx_rate: 0.031, mempool: { count: 3, bytes: 1240 },
-      node: { version: '/GlobalBoost:0.17.1/', protocol: 70015, relay_fee: 0.00001, networks: ['ipv4', 'ipv6'] },
+      transactions: 1874231, tx_rate: 0.031, node: { version: '/GlobalBoostCore:25.0.0/', protocol: 70016, relay_fee: 0.00001, networks: ['ipv4', 'ipv6'], uptime: 86400 * 6.5, received: 1.92e9, sent: 2.41e9, deployments: ['csv', 'segwit', 'taproot'], indexes: ['txindex'] },
       connections: { total: 9, inbound: 3, outbound: 6 },
       peers: [
         ...Array.from({ length: 6 }, (_, i) => ({ address: `198.51.100.${i + 11}:8226`, inbound: false, client: 'GlobalBoost:0.17.1', height: tip, ping_ms: 38 + i * 21, connected: now - 3600 * (i + 2) })),
         ...Array.from({ length: 3 }, (_, i) => ({ address: `203.0.113.x`, inbound: true, client: 'GlobalBoost:0.17.0', height: tip - i * 3, ping_ms: 190, connected: now - 900 * (i + 1) })),
       ],
       time: now,
+      mempool: { count: 3, bytes: 1240, total_fee: 2860 },
+      fees: { economy: 1, normal: 2, fast: 4 },
+      day: { blocks: 139, block_seconds: 621, transactions: 412, fees: 1830000, volume: 1.85e13, avg_block_bytes: 2210, avg_fee_rate: 3.2, busiest_block_txs: 21, empty_blocks: 37 },
+      week: { blocks: 959, block_seconds: 630, transactions: 2788, fees: 11200000, volume: 1.21e14, avg_block_bytes: 2130, avg_fee_rate: 2.9, busiest_block_txs: 64, empty_blocks: 281 },
+      difficulty_day_ago: 1801.1, hashrate_week: 5.31e9,
+      reward: { subsidy: 1250000000, eras: [{ start: 0, subsidy: 5000000000 }, { start: 210000, subsidy: 2500000000 }, { start: 420000, subsidy: 1250000000 }], next: { height: 630000, subsidy: 625000000, interval: 210000 } },
+      supply: { circulating: 2481498116019479, utxos: 412233, height: tip },
+      explorer: { source: 'https://xplorer.globalboo.st', height: tip, difficulty: 0.4268, hashrate: 2031862.2, supply: 24814981.16, connections: 23,
+        distribution: [{ group: 'Top 1-25', percent: 49.1, amount: 12185072.7 }, { group: '26-50', percent: 9.88, amount: 2452562.2 }, { group: '51-75', percent: 6.17, amount: 1530609.1 }, { group: '76-100', percent: 5.29, amount: 1312706.1 }, { group: 'Everyone else', percent: 29.55, amount: 7334018.5 }] },
+      versions: [{ version: 'GlobalBoostCore:25.0.0', peers: 28 }, { version: 'GlobalBoost:0.17.1', peers: 6 }, { version: 'GlobalBoost:0.17.0', peers: 3 }],
+      recent_blocks: Array.from({ length: 12 }, (_, i) => ({ height: tip - i, time: now - 240 - i * 630, txs: (i * 7) % 5, fees: 1000 * i, size: 300 + ((i * 433) % 2000) })),
+      facts: { algorithm: 'Yescrypt (proof of work)', target_block_seconds: 600, genesis_date: '2014-07-20', max_supply_approx: 30000000, premine: 'None (mining-led launch, no ICO)' },
     };
   },
   ticker: async () => ({

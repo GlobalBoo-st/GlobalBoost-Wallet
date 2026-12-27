@@ -40,6 +40,7 @@ const ICONS = {
   in: '<path d="M12 5v14M6 13l6 6 6-6"/>', out: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   wait: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/>', refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>',
   spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5"/>',
+  stats: '<path d="M5 20V11M10 20V5M15 20v-7M20 20V9"/>',
   pulse: '<path d="M3 12h4l2.5-6 5 12 2.5-6h4"/>',
   back: '<path d="M15 5l-7 7 7 7"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', ext: '<path d="M14 5h5v5M19 5l-8 8M18 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>', chart: '<path d="M4 19h16M7 15l4-4 3 3 5-6"/>', key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2"/>',
@@ -215,7 +216,7 @@ async function refresh() {
 }
 
 async function loadTicker() {
-  try { S.ticker = await invoke('ticker'); if (S.tab === 'home' || S.tab === 'markets') ({ home, markets })[S.tab](); } catch { /* offline */ }
+  try { S.ticker = await invoke('ticker'); if (S.tab === 'home' || S.tab === 'markets' || S.tab === 'stats') ({ home, markets, stats: statsPaint })[S.tab](); } catch { /* offline */ }
 }
 
 // ------------------------------------------------------------------ onboarding
@@ -968,47 +969,171 @@ function sinceShort(ts) {
   return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`;
 }
 let netTimer = null;
-async function networkView(fresh = false) {
-  S.tab = 'network';
+const compact = (n, d = 2) => (n == null ? '—' : Math.abs(n) >= 1e9 ? `${(n / 1e9).toFixed(d)}B` : Math.abs(n) >= 1e6 ? `${(n / 1e6).toFixed(d)}M` : Math.abs(n) >= 1e4 ? `${(n / 1e3).toFixed(1)}k` : n.toLocaleString(undefined, { maximumFractionDigits: d }));
+const bstyC = (sats) => (sats == null ? '—' : `${compact(sats / SAT)} BSTY`);
+const nf = (n, d = 0) => (n == null ? '—' : Number(n).toLocaleString(undefined, { maximumFractionDigits: d }));
+const bytesH = (n) => (n == null ? '—' : n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${(n / 1e3).toFixed(1)} KB` : `${n} B`);
+const dur = (s) => (s == null ? '—' : s < 120 ? `${Math.round(s)} s` : s < 7200 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${Math.round(s / 86400)} days`);
+const row = (k, v, note = '') => `<dt>${k}</dt><dd>${v}${note ? `<br><span class="muted">${note}</span>` : ''}</dd>`;
+
+/** Both stats screens read one endpoint. Loads, paints, and refreshes every 30 seconds while open. */
+async function chainScreen(tab, paint, fresh) {
+  S.tab = tab;
   if (fresh || !S.chain) {
-    if (!S.chain) networkPaint();
+    if (!S.chain) paint();
     try { S.chain = await invoke('chain_info'); S.chainErr = ''; } catch (e) { S.chainErr = msg(e); }
-    if (S.tab !== 'network') return;
+    if (S.tab !== tab) return;
   }
-  networkPaint();
+  paint();
+  if (!S.ticker) loadTicker();
   clearInterval(netTimer);
-  netTimer = setInterval(() => { if (S.tab !== 'network' || document.hidden) return; invoke('chain_info').then((c) => { S.chain = c; S.chainErr = ''; if (S.tab === 'network') networkPaint(); }).catch(() => {}); }, 30000);
+  netTimer = setInterval(() => { if (S.tab !== tab || document.hidden) return; invoke('chain_info').then((c) => { S.chain = c; S.chainErr = ''; if (S.tab === tab) paint(); }).catch(() => {}); }, 30000);
 }
-function networkPaint() {
-  const c = S.chain, sy = window.scrollY;
-  const behind = c && c.headers > c.height ? c.headers - c.height : 0;
-  app.innerHTML = `${top('Network', { back: 'n-back', tools: `<button class="btn icon" id="n-ref" aria-label="Refresh">${icon('refresh')}</button>` })}
-    ${!c ? (S.chainErr ? `<div class="empty"><b>Couldn\u2019t load network stats</b>${esc(S.chainErr)}</div>` : '<div class="empty"><span class="spin"></span></div>') : `
-    <div class="net-tiles">
-      <div class="net-tile"><b>${c.height?.toLocaleString() ?? '—'}</b><span>Block height</span></div>
-      <div class="net-tile"><b>${hashFmt(c.hashrate)}</b><span>Hash rate</span></div>
-      <div class="net-tile"><b>${c.difficulty?.toLocaleString(undefined, { maximumFractionDigits: 2 }) ?? '—'}</b><span>Difficulty</span></div>
-      <div class="net-tile"><b>${c.connections?.total ?? '—'}</b><span>Peers</span></div>
-    </div>
-    <h3>Hash rate, last month</h3>
-    <figure class="net-chart" id="n-chart"><div class="net-plot"></div><figcaption class="net-pick" aria-live="polite"></figcaption></figure>
-    <h3>Chain</h3>
-    <dl class="kv">
-      <dt>Status</dt><dd>${behind ? `${behind.toLocaleString()} blocks behind` : 'Up to date'}</dd>
-      <dt>Last block</dt><dd>${c.best_time ? `${sinceShort(c.best_time)} ago` : '—'}</dd>
-      <dt>Waiting transactions</dt><dd>${c.mempool?.count ?? '—'}</dd>
-      <dt>Transactions</dt><dd>${c.transactions?.toLocaleString() ?? '—'}</dd>
-      <dt>Node software</dt><dd>${esc((c.node?.version || '—').replace(/^\/|\/$/g, ''))}</dd>
-    </dl>
-    <h3>Peers <span class="muted">${c.connections?.outbound ?? 0} out, ${c.connections?.inbound ?? 0} in</span></h3>
-    <div class="group">${(c.peers || []).map((x) => `<div class="peer"><div class="mid"><b>${esc(x.address)}</b><span>${esc(x.client || 'Unknown software')}${x.height != null && x.height >= 0 ? `, block ${x.height.toLocaleString()}` : ''}</span></div>
-      <div class="end"><span class="dir ${x.inbound ? 'in' : 'out'}">${x.inbound ? 'In' : 'Out'}</span><span class="small muted">${x.ping_ms != null ? `${x.ping_ms} ms` : ''}</span></div></div>`).join('') || '<div class="empty">No peers right now.</div>'}</div>
-    <p class="foot">Live from your wallet server\u2019s node (${esc((S.status?.server || '').replace(/^https?:\/\//, ''))}). Inbound addresses are shortened to protect the people running them.</p>`}`;
-  $('#n-back').addEventListener('click', () => { clearInterval(netTimer); go('settings'); });
-  $('#n-ref').addEventListener('click', () => networkView(true));
-  if (c) netChart($('#n-chart'), c.hashrate_history || []);
+const networkView = (fresh = false) => chainScreen('network', networkPaint, fresh);
+const statsView = (fresh = false) => chainScreen('stats', statsPaint, fresh);
+function chainShell(title, id, body) {
+  const sy = window.scrollY;
+  app.innerHTML = `${top(title, { back: `${id}-back`, tools: `<button class="btn icon" id="${id}-ref" aria-label="Refresh">${icon('refresh')}</button>` })}
+    ${!S.chain ? (S.chainErr ? `<div class="empty"><b>Couldn\u2019t load the stats</b>${esc(S.chainErr)}</div>` : '<div class="empty"><span class="spin"></span></div>') : body()}`;
+  $(`#${id}-back`).addEventListener('click', () => { clearInterval(netTimer); go('settings'); });
+  $(`#${id}-ref`).addEventListener('click', () => (id === 'n' ? networkView(true) : statsView(true)));
   window.scrollTo(0, sy);
 }
+const tile = (v, l, note = '') => `<div class="net-tile"><b>${v}</b><span>${l}</span>${note ? `<small>${note}</small>` : ''}</div>`;
+const sourceNote = (c) => `Live from your wallet server\u2019s node (${esc((S.status?.server || '').replace(/^https?:\/\//, ''))})${c.explorer ? `, the explorer at ${esc(c.explorer.source.replace(/^https?:\/\//, ''))}` : ''}, coin facts from globalboo.st and prices from CoinPaprika and the exchanges.`;
+
+function statsPaint() {
+  chainShell('Chain stats', 's', () => {
+    const c = S.chain, t = S.ticker, price = t?.lastUsd;
+    const supplySats = c.supply?.circulating ?? (c.explorer?.supply != null ? Math.round(c.explorer.supply * SAT) : null);
+    const maxSats = (c.facts?.max_supply_approx || 30e6) * SAT;
+    const mined = supplySats != null ? supplySats / maxSats : null;
+    const rw = c.reward, day = c.day, week = c.week;
+    const blockSec = day?.block_seconds || 630, perDay = 86400 / blockSec;
+    const issuedYear = rw ? rw.subsidy * perDay * 365 : null;
+    const halvingEta = rw?.next ? (rw.next.height - c.height) * blockSec : null;
+    const dChange = c.difficulty_day_ago ? (c.difficulty / c.difficulty_day_ago - 1) * 100 : null;
+    const mcap = price && supplySats ? price * supplySats / SAT : null;
+    const dist = c.explorer?.distribution;
+    return `
+    <div class="net-tiles three">
+      ${tile(price ? usd(price) : '—', 'Price')}
+      ${tile(mcap ? `$${compact(mcap)}` : '—', 'Market cap')}
+      ${tile(supplySats != null ? compact(supplySats / SAT) : '—', 'Supply, BSTY')}
+      ${tile(nf(c.height), 'Block height')}
+      ${tile(hashFmt(c.hashrate), 'Hash rate')}
+      ${tile(c.difficulty != null ? nf(c.difficulty, c.difficulty < 10 ? 4 : 2) : '—', 'Difficulty')}
+    </div>
+
+    <h3>Supply</h3>
+    ${mined != null ? `<div class="meter" role="img" aria-label="${(mined * 100).toFixed(1)}% of about ${compact(maxSats / SAT, 0)} BSTY mined"><i style="width:${Math.min(100, mined * 100).toFixed(2)}%"></i></div><p class="meter-l"><b>${(mined * 100).toFixed(1)}%</b> of about ${compact(maxSats / SAT, 0)} BSTY mined</p>` : ''}
+    <dl class="kv">
+      ${row('Circulating', supplySats != null ? `${nf(supplySats / SAT)} BSTY` : '—', c.supply ? `Counted from every unspent coin${c.supply.utxos ? ` (${nf(c.supply.utxos)} outputs)` : ''}` : 'From the explorer')}
+      ${c.explorer?.supply != null && c.supply ? row('Explorer\u2019s count', `${nf(c.explorer.supply)} BSTY`) : ''}
+      ${row('Left to mine', supplySats != null ? `About ${compact(Math.max(0, maxSats - supplySats) / SAT)} BSTY` : '—')}
+      ${row('New coins a year', issuedYear != null ? `${compact(issuedYear / SAT)} BSTY` : '—', issuedYear != null && supplySats ? `${(issuedYear / supplySats * 100).toFixed(2)}% of the supply` : '')}
+      ${row('Maximum supply', `About ${compact(maxSats / SAT, 0)} BSTY`, 'As published on globalboo.st')}
+    </dl>
+
+    <h3>Mining</h3>
+    <dl class="kv">
+      ${row('Block reward', rw ? `${bsty(rw.subsidy)} BSTY` : '—')}
+      ${row('Next halving', rw?.next ? `Block ${nf(rw.next.height)}` : rw ? 'Not scheduled' : '—', rw?.next ? `In ${dur(halvingEta)}, then ${bsty(rw.next.subsidy)} BSTY a block` : rw?.eras?.length === 1 ? 'The reward hasn\u2019t changed since the first block' : '')}
+      ${row('Mined per day', rw ? `${compact(rw.subsidy * perDay / SAT)} BSTY` : '—', day ? `${nf(day.blocks)} blocks in the last 24 hours` : '')}
+      ${row('Block time', day?.block_seconds ? `${dur(day.block_seconds)}` : '—', `24-hour average, target ${dur(c.facts?.target_block_seconds || 600)}${week?.block_seconds ? `. 7-day average ${dur(week.block_seconds)}` : ''}`)}
+      ${row('Difficulty change', dChange != null ? `${dChange >= 0 ? '+' : ''}${dChange.toFixed(1)}%` : '—', 'Over the last 24 hours')}
+      ${row('Hash rate, 7 days', hashFmt(c.hashrate_week))}
+      ${c.explorer?.hashrate != null ? row('Explorer\u2019s hash rate', hashFmt(c.explorer.hashrate)) : ''}
+      ${row('Algorithm', esc(c.facts?.algorithm || 'Yescrypt'))}
+    </dl>
+    <h3>Hash rate, last month</h3>
+    <figure class="net-chart" id="n-chart"><div class="net-plot"></div><figcaption class="net-pick" aria-live="polite"></figcaption></figure>
+
+    <h3>Activity</h3>
+    <div class="cols2"><div></div><b>24 hours</b><b>7 days</b>
+      ${[['Transactions', (w) => nf(w?.transactions)], ['BSTY moved', (w) => (w ? compact(w.volume / SAT) : '—')], ['Fees paid', (w) => (w ? `${bsty(w.fees)}` : '—')],
+         ['Average fee', (w) => (w?.avg_fee_rate != null ? `${w.avg_fee_rate} sat/vB` : '—')], ['Average block', (w) => bytesH(w?.avg_block_bytes)], ['Empty blocks', (w) => (w ? `${nf(w.empty_blocks)} of ${nf(w.blocks)}` : '—')]]
+        .map(([k, f]) => `<span>${k}</span><span>${f(day)}</span><span>${f(week)}</span>`).join('')}
+    </div>
+
+    <h3>Waiting to be mined</h3>
+    <dl class="kv">
+      ${row('Transactions', nf(c.mempool?.count), c.mempool?.bytes != null ? bytesH(c.mempool.bytes) : '')}
+      ${row('Fees waiting', c.mempool?.total_fee != null ? `${bsty(c.mempool.total_fee)} BSTY` : '—')}
+      ${row('Fee to get in', c.fees ? `${c.fees.fast} / ${c.fees.normal} / ${c.fees.economy} sat/vB` : '—', 'Fast, normal and slow')}
+    </dl>
+
+    ${t ? `<h3>Market</h3><dl class="kv">
+      ${row('Price', usd(price) || '—', t.avgUsd ? `24-hour average ${usd(t.avgUsd)}` : '')}
+      ${row('Market cap', mcap ? `$${nf(mcap)}` : '—', 'Price \u00d7 circulating supply')}
+      ${row('Fully diluted', price ? `$${nf(price * maxSats / SAT)}` : '—', 'Price \u00d7 about 30M')}
+      ${row('24-hour volume', t.volumeBsty != null ? `${nf(t.volumeBsty)} BSTY` : '—', t.volumeUsd ? usd(t.volumeUsd) : '')}
+      ${(() => { const b = (t.markets || []).find((m) => m.quote === 'BTC'); return b ? row('In bitcoin', `${nf(b.last * 1e8, 1)} sats`) : ''; })()}
+    </dl>` : ''}
+
+    ${dist?.length ? `<h3>Who holds BSTY</h3>
+    <div class="distbar" role="img" aria-label="${dist.map((d) => `${d.group}: ${d.percent}%`).join(', ')}">${dist.map((d, i) => `<i class="d${i}" style="width:${d.percent}%"></i>`).join('')}</div>
+    <div class="group">${dist.map((d, i) => `<div class="dist"><span class="sw d${i}"></span><span class="mid">${d.group === 'Everyone else' ? 'Everyone else' : `Addresses ${d.group.replace('Top ', '')}`}</span><span class="end"><b>${d.percent.toFixed(1)}%</b><span class="muted small">${compact(d.amount)} BSTY</span></span></div>`).join('')}</div>
+    <p class="foot" style="margin-top:8px">Richest addresses, ranked, from the explorer. One person or exchange can own many addresses.</p>` : ''}
+
+    ${c.recent_blocks?.length ? `<h3>Latest blocks</h3><div class="group">${c.recent_blocks.map((b) => `<div class="blk"><b>${nf(b.height)}</b><span class="mid">${ago(b.time)}</span><span class="end">${nf(b.txs)} tx<span class="muted small">${bytesH(b.size)}</span></span></div>`).join('')}</div>` : ''}
+
+    <h3>About the coin</h3>
+    <dl class="kv">
+      ${row('Algorithm', esc(c.facts?.algorithm || 'Yescrypt'))}
+      ${row('Block target', dur(c.facts?.target_block_seconds || 600))}
+      ${row('Running since', c.facts?.genesis_date ? new Date(c.facts.genesis_date + 'T00:00:00Z').toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }) : '—')}
+      ${row('Premine', esc(c.facts?.premine || '—'))}
+      ${row('Upgrades active', c.node?.deployments?.length ? esc(c.node.deployments.map((d) => ({ segwit: 'SegWit', taproot: 'Taproot', csv: 'CSV', bip34: 'BIP34', bip65: 'BIP65', bip66: 'BIP66' })[d] || d).join(', ')) : '—')}
+      ${row('Transactions ever', nf(c.transactions))}
+      ${row('Chain size', bytesH(c.size_on_disk))}
+    </dl>
+    <p class="foot">${sourceNote(c)}</p>`;
+  });
+  if (S.chain) netChart($('#n-chart'), S.chain.hashrate_history || []);
+}
+
+function networkPaint() {
+  chainShell('Network', 'n', () => {
+    const c = S.chain, ex = c.explorer;
+    const behind = c.headers > c.height ? c.headers - c.height : 0;
+    const agree = ex?.height != null ? ex.height - c.height : null;
+    const maxV = Math.max(1, ...(c.versions || []).map((v) => v.peers));
+    return `
+    <div class="net-tiles">
+      ${tile(nf(c.connections?.total), 'Peers', `${nf(c.connections?.outbound)} out, ${nf(c.connections?.inbound)} in`)}
+      ${tile(ex?.connections != null ? nf(ex.connections) : '—', 'Explorer\u2019s peers')}
+      ${tile(behind ? `${nf(behind)} behind` : 'In sync', 'Your server', agree != null ? (Math.abs(agree) <= 1 ? 'Agrees with the explorer' : `Explorer is ${Math.abs(agree)} blocks ${agree > 0 ? 'ahead' : 'behind'}`) : '')}
+      ${tile(c.best_time ? ago(c.best_time) : '—', 'Last block')}
+    </div>
+
+    <h3>Your wallet server\u2019s node</h3>
+    <dl class="kv">
+      ${row('Software', esc((c.node?.version || '—').replace(/^\/|\/$/g, '')), c.node?.protocol ? `Protocol ${c.node.protocol}` : '')}
+      ${row('Running for', dur(c.node?.uptime))}
+      ${row('Data', c.node?.received != null ? `${bytesH(c.node.received)} in, ${bytesH(c.node.sent)} out` : '—', 'Since it started')}
+      ${row('Reachable on', esc((c.node?.networks || []).map((n) => ({ ipv4: 'IPv4', ipv6: 'IPv6', onion: 'Tor', i2p: 'I2P', cjdns: 'CJDNS' })[n] || n).join(', ') || '—'))}
+      ${row('Relay fee', c.node?.relay_fee != null ? `${nf(c.node.relay_fee * 1e5, 2)} sat/vB` : '—')}
+      ${c.node?.indexes?.length ? row('Indexes', esc(c.node.indexes.join(', '))) : ''}
+    </dl>
+
+    ${c.versions?.length ? `<h3>Software on the network</h3><div class="group">${c.versions.map((v) => `<div class="ver"><span class="mid">${esc(v.version)}</span><span class="bar"><i style="width:${(v.peers / maxV) * 100}%"></i></span><b>${v.peers}</b></div>`).join('')}</div>
+    <p class="foot" style="margin-top:8px">Counted across your server\u2019s peers${ex?.peers ? ' and the explorer\u2019s' : ''}.</p>` : ''}
+
+    ${ex ? `<h3>The explorer\u2019s view</h3><dl class="kv">
+      ${row('Block height', nf(ex.height))}
+      ${row('Hash rate', hashFmt(ex.hashrate))}
+      ${row('Difficulty', ex.difficulty != null ? nf(ex.difficulty, 4) : '—')}
+      ${row('Supply', ex.supply != null ? `${nf(ex.supply)} BSTY` : '—')}
+    </dl>` : ''}
+
+    <h3>Peers <span class="muted">${c.connections?.outbound ?? 0} out, ${c.connections?.inbound ?? 0} in</span></h3>
+    <div class="group">${(c.peers || []).map((x) => `<div class="peer"><div class="mid"><b>${esc(x.address)}</b><span>${esc(x.client || 'Unknown software')}${x.height != null && x.height >= 0 ? `, block ${x.height.toLocaleString()}` : ''}${x.connected ? `, ${dur(Date.now() / 1000 - x.connected)}` : ''}</span></div>
+      <div class="end"><span class="dir ${x.inbound ? 'in' : 'out'}">${x.inbound ? 'In' : 'Out'}</span><span class="small muted">${x.ping_ms != null ? `${x.ping_ms} ms` : ''}</span></div></div>`).join('') || '<div class="empty">No peers right now.</div>'}</div>
+    <p class="foot">${sourceNote(c)} Inbound addresses are shortened to protect the people running them.</p>`;
+  });
+}
+
 /** One line of hash rate. Touch or drag to read a point; the caption shows the latest by default. */
 function netChart(fig, pts) {
   const plot = $('.net-plot', fig), cap = $('.net-pick', fig);
@@ -1042,6 +1167,7 @@ function settings() {
   app.innerHTML = `${top('More')}
     <div class="list">
       <button class="item" id="st-contacts">${icon('person')}Contacts<span class="end">${S.contacts?.length || ''}</span></button>
+      <button class="item" id="st-stats">${icon('stats')}Chain stats<span class="end">${S.chain?.height ? `Block ${S.chain.height.toLocaleString()}` : ''}</span></button>
       <button class="item" id="st-net">${icon('pulse')}Network<span class="end">${S.chain?.connections?.total != null ? `${S.chain.connections.total} peers` : ''}</span></button>
       <button class="item" id="st-mkt">${icon('chart')}Price and markets<span class="end">${t?.lastUsd ? usd(t.lastUsd) : ''}</span></button>
       <button class="item" id="st-site">${icon('globe')}BSTY Ordinals website</button>
@@ -1061,6 +1187,7 @@ function settings() {
     <p class="foot">GlobalBoost Wallet ${esc(S.status?.version || '')}. Your keys never leave this phone.</p>`;
   $('#st-mkt').addEventListener('click', () => { S.tab = 'markets'; markets(); window.scrollTo(0, 0); });
   $('#st-net').addEventListener('click', () => { window.scrollTo(0, 0); networkView(true); });
+  $('#st-stats').addEventListener('click', () => { window.scrollTo(0, 0); statsView(true); });
   $('#st-contacts').addEventListener('click', () => { contactsView(); window.scrollTo(0, 0); });
   $('#st-lock').addEventListener('click', async () => { await invoke('lock'); lockScreen(); });
   $('#st-spark').addEventListener('change', (e) => { S.sparkOn = e.currentTarget.checked; try { localStorage.setItem('gb.spark', S.sparkOn ? '1' : '0'); } catch { /* ignore */ } applySpark(); settings(); });

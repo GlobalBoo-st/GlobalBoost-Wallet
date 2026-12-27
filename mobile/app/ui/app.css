@@ -485,3 +485,31 @@ h3 .muted { font-weight: 500; margin-left: 6px; }
 .dir { font: 700 12px var(--text); padding: 2px 9px; border-radius: 999px; }
 .dir.out { background: rgba(52, 211, 153, .15); color: var(--mint); }
 .dir.in { background: rgba(124, 196, 255, .15); color: #7cc4ff; }
+
+/* chain stats */
+.net-tiles.three { grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.net-tiles.three .net-tile { padding: 12px 12px; }
+.net-tiles.three .net-tile b { font-size: 19px; }
+.net-tiles.three .net-tile span { font-size: 13px; }
+.net-tile small { display: block; color: var(--haze); font-size: 12.5px; margin-top: 2px; line-height: 1.35; }
+.meter { height: 10px; border-radius: 999px; background: var(--deep); border: 1px solid var(--line); overflow: hidden; margin: 10px 0 6px; }
+.meter i { display: block; height: 100%; background: var(--red); border-radius: 999px; }
+.meter-l { color: var(--mist); font-size: 14.5px; margin: 0 0 6px; }
+.meter-l b { color: var(--paper); }
+.cols2 { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 10px 10px; font-size: 15px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.cols2 > b { color: var(--mist); font-weight: 600; font-size: 13.5px; text-align: right; }
+.cols2 > span:nth-child(3n + 1) { color: var(--mist); }
+.cols2 > span:not(:nth-child(3n + 1)) { text-align: right; overflow-wrap: anywhere; }
+.distbar { display: flex; gap: 2px; height: 14px; border-radius: 4px; overflow: hidden; margin: 10px 0 4px; }
+.distbar i { display: block; height: 100%; }
+.d0 { background: #a9d8ff; } .d1 { background: #7cc4ff; } .d2 { background: #4f9de0; } .d3 { background: #3577bd; } .d4 { background: #4b5d80; }
+.dist, .blk, .ver { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.dist:last-child, .blk:last-child, .ver:last-child { border-bottom: 0; }
+.dist .sw { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+.dist .mid, .blk .mid, .ver .mid { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.blk .mid { color: var(--mist); }
+.dist .end, .blk .end { display: flex; flex-direction: column; align-items: flex-end; }
+.blk > b { min-width: 76px; }
+.ver .bar { width: 34%; height: 8px; border-radius: 999px; background: var(--deep); overflow: hidden; flex: none; }
+.ver .bar i { display: block; height: 100%; background: #7cc4ff; border-radius: 999px; }
+.ver > b { min-width: 26px; text-align: right; }
