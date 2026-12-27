@@ -160,6 +160,27 @@ with sync_playwright() as p:
     assert "Agrees with the explorer" in pg.inner_text("#app")
     pg.screenshot(path=os.path.join(OUT, "14e-network-full.png"), full_page=True)
     pg.click("#n-back"); pg.wait_for_selector("#st-net")
+    # The wallet server can't give stats: both screens fall back to the public explorer
+    pg.evaluate("window.__mock.fail.chain = true")
+    pg.click("#st-stats"); pg.wait_for_selector(".distbar")
+    txt = pg.inner_text("#app")
+    for want in ["From the public GlobalBoost explorer (xplorer.globalboo.st)", "doesn\u2019t share network stats yet", "12.50 BSTY", "24,816,352 BSTY", "from difficulty", "Latest blocks", "614,366"]:
+        assert want in txt, want
+    assert "Counted from every unspent coin" not in txt and "Next halving" in txt
+    pg.query_selector(".net-plot svg").scroll_into_view_if_needed(); assert "latest" in pg.inner_text(".net-pick")
+    pg.evaluate("window.scrollTo(0, 0)"); shot("14f-stats-explorer")
+    pg.click("#s-back"); pg.click("#st-net"); pg.wait_for_selector(".notice")
+    assert pg.locator(".ver").count() == 2 and pg.locator(".peer").count() == 0
+    shot("14g-network-explorer")
+    pg.click("#n-back"); pg.wait_for_selector("#st-net")
+    # neither source works: a clear message, no crash
+    pg.evaluate("window.__mock.fail.explorer = true")
+    pg.click("#st-stats"); pg.wait_for_selector(".distbar"); pg.click("#s-ref")
+    pg.wait_for_function("document.getElementById('toast').textContent.includes('explorer')")
+    assert pg.locator(".distbar").count() == 1  # keeps the last numbers it had
+    pg.evaluate("window.__mock.fail.chain = false; window.__mock.fail.explorer = false")
+    pg.click("#s-ref"); pg.wait_for_selector(".distbar")
+    pg.click("#s-back"); pg.wait_for_selector("#st-net")
     pg.click("[data-tab=settings]"); pg.click("#st-mkt"); pg.wait_for_selector(".mkt"); shot("15-markets")
     assert pg.locator(".mkt").count() == 2
     pg.click("#m-back"); pg.wait_for_selector("#st-words")

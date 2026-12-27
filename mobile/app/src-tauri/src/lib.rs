@@ -7,6 +7,7 @@
 #[path = "../../../../src-tauri/src/price.rs"]
 mod price;
 
+mod explorer;
 use bitcoin::Network;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
@@ -439,6 +440,12 @@ async fn chain_info(app: tauri::AppHandle) -> Result<Value, String> {
     .await?
 }
 
+/// Chain stats straight from the public explorer, for when the wallet server can't provide them.
+#[tauri::command]
+async fn explorer_stats() -> Result<Value, String> {
+    blocking(explorer::stats).await?
+}
+
 #[tauri::command]
 async fn ticker() -> Result<Value, String> {
     blocking(|| serde_json::to_value(price::fetch()).map_err(e)).await?
@@ -787,6 +794,7 @@ pub fn run() {
             receive_address,
             fees,
             chain_info,
+            explorer_stats,
             preview_send,
             send,
             check_address,

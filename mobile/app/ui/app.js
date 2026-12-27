@@ -40,6 +40,7 @@ const ICONS = {
   in: '<path d="M12 5v14M6 13l6 6 6-6"/>', out: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   wait: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/>', refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>',
   spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
   stats: '<path d="M5 20V11M10 20V5M15 20v-7M20 20V9"/>',
   pulse: '<path d="M3 12h4l2.5-6 5 12 2.5-6h4"/>',
   back: '<path d="M15 5l-7 7 7 7"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', ext: '<path d="M14 5h5v5M19 5l-8 8M18 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4"/>',
@@ -976,18 +977,75 @@ const bytesH = (n) => (n == null ? '—' : n >= 1e9 ? `${(n / 1e9).toFixed(2)} G
 const dur = (s) => (s == null ? '—' : s < 120 ? `${Math.round(s)} s` : s < 7200 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${Math.round(s / 86400)} days`);
 const row = (k, v, note = '') => `<dt>${k}</dt><dd>${v}${note ? `<br><span class="muted">${note}</span>` : ''}</dd>`;
 
-/** Both stats screens read one endpoint. Loads, paints, and refreshes every 30 seconds while open. */
+// Coin facts published on globalboo.st (the server sends the same).
+const COIN_FACTS = { algorithm: 'Yescrypt (proof of work)', target_block_seconds: 600, genesis_date: '2014-07-20', max_supply_approx: 30000000, premine: 'None (mining-led launch, no ICO)' };
+
+/** Turn the public explorer's raw numbers (explorer_stats) into the shape of the server's /api/wallet/chain. */
+function explorerChain(x) {
+  const mi = x.mining || {}, sm = x.summary || {}, r = (x.recent || []).filter((b) => b.time);
+  const f = (v) => (v == null || v === '' || v === '-' ? null : Number(v));
+  const diff = f(mi.difficulty) ?? f(sm.difficulty);
+  const hps = f(mi.networkhashps) ?? (f(sm.hashrate) != null ? f(sm.hashrate) * 1000 : null);
+  const tipB = r[0], last = r.at(-1);
+  const span = tipB && last ? tipB.time - last.time : 0;
+  const day = r.length > 1 ? {
+    blocks: r.length, block_seconds: span > 0 ? Math.round(span / (r.length - 1)) : null,
+    transactions: r.reduce((a, b) => a + Math.max(0, b.txs - 1), 0),
+    avg_block_bytes: Math.round(r.reduce((a, b) => a + (b.size || 0), 0) / r.length),
+    busiest_block_txs: Math.max(...r.map((b) => Math.max(0, b.txs - 1))), empty_blocks: r.filter((b) => b.txs <= 1).length,
+  } : null;
+  const d = x.distribution;
+  const groups = [['t_1_25', 'Top 1-25'], ['t_26_50', '26-50'], ['t_51_75', '51-75'], ['t_76_100', '76-100'], ['t_101plus', 'Everyone else']];
+  const versions = {};
+  (x.versions || []).forEach((p) => { const v = p.version || 'Unknown'; versions[v] = (versions[v] || 0) + 1; });
+  // hash rate from difficulty at the 10-minute target, one sample a day
+  const hist = (x.samples || []).filter((b) => b.difficulty != null).sort((a, b) => a.height - b.height).map((b) => ({ height: b.height, hashrate: b.difficulty * 4294967296 / 600 }));
+  const explorer = {
+    source: x.source, height: x.tip, difficulty: diff, hashrate: f(sm.hashrate) != null ? f(sm.hashrate) * 1000 : hps,
+    supply: f(sm.supply), connections: f(sm.connections),
+    distribution: d ? groups.filter(([k]) => d[k]).map(([k, g]) => ({ group: g, percent: Number(d[k].percent), amount: Number(d[k].total) })) : null,
+    peers: x.versions || null,
+  };
+  return {
+    from: 'explorer', chain: 'main', height: x.tip, headers: x.tip, best_time: tipB?.time ?? null,
+    difficulty: diff, hashrate: hps, hashrate_history: hist, hashrate_estimated: true,
+    mempool: { count: mi.pooledtx ?? null }, connections: { total: f(sm.connections) }, peers: null,
+    day, week: null, difficulty_day_ago: last?.difficulty ?? null,
+    reward: x.subsidy ? { subsidy: x.subsidy, eras: null, next: null } : null,
+    supply: null, explorer,
+    versions: Object.entries(versions).map(([version, peers]) => ({ version, peers })).sort((a, b) => b.peers - a.peers),
+    recent_blocks: r.slice(0, 12).map((b) => ({ height: b.height, time: b.time, txs: Math.max(0, b.txs - 1), size: b.size })),
+    facts: COIN_FACTS,
+  };
+}
+
+/** Stats from the wallet server; when it can't give them (or is an older version), from the public explorer. */
+async function loadChain() {
+  let server = null, err = '';
+  try { server = await invoke('chain_info'); } catch (e) { err = msg(e); }
+  if (server && server.day && server.explorer && server.supply) return server;
+  let ex = null, exErr = '';
+  try { ex = explorerChain(await invoke('explorer_stats')); } catch (e) { exErr = msg(e); }
+  if (!server && !ex) throw new Error(`${err} ${exErr}`.trim());
+  if (!server) return { ...ex, serverError: err };
+  if (!ex) return server;
+  const out = { ...server, from: 'both' };
+  for (const [k, v] of Object.entries(ex)) if (out[k] == null && k !== 'from') out[k] = v;
+  return out;
+}
+
+/** Both stats screens share one load. Paints, and refreshes every 30 seconds while open. */
 async function chainScreen(tab, paint, fresh) {
   S.tab = tab;
   if (fresh || !S.chain) {
     if (!S.chain) paint();
-    try { S.chain = await invoke('chain_info'); S.chainErr = ''; } catch (e) { S.chainErr = msg(e); }
+    try { S.chain = await loadChain(); S.chainErr = ''; } catch (e) { S.chainErr = msg(e); if (S.chain) toast(`Couldn\u2019t update: ${S.chainErr}`); }
     if (S.tab !== tab) return;
   }
   paint();
   if (!S.ticker) loadTicker();
   clearInterval(netTimer);
-  netTimer = setInterval(() => { if (S.tab !== tab || document.hidden) return; invoke('chain_info').then((c) => { S.chain = c; S.chainErr = ''; if (S.tab === tab) paint(); }).catch(() => {}); }, 30000);
+  netTimer = setInterval(() => { if (S.tab !== tab || document.hidden) return; loadChain().then((c) => { S.chain = c; S.chainErr = ''; if (S.tab === tab) paint(); }).catch(() => {}); }, 30000);
 }
 const networkView = (fresh = false) => chainScreen('network', networkPaint, fresh);
 const statsView = (fresh = false) => chainScreen('stats', statsPaint, fresh);
@@ -1000,7 +1058,9 @@ function chainShell(title, id, body) {
   window.scrollTo(0, sy);
 }
 const tile = (v, l, note = '') => `<div class="net-tile"><b>${v}</b><span>${l}</span>${note ? `<small>${note}</small>` : ''}</div>`;
-const sourceNote = (c) => `Live from your wallet server\u2019s node (${esc((S.status?.server || '').replace(/^https?:\/\//, ''))})${c.explorer ? `, the explorer at ${esc(c.explorer.source.replace(/^https?:\/\//, ''))}` : ''}, coin facts from globalboo.st and prices from CoinPaprika and the exchanges.`;
+const sourceNote = (c) => c.from === 'explorer'
+  ? `From the public GlobalBoost explorer (${esc((c.explorer?.source || '').replace(/^https?:\/\//, ''))}), because your wallet server isn\u2019t sharing network stats${c.serverError ? ` (${esc(c.serverError.replace(/\.$/, ''))})` : ''}. Coin facts from globalboo.st, prices from CoinPaprika and the exchanges.`
+  : `Live from your wallet server\u2019s node (${esc((S.status?.server || '').replace(/^https?:\/\//, ''))})${c.explorer ? `, the explorer at ${esc(c.explorer.source.replace(/^https?:\/\//, ''))}` : ''}, coin facts from globalboo.st and prices from CoinPaprika and the exchanges.`;
 
 function statsPaint() {
   chainShell('Chain stats', 's', () => {
@@ -1038,7 +1098,7 @@ function statsPaint() {
     <h3>Mining</h3>
     <dl class="kv">
       ${row('Block reward', rw ? `${bsty(rw.subsidy)} BSTY` : '—')}
-      ${row('Next halving', rw?.next ? `Block ${nf(rw.next.height)}` : rw ? 'Not scheduled' : '—', rw?.next ? `In ${dur(halvingEta)}, then ${bsty(rw.next.subsidy)} BSTY a block` : rw?.eras?.length === 1 ? 'The reward hasn\u2019t changed since the first block' : '')}
+      ${row('Next halving', rw?.next ? `Block ${nf(rw.next.height)}` : rw?.eras ? 'Not scheduled' : '—', rw?.next ? `In ${dur(halvingEta)}, then ${bsty(rw.next.subsidy)} BSTY a block` : rw?.eras?.length === 1 ? 'The reward hasn\u2019t changed since the first block' : rw && !rw.eras ? 'Your wallet server works this out' : '')}
       ${row('Mined per day', rw ? `${compact(rw.subsidy * perDay / SAT)} BSTY` : '—', day ? `${nf(day.blocks)} blocks in the last 24 hours` : '')}
       ${row('Block time', day?.block_seconds ? `${dur(day.block_seconds)}` : '—', `24-hour average, target ${dur(c.facts?.target_block_seconds || 600)}${week?.block_seconds ? `. 7-day average ${dur(week.block_seconds)}` : ''}`)}
       ${row('Difficulty change', dChange != null ? `${dChange >= 0 ? '+' : ''}${dChange.toFixed(1)}%` : '—', 'Over the last 24 hours')}
@@ -1046,14 +1106,14 @@ function statsPaint() {
       ${c.explorer?.hashrate != null ? row('Explorer\u2019s hash rate', hashFmt(c.explorer.hashrate)) : ''}
       ${row('Algorithm', esc(c.facts?.algorithm || 'Yescrypt'))}
     </dl>
-    <h3>Hash rate, last month</h3>
+    <h3>Hash rate, last month${c.hashrate_estimated ? ' <span class="muted">from difficulty</span>' : ''}</h3>
     <figure class="net-chart" id="n-chart"><div class="net-plot"></div><figcaption class="net-pick" aria-live="polite"></figcaption></figure>
 
     <h3>Activity</h3>
     <div class="cols2"><div></div><b>24 hours</b><b>7 days</b>
-      ${[['Transactions', (w) => nf(w?.transactions)], ['BSTY moved', (w) => (w ? compact(w.volume / SAT) : '—')], ['Fees paid', (w) => (w ? `${bsty(w.fees)}` : '—')],
+      ${[['Transactions', (w) => nf(w?.transactions)], ['BSTY moved', (w) => (w?.volume != null ? compact(w.volume / SAT) : '—')], ['Fees paid', (w) => (w?.fees != null ? `${bsty(w.fees)}` : '—')],
          ['Average fee', (w) => (w?.avg_fee_rate != null ? `${w.avg_fee_rate} sat/vB` : '—')], ['Average block', (w) => bytesH(w?.avg_block_bytes)], ['Empty blocks', (w) => (w ? `${nf(w.empty_blocks)} of ${nf(w.blocks)}` : '—')]]
-        .map(([k, f]) => `<span>${k}</span><span>${f(day)}</span><span>${f(week)}</span>`).join('')}
+        .filter(([, f]) => f(day) !== '—' || f(week) !== '—').map(([k, f]) => `<span>${k}</span><span>${f(day)}</span><span>${f(week)}</span>`).join('')}
     </div>
 
     <h3>Waiting to be mined</h3>
@@ -1099,6 +1159,23 @@ function networkPaint() {
     const behind = c.headers > c.height ? c.headers - c.height : 0;
     const agree = ex?.height != null ? ex.height - c.height : null;
     const maxV = Math.max(1, ...(c.versions || []).map((v) => v.peers));
+    if (c.from === 'explorer') return `
+    <div class="notice">${icon('info')}<span>Your wallet server isn\u2019t sharing network stats, so this is the public explorer\u2019s view of the network.</span></div>
+    <div class="net-tiles">
+      ${tile(ex?.connections != null ? nf(ex.connections) : '—', 'Explorer\u2019s peers')}
+      ${tile(nf(c.height), 'Block height')}
+      ${tile(hashFmt(c.hashrate), 'Hash rate')}
+      ${tile(c.best_time ? ago(c.best_time) : '—', 'Last block')}
+    </div>
+    ${c.versions?.length ? `<h3>Software on the network</h3><div class="group">${c.versions.map((v) => `<div class="ver"><span class="mid">${esc(v.version)}</span><span class="bar"><i style="width:${(v.peers / maxV) * 100}%"></i></span><b>${v.peers}</b></div>`).join('')}</div>
+    <p class="foot" style="margin-top:8px">Counted across the explorer\u2019s peers.</p>` : ''}
+    <h3>The explorer\u2019s view</h3><dl class="kv">
+      ${row('Block height', nf(ex?.height))}
+      ${row('Difficulty', ex?.difficulty != null ? nf(ex.difficulty, 4) : '—')}
+      ${row('Supply', ex?.supply != null ? `${nf(ex.supply)} BSTY` : '—')}
+      ${row('Waiting transactions', nf(c.mempool?.count))}
+    </dl>
+    <p class="foot">${sourceNote(c)}</p>`;
     return `
     <div class="net-tiles">
       ${tile(nf(c.connections?.total), 'Peers', `${nf(c.connections?.outbound)} out, ${nf(c.connections?.inbound)} in`)}

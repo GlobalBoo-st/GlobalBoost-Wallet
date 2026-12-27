@@ -88,8 +88,25 @@ const cmds = {
     m.history.unshift({ txid, height: null, confirmations: 0, delta: -p.total, time: Math.floor(Date.now() / 1000), addresses: [] });
     return { txid, localTxid: txid, amount: p.amount, fee: p.fee };
   },
+  explorer_stats: async () => {
+    await sleep(200 / m.speed);
+    if (m.fail.explorer) throw new Error('Couldn\u2019t reach the GlobalBoost explorer (timed out).');
+    const now = Math.floor(Date.now() / 1000), tip = 614366;
+    const blk = (h, i) => ({ height: h, time: now - 300 - i * 631, txs: i % 4 === 0 ? 1 : 1 + (i % 9), size: 300 + ((i * 577) % 11000), difficulty: 0.336 + 0.02 * Math.sin(h / 900), coinbase: 'ab'.repeat(32) });
+    return {
+      source: 'https://xplorer.globalboo.st', tip,
+      mining: { blocks: tip, difficulty: '0.3360079983593109', networkhashps: '2204362.242561051', pooledtx: 2, chain: 'main' },
+      summary: { difficulty: '0.3360', supply: 24816352.4, hashrate: '2204.3622', lastPrice: 0, connections: 23, blockcount: tip },
+      distribution: { supply: 24816352.4, t_1_25: { percent: '49.10', total: '12185072.70' }, t_26_50: { percent: '9.88', total: '2452562.22' }, t_51_75: { percent: '6.17', total: '1530609.14' }, t_76_100: { percent: '5.29', total: '1312706.07' }, t_101plus: { percent: '29.55', total: '7334018.50' } },
+      versions: Array.from({ length: 22 }, (_, i) => ({ version: i < 20 ? 'GlobalBoostCore:25.0.0' : 'GlobalBoostCore:24.1.0', protocol: '70016' })),
+      recent: Array.from({ length: 137 }, (_, i) => blk(tip - i, i)),
+      samples: Array.from({ length: 31 }, (_, k) => blk(tip - k * 137, k * 137)),
+      subsidy: 1250000000, time: now,
+    };
+  },
   chain_info: async () => {
     await sleep(200 / m.speed);
+    if (m.fail.chain) throw new Error('This wallet server doesn\u2019t share network stats yet.');
     const now = Math.floor(Date.now() / 1000), tip = 614250;
     return {
       chain: 'main', height: tip, headers: tip, best_hash: '7c1f' + '0a'.repeat(30), best_time: now - 240, difficulty: 1873.42, sync_progress: 0.99999, size_on_disk: 2.31e9,
