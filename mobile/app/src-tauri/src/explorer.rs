@@ -90,7 +90,7 @@ fn collect(base: &str) -> Result<Value, String> {
     // Peer software versions only; the explorer's peer addresses aren't needed here.
     let versions: Vec<Value> = json_at(&agent, &format!("{base}/ext/connections"))
         .ok()
-        .and_then(|v| v.as_array().cloned())
+        .and_then(|v| v.as_array().or_else(|| v["data"].as_array()).cloned())
         .unwrap_or_default()
         .iter()
         .map(|p| json!({ "version": p["version"].as_str().unwrap_or("").trim_matches('/'), "protocol": p["protocol"].clone() }))

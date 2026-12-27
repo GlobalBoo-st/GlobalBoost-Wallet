@@ -130,7 +130,7 @@ EX_JS = """(async () => { const t0 = Date.now(); try {
   const x = await window.__TAURI_INTERNALS__.invoke('explorer_stats');
   return JSON.stringify({ ok: true, ms: Date.now() - t0, source: x.source, tip: x.tip, difficulty: x.mining && x.mining.difficulty,
     hashps: x.mining && x.mining.networkhashps, supply: x.summary && x.summary.supply, recent: (x.recent || []).length,
-    samples: (x.samples || []).length, subsidy: x.subsidy, versions: (x.versions || []).length, dist: !!x.distribution,
+    samples: (x.samples || []).length, subsidy: x.subsidy, rawPeers: await fetch('https://xplorer.globalboo.st/ext/connections').then((r) => r.text()).then((t) => t.slice(0, 160)).catch((e) => 'fetch blocked: ' + e), versions: (x.versions || []).length, dist: !!x.distribution,
     newest: x.recent && x.recent[0] });
 } catch (e) { return JSON.stringify({ ok: false, ms: Date.now() - t0, error: String(e) }); } })()"""
 ex = json.loads(evaluate(ws, EX_JS))
