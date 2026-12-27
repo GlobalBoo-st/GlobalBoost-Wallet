@@ -49,7 +49,7 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - run: pip install websocket-client==1.8.0
+      - run: pip install websocket-client==1.8.0 pillow
       - name: Open the scanner in the emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
