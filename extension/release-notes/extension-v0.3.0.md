@@ -15,4 +15,4 @@
 - Messages show a check mark when something worked. Errors are shown in red and stay on screen longer.
 
 ## Install or update
-Download `globalboost-extension-0.3.0.zip` from this release and unzip it. In Chrome or Brave, open the extensions page, turn on Developer mode, then either click Reload on the existing GlobalBoost card or click Load unpacked and choose the unzipped folder.
+Download `GlobalBoost-Wallet-Extension-0.3.0.zip` from this release and unzip it. In Chrome or Brave, open the extensions page, turn on Developer mode, then either click Reload on the existing GlobalBoost card or click Load unpacked and choose the unzipped folder.
