@@ -134,6 +134,13 @@ with sync_playwright() as p:
     assert pg.evaluate("getComputedStyle(document.querySelector('.spark-run .spark-head')).animationName") == "spark-lap"
     pg.click("label[for=st-spark]"); pg.wait_for_function("document.body.classList.contains('no-spark') && localStorage.getItem('gb.spark') === '0'")
     pg.click("label[for=st-spark]"); pg.wait_for_function("!document.body.classList.contains('no-spark') && localStorage.getItem('gb.spark') === '1'")
+    # Network: chain stats, a hash rate chart you can touch, and the node's peers
+    pg.click("#st-net"); pg.wait_for_selector(".peer"); pg.wait_for_selector(".net-plot svg")
+    assert pg.locator(".peer").count() == 9 and "latest" in pg.inner_text(".net-pick")
+    box = pg.query_selector(".net-plot svg").bounding_box(); pg.mouse.click(box["x"] + box["width"] * 0.3, box["y"] + 40)
+    assert "latest" not in pg.inner_text(".net-pick")
+    shot("14c-network")
+    pg.click("#n-back"); pg.wait_for_selector("#st-net")
     pg.click("[data-tab=settings]"); pg.click("#st-mkt"); pg.wait_for_selector(".mkt"); shot("15-markets")
     assert pg.locator(".mkt").count() == 2
     pg.click("#m-back"); pg.wait_for_selector("#st-words")

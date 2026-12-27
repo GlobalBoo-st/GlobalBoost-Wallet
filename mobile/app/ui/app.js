@@ -40,6 +40,7 @@ const ICONS = {
   in: '<path d="M12 5v14M6 13l6 6 6-6"/>', out: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   wait: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/>', refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>',
   spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5"/>',
+  pulse: '<path d="M3 12h4l2.5-6 5 12 2.5-6h4"/>',
   back: '<path d="M15 5l-7 7 7 7"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', ext: '<path d="M14 5h5v5M19 5l-8 8M18 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>', chart: '<path d="M4 19h16M7 15l4-4 3 3 5-6"/>', key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2"/>',
   lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', server: '<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>',
@@ -931,6 +932,88 @@ function markets() {
   $$('[data-url]').forEach((x) => x.addEventListener('click', () => openUrl(x.dataset.url)));
 }
 
+// ------------------------------------------------------------------ network
+
+function hashFmt(h) {
+  if (h == null) return '—';
+  const u = ['H/s', 'kH/s', 'MH/s', 'GH/s', 'TH/s', 'PH/s', 'EH/s'];
+  let i = 0;
+  while (h >= 1000 && i < u.length - 1) { h /= 1000; i++; }
+  return `${h.toLocaleString(undefined, { maximumFractionDigits: h < 10 ? 2 : h < 100 ? 1 : 0 })} ${u[i]}`;
+}
+function sinceShort(ts) {
+  if (!ts) return '—';
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days`;
+}
+let netTimer = null;
+async function networkView(fresh = false) {
+  S.tab = 'network';
+  if (fresh || !S.chain) {
+    if (!S.chain) networkPaint();
+    try { S.chain = await invoke('chain_info'); S.chainErr = ''; } catch (e) { S.chainErr = msg(e); }
+    if (S.tab !== 'network') return;
+  }
+  networkPaint();
+  clearInterval(netTimer);
+  netTimer = setInterval(() => { if (S.tab !== 'network' || document.hidden) return; invoke('chain_info').then((c) => { S.chain = c; S.chainErr = ''; if (S.tab === 'network') networkPaint(); }).catch(() => {}); }, 30000);
+}
+function networkPaint() {
+  const c = S.chain, sy = window.scrollY;
+  const behind = c && c.headers > c.height ? c.headers - c.height : 0;
+  app.innerHTML = `${top('Network', { back: 'n-back', tools: `<button class="btn icon" id="n-ref" aria-label="Refresh">${icon('refresh')}</button>` })}
+    ${!c ? (S.chainErr ? `<div class="empty"><b>Couldn\u2019t load network stats</b>${esc(S.chainErr)}</div>` : '<div class="empty"><span class="spin"></span></div>') : `
+    <div class="net-tiles">
+      <div class="net-tile"><b>${c.height?.toLocaleString() ?? '—'}</b><span>Block height</span></div>
+      <div class="net-tile"><b>${hashFmt(c.hashrate)}</b><span>Hash rate</span></div>
+      <div class="net-tile"><b>${c.difficulty?.toLocaleString(undefined, { maximumFractionDigits: 2 }) ?? '—'}</b><span>Difficulty</span></div>
+      <div class="net-tile"><b>${c.connections?.total ?? '—'}</b><span>Peers</span></div>
+    </div>
+    <h3>Hash rate, last month</h3>
+    <figure class="net-chart" id="n-chart"><div class="net-plot"></div><figcaption class="net-pick" aria-live="polite"></figcaption></figure>
+    <h3>Chain</h3>
+    <dl class="kv">
+      <dt>Status</dt><dd>${behind ? `${behind.toLocaleString()} blocks behind` : 'Up to date'}</dd>
+      <dt>Last block</dt><dd>${c.best_time ? `${sinceShort(c.best_time)} ago` : '—'}</dd>
+      <dt>Waiting transactions</dt><dd>${c.mempool?.count ?? '—'}</dd>
+      <dt>Transactions</dt><dd>${c.transactions?.toLocaleString() ?? '—'}</dd>
+      <dt>Node software</dt><dd>${esc((c.node?.version || '—').replace(/^\/|\/$/g, ''))}</dd>
+    </dl>
+    <h3>Peers <span class="muted">${c.connections?.outbound ?? 0} out, ${c.connections?.inbound ?? 0} in</span></h3>
+    <div class="group">${(c.peers || []).map((x) => `<div class="peer"><div class="mid"><b>${esc(x.address)}</b><span>${esc(x.client || 'Unknown software')}${x.height != null && x.height >= 0 ? `, block ${x.height.toLocaleString()}` : ''}</span></div>
+      <div class="end"><span class="dir ${x.inbound ? 'in' : 'out'}">${x.inbound ? 'In' : 'Out'}</span><span class="small muted">${x.ping_ms != null ? `${x.ping_ms} ms` : ''}</span></div></div>`).join('') || '<div class="empty">No peers right now.</div>'}</div>
+    <p class="foot">Live from your wallet server\u2019s node (${esc((S.status?.server || '').replace(/^https?:\/\//, ''))}). Inbound addresses are shortened to protect the people running them.</p>`}`;
+  $('#n-back').addEventListener('click', () => { clearInterval(netTimer); go('settings'); });
+  $('#n-ref').addEventListener('click', () => networkView(true));
+  if (c) netChart($('#n-chart'), c.hashrate_history || []);
+  window.scrollTo(0, sy);
+}
+/** One line of hash rate. Touch or drag to read a point; the caption shows the latest by default. */
+function netChart(fig, pts) {
+  const plot = $('.net-plot', fig), cap = $('.net-pick', fig);
+  if (pts.length < 2) { plot.innerHTML = '<div class="empty">Not enough blocks yet.</div>'; return; }
+  const W = Math.max(260, plot.clientWidth), H = 150, T = 10, B = 6;
+  const max = Math.max(...pts.map((p) => p.hashrate)) * 1.1 || 1;
+  const x = (i) => (i / (pts.length - 1)) * (W - 8) + 4, y = (v) => T + (1 - v / max) * (H - T - B);
+  const d = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.hashrate).toFixed(1)}`).join('');
+  plot.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Hash rate from ${hashFmt(pts[0].hashrate)} to ${hashFmt(pts.at(-1).hashrate)}">
+    <line class="g" x1="0" x2="${W}" y1="${y(max / 1.1)}" y2="${y(max / 1.1)}"/><line class="g" x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}"/>
+    <path class="a" d="${d}L${x(pts.length - 1)},${y(0)}L${x(0)},${y(0)}Z"/><path class="l" d="${d}"/>
+    <line class="x" y1="${T}" y2="${H - B}"/><circle class="p" r="5"/></svg>`;
+  const svg = $('svg', plot), xl = $('.x', svg), dot = $('.p', svg);
+  const pick = (i) => {
+    const p = pts[i];
+    xl.setAttribute('x1', x(i)); xl.setAttribute('x2', x(i)); dot.setAttribute('cx', x(i)); dot.setAttribute('cy', y(p.hashrate));
+    xl.style.visibility = i === pts.length - 1 ? 'hidden' : 'visible';
+    cap.innerHTML = `<b>${hashFmt(p.hashrate)}</b> at block ${p.height.toLocaleString()}${i === pts.length - 1 ? ' (latest)' : ''}`;
+  };
+  const at = (e) => { const r = svg.getBoundingClientRect(); return Math.max(0, Math.min(pts.length - 1, Math.round(((e.clientX - r.left - 4) / (W - 8)) * (pts.length - 1)))); };
+  svg.addEventListener('pointerdown', (e) => pick(at(e)));
+  svg.addEventListener('pointermove', (e) => { if (e.buttons || e.pointerType === 'mouse') pick(at(e)); });
+  svg.addEventListener('pointerleave', () => pick(pts.length - 1));
+  pick(pts.length - 1);
+}
+
 // ------------------------------------------------------------------ settings
 
 function settings() {
@@ -938,6 +1021,7 @@ function settings() {
   app.innerHTML = `${top('More')}
     <div class="list">
       <button class="item" id="st-contacts">${icon('person')}Contacts<span class="end">${S.contacts?.length || ''}</span></button>
+      <button class="item" id="st-net">${icon('pulse')}Network<span class="end">${S.chain?.connections?.total != null ? `${S.chain.connections.total} peers` : ''}</span></button>
       <button class="item" id="st-mkt">${icon('chart')}Price and markets<span class="end">${t?.lastUsd ? usd(t.lastUsd) : ''}</span></button>
       <button class="item" id="st-site">${icon('globe')}BSTY Ordinals website</button>
     </div>
@@ -954,6 +1038,7 @@ function settings() {
     <div class="list"><button class="item danger" id="st-del">${icon('trash')}Remove wallet from this phone</button></div>
     <p class="foot">GlobalBoost Wallet ${esc(S.status?.version || '')}. Your keys never leave this phone.</p>`;
   $('#st-mkt').addEventListener('click', () => { S.tab = 'markets'; markets(); window.scrollTo(0, 0); });
+  $('#st-net').addEventListener('click', () => { window.scrollTo(0, 0); networkView(true); });
   $('#st-contacts').addEventListener('click', () => { contactsView(); window.scrollTo(0, 0); });
   $('#st-lock').addEventListener('click', async () => { await invoke('lock'); lockScreen(); });
   $('#st-spark').addEventListener('change', (e) => { S.sparkOn = e.currentTarget.checked; try { localStorage.setItem('gb.spark', S.sparkOn ? '1' : '0'); } catch { /* ignore */ } applySpark(); });

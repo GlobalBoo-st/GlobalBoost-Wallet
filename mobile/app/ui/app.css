@@ -452,3 +452,28 @@ body.no-spark .spark-run { display: none; }
 .switch:checked::after { transform: translateX(20px); }
 .switch:focus-visible { outline: 2.5px solid var(--paper); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
+
+/* network */
+.net-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 6px 0 4px; }
+.net-tile { background: var(--deep); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; min-width: 0; }
+.net-tile b { display: block; font: 700 24px/1.15 var(--display); font-stretch: 85%; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.net-tile span { color: var(--mist); font-size: 14px; }
+.net-chart { margin: 8px 0 0; }
+.net-plot svg { display: block; touch-action: pan-y; }
+.net-plot .g { stroke: var(--line); stroke-width: 1; }
+.net-plot .l { fill: none; stroke: #7cc4ff; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.net-plot .a { fill: rgba(124, 196, 255, .12); }
+.net-plot .x { stroke: var(--mist); stroke-width: 1; stroke-dasharray: 3 3; }
+.net-plot .p { fill: #7cc4ff; stroke: var(--night); stroke-width: 2; }
+.net-pick { color: var(--mist); font-size: 14.5px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+.net-pick b { color: var(--paper); }
+h3 .muted { font-weight: 500; margin-left: 6px; }
+.peer { display: flex; align-items: center; gap: 12px; padding: 13px 0; border-bottom: 1px solid var(--line); }
+.peer:last-child { border-bottom: 0; }
+.peer .mid { min-width: 0; flex: 1; }
+.peer .mid b { display: block; font: 500 15px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peer .mid span { display: block; color: var(--mist); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peer .end { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex: none; }
+.dir { font: 700 12px var(--text); padding: 2px 9px; border-radius: 999px; }
+.dir.out { background: rgba(52, 211, 153, .15); color: var(--mint); }
+.dir.in { background: rgba(124, 196, 255, .15); color: #7cc4ff; }

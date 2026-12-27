@@ -88,6 +88,22 @@ const cmds = {
     m.history.unshift({ txid, height: null, confirmations: 0, delta: -p.total, time: Math.floor(Date.now() / 1000), addresses: [] });
     return { txid, localTxid: txid, amount: p.amount, fee: p.fee };
   },
+  chain_info: async () => {
+    await sleep(200 / m.speed);
+    const now = Math.floor(Date.now() / 1000), tip = 614250;
+    return {
+      chain: 'main', height: tip, headers: tip, best_hash: '7c1f' + '0a'.repeat(30), best_time: now - 240, difficulty: 1873.42, sync_progress: 0.99999, size_on_disk: 2.31e9,
+      hashrate: 5.62e9, hashrate_history: Array.from({ length: 30 }, (_, i) => ({ height: tip - (29 - i) * 137, hashrate: 4.4e9 + 1.1e9 * Math.sin(i / 4) + i * 3e7 })),
+      transactions: 1874231, tx_rate: 0.031, mempool: { count: 3, bytes: 1240 },
+      node: { version: '/GlobalBoost:0.17.1/', protocol: 70015, relay_fee: 0.00001, networks: ['ipv4', 'ipv6'] },
+      connections: { total: 9, inbound: 3, outbound: 6 },
+      peers: [
+        ...Array.from({ length: 6 }, (_, i) => ({ address: `198.51.100.${i + 11}:8226`, inbound: false, client: 'GlobalBoost:0.17.1', height: tip, ping_ms: 38 + i * 21, connected: now - 3600 * (i + 2) })),
+        ...Array.from({ length: 3 }, (_, i) => ({ address: `203.0.113.x`, inbound: true, client: 'GlobalBoost:0.17.0', height: tip - i * 3, ping_ms: 190, connected: now - 900 * (i + 1) })),
+      ],
+      time: now,
+    };
+  },
   ticker: async () => ({
     updated: Date.now() / 1000, lastUsd: 0.01696, avgUsd: 0.0171, volumeBsty: 3512, volumeUsd: 60.5, btcUsd: 97000, ltcUsd: 105, errors: [],
     markets: [

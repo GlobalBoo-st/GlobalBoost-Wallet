@@ -420,6 +420,25 @@ fn delete_contact(app: TState<'_, App>, address: String) -> Result<Value, String
     Ok(contacts(app))
 }
 
+/// Chain, mining and network stats plus the node's peers, from the wallet server's /api/wallet/chain.
+#[tauri::command]
+async fn chain_info(app: tauri::AppHandle) -> Result<Value, String> {
+    blocking(move || {
+        let url = format!("{}/api/wallet/chain", app.state::<App>().server());
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .build();
+        match agent.get(&url).call() {
+            Ok(r) => r.into_json::<Value>().map_err(e),
+            Err(ureq::Error::Status(404, _)) => Err("This wallet server doesn\u{2019}t share network stats yet.".to_string()),
+            Err(ureq::Error::Status(code, _)) => Err(format!("The wallet server couldn\u{2019}t get network stats right now (HTTP {code}).")),
+            Err(_) => Err("Couldn\u{2019}t reach the wallet server. Check your connection.".to_string()),
+        }
+    })
+    .await?
+}
+
 #[tauri::command]
 async fn ticker() -> Result<Value, String> {
     blocking(|| serde_json::to_value(price::fetch()).map_err(e)).await?
@@ -767,6 +786,7 @@ pub fn run() {
             sync,
             receive_address,
             fees,
+            chain_info,
             preview_send,
             send,
             check_address,
