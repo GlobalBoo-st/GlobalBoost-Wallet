@@ -125,6 +125,19 @@ anim_scale(1)
 ws = relaunch()
 print("SPARK RESULT:", "VISIBLE" if spark_ok else "NOT VISIBLE", flush=True)
 
+# The explorer fallback against the live public explorer (the emulator has internet)
+EX_JS = """(async () => { const t0 = Date.now(); try {
+  const x = await window.__TAURI_INTERNALS__.invoke('explorer_stats');
+  return JSON.stringify({ ok: true, ms: Date.now() - t0, source: x.source, tip: x.tip, difficulty: x.mining && x.mining.difficulty,
+    hashps: x.mining && x.mining.networkhashps, supply: x.summary && x.summary.supply, recent: (x.recent || []).length,
+    samples: (x.samples || []).length, subsidy: x.subsidy, versions: (x.versions || []).length, dist: !!x.distribution,
+    newest: x.recent && x.recent[0] });
+} catch (e) { return JSON.stringify({ ok: false, ms: Date.now() - t0, error: String(e) }); } })()"""
+ex = json.loads(evaluate(ws, EX_JS))
+print("EXPLORER:", ex, flush=True)
+explorer_ok = ex.get("ok") and ex.get("tip", 0) > 600000 and ex.get("recent", 0) > 100
+print("EXPLORER RESULT:", "OK" if explorer_ok else "FAILED", flush=True)
+
 results = {}
 for name, args in [("full-screen (as the app scans)", {"windowed": False, "formats": ["QR_CODE"]})]:
     evaluate(ws, f"window.__scan = 'pending'; window.__TAURI_INTERNALS__.invoke('plugin:barcode-scanner|scan', {json.dumps(args)}).then(r => window.__scan = JSON.stringify(r), e => window.__scan = 'ERR ' + e); 'started'", wait=False)
@@ -154,4 +167,4 @@ for i in crash:
 json.dump(results, open(os.path.join(OUT, "results.json"), "w"), indent=2)
 crashed = bool(crash) or not all(r["alive_after_8s"] for r in results.values())
 print("RESULT:", "CRASHED" if crashed else "NO CRASH")
-sys.exit(1 if crashed or not spark_ok else 0)
+sys.exit(1 if crashed or not spark_ok or not explorer_ok else 0)
