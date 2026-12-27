@@ -421,3 +421,34 @@ img.pix { image-rendering: pixelated; }
   .splash-title { font-size: 38px; }
 }
 @media (max-height: 700px) { .splash { height: 280px; } .splash.compact { height: 190px; } .sp-stage { scale: .82; } .splash-title { font-size: 36px; } }
+
+/* ---------------------------------------------------------- 0.6: the spark */
+/* A light runs around the screen's edge at a steady speed (pathLength 100 = one lap), with a
+   fading red trail behind a white head; the corners follow a phone's rounded screen. A second
+   light joins while the wallet signs or sends, and the edge flashes green when that succeeds. */
+@keyframes spark-lap { from { stroke-dashoffset: var(--o); } to { stroke-dashoffset: calc(var(--o) - 100); } }
+@keyframes spark-ok { 0% { opacity: 0; } 18% { opacity: .95; } 100% { opacity: 0; } }
+@keyframes spark-in { from { opacity: 0; } to { opacity: 1; } }
+.spark { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; pointer-events: none; z-index: 60; overflow: visible; }
+.spark rect { x: 1.5px; y: 1.5px; width: calc(100% - 3px); height: calc(100% - 3px); rx: 26px; fill: none; stroke-linecap: round; }
+.spark-run rect { animation: spark-lap 12s linear infinite; }
+.spark-tail { stroke: var(--red); stroke-width: 1.75; stroke-dasharray: 14 86; --o: 0; opacity: .32; }
+.spark-tail2 { stroke: #ff3b4e; stroke-width: 2.25; stroke-dasharray: 7 93; --o: -7; opacity: .7; }
+.spark-head { stroke: #fff; stroke-width: 3; stroke-dasharray: 1.2 98.8; --o: -12.8; }
+.spark-glow { stroke: #ff2a3f; stroke-width: 8; stroke-dasharray: 5 95; --o: -9.5; opacity: .55; filter: url(#spark-blur); }
+.spark-second { display: none; }
+.spark-second rect { animation-delay: -6s; }
+.spark-second .spark-tail, .spark-second .spark-tail2, .spark-second .spark-glow { stroke: #7cc4ff; }
+body.busy .spark-second { display: inline; animation: spark-in .3s ease-out; }
+.spark-ring { stroke: var(--mint); stroke-width: 3; opacity: 0; }
+body.flash-ok .spark-ring { animation: spark-ok .9s ease-out; }
+body.no-spark .spark-run { display: none; }
+@media (prefers-reduced-motion: reduce) { .spark-run, body.busy .spark-second { display: none; } }
+/* switches */
+.list .switchrow { cursor: pointer; }
+.switch { appearance: none; -webkit-appearance: none; margin: 0 0 0 auto; width: 50px; height: 30px; flex: none; border-radius: 999px; background: var(--line-strong); border: 0; position: relative; cursor: pointer; transition: background .2s; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: transform .2s; }
+.switch:checked { background: var(--red); }
+.switch:checked::after { transform: translateX(20px); }
+.switch:focus-visible { outline: 2.5px solid var(--paper); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }

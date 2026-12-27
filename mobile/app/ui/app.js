@@ -3,7 +3,16 @@ import qrcode from './vendor/qrcode.js';
 
 const T = window.__TAURI__;
 const backend = T?.core?.invoke ? { invoke: T.core.invoke } : await import('./mock.js').then((m) => m.default);
-const invoke = (cmd, args) => backend.invoke(cmd, args);
+// Commands that sign or send: a second light joins the border spark while they run, and the
+// screen's edge flashes green when one succeeds.
+const SPARK_BUSY = new Set(['send', 'send_inscription', 'inscribe', 'finish_inscription', 'vault_move', 'create_wallet']);
+let busyCount = 0;
+function sparkFlash() { const b = document.body; b.classList.remove('flash-ok'); void b.offsetWidth; b.classList.add('flash-ok'); setTimeout(() => b.classList.remove('flash-ok'), 950); }
+const invoke = (cmd, args) => {
+  if (!SPARK_BUSY.has(cmd)) return backend.invoke(cmd, args);
+  busyCount++; document.body.classList.add('busy');
+  return backend.invoke(cmd, args).then((r) => { sparkFlash(); return r; }).finally(() => { if (--busyCount === 0) document.body.classList.remove('busy'); });
+};
 const openUrl = (u) => (T?.opener?.openUrl ? T.opener.openUrl(u) : (window.__opened = [...(window.__opened || []), u]));
 
 const SAT = 1e8;
@@ -30,6 +39,7 @@ const ago = (t) => { if (!t) return ''; const s = Date.now() / 1000 - t; return 
 const ICONS = {
   in: '<path d="M12 5v14M6 13l6 6 6-6"/>', out: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   wait: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/>', refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>',
+  spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5"/>',
   back: '<path d="M15 5l-7 7 7 7"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', ext: '<path d="M14 5h5v5M19 5l-8 8M18 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>', chart: '<path d="M4 19h16M7 15l4-4 3 3 5-6"/>', key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2"/>',
   lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', server: '<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>',
@@ -141,6 +151,9 @@ function askPassword(title, why) {
 const S = { status: null, data: null, ticker: null, fees: null, tab: 'home', syncing: false, syncError: '', contacts: [], hide: false, hidden: [] };
 const gal = { filter: 'all', select: false, picked: new Set() };
 try { S.hide = localStorage.getItem('gb.hideBalance') === '1'; } catch { /* storage unavailable */ }
+try { S.sparkOn = localStorage.getItem('gb.spark') !== '0'; } catch { S.sparkOn = true; }
+function applySpark() { document.body.classList.toggle('no-spark', !S.sparkOn); }
+applySpark();
 
 function showTabs(on) { tabs.hidden = !on; document.body.classList.toggle('no-tabs', !on); }
 tabs.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) go(b.dataset.tab); });
@@ -933,6 +946,8 @@ function settings() {
       <button class="item" id="st-words">${icon('key')}See recovery words</button>
       <button class="item" id="st-lock">${icon('lock')}Lock now</button>
     </div>
+    <h3>Appearance</h3>
+    <div class="list"><label class="item switchrow" for="st-spark">${icon('spark')}<span class="lab">Spark around the edge</span><input type="checkbox" role="switch" id="st-spark" class="switch" ${S.sparkOn ? 'checked' : ''}></label></div>
     <h3>Connection</h3>
     <div class="list"><button class="item" id="st-server">${icon('server')}<span class="lab">Wallet server</span><span class="end">${esc((S.status?.server || '').replace(/^https?:\/\//, ''))}</span></button></div>
     <h3>This phone</h3>
@@ -941,6 +956,7 @@ function settings() {
   $('#st-mkt').addEventListener('click', () => { S.tab = 'markets'; markets(); window.scrollTo(0, 0); });
   $('#st-contacts').addEventListener('click', () => { contactsView(); window.scrollTo(0, 0); });
   $('#st-lock').addEventListener('click', async () => { await invoke('lock'); lockScreen(); });
+  $('#st-spark').addEventListener('change', (e) => { S.sparkOn = e.currentTarget.checked; try { localStorage.setItem('gb.spark', S.sparkOn ? '1' : '0'); } catch { /* ignore */ } applySpark(); });
   $('#st-site').addEventListener('click', () => openUrl('https://ordinals.globalboo.st'));
   $('#st-words').addEventListener('click', async () => {
     const pw = await askPassword('See recovery words', 'Make sure no one can see your screen.');

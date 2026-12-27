@@ -129,6 +129,11 @@ with sync_playwright() as p:
     pg.wait_for_function("!document.querySelector('#i-finish')")
 
     # markets (under More)
+    # the border spark runs, and the switch under More turns it off and on (remembered)
+    pg.click("[data-tab=settings]"); pg.wait_for_selector("#st-spark"); shot("14b-appearance")
+    assert pg.evaluate("getComputedStyle(document.querySelector('.spark-run .spark-head')).animationName") == "spark-lap"
+    pg.click("label[for=st-spark]"); pg.wait_for_function("document.body.classList.contains('no-spark') && localStorage.getItem('gb.spark') === '0'")
+    pg.click("label[for=st-spark]"); pg.wait_for_function("!document.body.classList.contains('no-spark') && localStorage.getItem('gb.spark') === '1'")
     pg.click("[data-tab=settings]"); pg.click("#st-mkt"); pg.wait_for_selector(".mkt"); shot("15-markets")
     assert pg.locator(".mkt").count() == 2
     pg.click("#m-back"); pg.wait_for_selector("#st-words")

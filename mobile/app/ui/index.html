@@ -18,6 +18,12 @@
     <button data-tab="settings" aria-label="More"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg><span>More</span></button>
   </nav>
   <div id="toast" class="toast" role="status"></div>
+  <svg class="spark" id="spark" aria-hidden="true" focusable="false">
+    <defs><filter id="spark-blur" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="3"/></filter></defs>
+    <rect class="spark-ring" pathLength="100"/>
+    <g class="spark-run"><rect class="spark-glow" pathLength="100"/><rect class="spark-tail" pathLength="100"/><rect class="spark-tail2" pathLength="100"/><rect class="spark-head" pathLength="100"/></g>
+    <g class="spark-run spark-second"><rect class="spark-glow" pathLength="100"/><rect class="spark-tail" pathLength="100"/><rect class="spark-tail2" pathLength="100"/><rect class="spark-head" pathLength="100"/></g>
+  </svg>
   <script type="module" src="app.js"></script>
 </body>
 </html>
