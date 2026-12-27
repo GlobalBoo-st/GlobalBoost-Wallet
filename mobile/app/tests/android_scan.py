@@ -86,24 +86,44 @@ def edge_pixels(tag):
     return hits
 
 
-print("SPARK default:", evaluate(ws, SPARK_JS), flush=True)
-print("SPARK edge pixels default:", edge_pixels("default"), flush=True)
-# Now as a phone with "Remove animations" (or some battery savers) turned on
-sh("shell", "settings", "put", "global", "animator_duration_scale", "0")
-sh("shell", "settings", "put", "global", "transition_animation_scale", "0")
-sh("shell", "settings", "put", "global", "window_animation_scale", "0")
-sh("shell", "am", "force-stop", PKG)
-sh("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1")
-time.sleep(10)
+def relaunch():
+    sh("shell", "am", "force-stop", PKG, check=False)
+    sh("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1", check=False)
+    for _ in range(30):
+        time.sleep(1)
+        if alive():
+            break
+    time.sleep(6)
+    return cdp_page()
+
+
+def anim_scale(v):
+    for k in ("animator_duration_scale", "transition_animation_scale", "window_animation_scale"):
+        sh("shell", "settings", "put", "global", k, str(v))
+
+
+spark_ok = True
+anim_scale(1)
+ws = relaunch()
+d = json.loads(evaluate(ws, SPARK_JS)); px = edge_pixels("default")
+print("SPARK animations on:", d, "edge pixels:", px, flush=True)
+spark_ok &= (not d["reduce"]) and d["runDisplay"] != "none" and px > 0
+# A phone with "Remove animations" (or a battery saver) on: hidden by default, shown with the switch
+anim_scale(0)
+ws = relaunch()
+d = json.loads(evaluate(ws, SPARK_JS))
+print("SPARK animations off:", d, flush=True)
+spark_ok &= d["reduce"] and d["runDisplay"] == "none"
+evaluate(ws, "localStorage.setItem('gb.sparkForce', '1'); location.reload(); 1")
+time.sleep(5)
 ws = cdp_page()
-print("SPARK animations off:", evaluate(ws, SPARK_JS), flush=True)
-print("SPARK edge pixels animations off:", edge_pixels("noanim"), flush=True)
-for k in ("animator_duration_scale", "transition_animation_scale", "window_animation_scale"):
-    sh("shell", "settings", "put", "global", k, "1")
-sh("shell", "am", "force-stop", PKG)
-sh("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1")
-time.sleep(10)
-ws = cdp_page()
+d = json.loads(evaluate(ws, SPARK_JS)); px = edge_pixels("forced")
+print("SPARK animations off, shown anyway:", d, "edge pixels:", px, flush=True)
+spark_ok &= d["runDisplay"] != "none" and px > 0
+evaluate(ws, "localStorage.removeItem('gb.sparkForce'); 1")
+anim_scale(1)
+ws = relaunch()
+print("SPARK RESULT:", "VISIBLE" if spark_ok else "NOT VISIBLE", flush=True)
 
 results = {}
 for name, args in [("full-screen (as the app scans)", {"windowed": False, "formats": ["QR_CODE"]})]:
@@ -134,4 +154,4 @@ for i in crash:
 json.dump(results, open(os.path.join(OUT, "results.json"), "w"), indent=2)
 crashed = bool(crash) or not all(r["alive_after_8s"] for r in results.values())
 print("RESULT:", "CRASHED" if crashed else "NO CRASH")
-sys.exit(1 if crashed else 0)
+sys.exit(1 if crashed or not spark_ok else 0)

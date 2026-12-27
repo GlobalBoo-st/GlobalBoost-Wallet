@@ -134,6 +134,14 @@ with sync_playwright() as p:
     assert pg.evaluate("getComputedStyle(document.querySelector('.spark-run .spark-head')).animationName") == "spark-lap"
     pg.click("label[for=st-spark]"); pg.wait_for_function("document.body.classList.contains('no-spark') && localStorage.getItem('gb.spark') === '0'")
     pg.click("label[for=st-spark]"); pg.wait_for_function("!document.body.classList.contains('no-spark') && localStorage.getItem('gb.spark') === '1'")
+    # Phones with animations off report reduced motion: the spark hides, the screen says so, and it can be shown anyway
+    pg.emulate_media(reduced_motion="reduce"); pg.click("[data-tab=home]"); pg.click("[data-tab=settings]"); pg.wait_for_selector("#st-spark-force")
+    assert pg.evaluate("getComputedStyle(document.querySelector('.spark-run')).display") == "none"
+    shot("14d-spark-reduced")
+    pg.click("label[for=st-spark-force]"); pg.wait_for_function("document.body.classList.contains('spark-force') && getComputedStyle(document.querySelector('.spark-run')).display !== 'none'")
+    pg.click("label[for=st-spark-force]"); pg.wait_for_function("!document.body.classList.contains('spark-force')")
+    pg.emulate_media(reduced_motion="no-preference"); pg.click("[data-tab=home]"); pg.click("[data-tab=settings]")
+    assert pg.locator("#st-spark-force").count() == 0
     # Network: chain stats, a hash rate chart you can touch, and the node's peers
     pg.click("#st-net"); pg.wait_for_selector(".peer"); pg.wait_for_selector(".net-plot svg")
     assert pg.locator(".peer").count() == 9 and "latest" in pg.inner_text(".net-pick")

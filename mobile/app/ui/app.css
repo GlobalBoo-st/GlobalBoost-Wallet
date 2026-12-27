@@ -443,7 +443,14 @@ body.busy .spark-second { display: inline; animation: spark-in .3s ease-out; }
 .spark-ring { stroke: var(--mint); stroke-width: 3; opacity: 0; }
 body.flash-ok .spark-ring { animation: spark-ok .9s ease-out; }
 body.no-spark .spark-run { display: none; }
-@media (prefers-reduced-motion: reduce) { .spark-run, body.busy .spark-second { display: none; } }
+@media (prefers-reduced-motion: reduce) {
+  body:not(.spark-force) .spark-run, body:not(.spark-force).busy .spark-second { display: none; }
+  body:not(.spark-force).flash-ok .spark-ring { animation: none; }
+}
+.list .switchrow.sub { align-items: flex-start; padding-left: 38px; }
+.list .switchrow.sub .lab2 { flex: 1; min-width: 0; }
+.list .switchrow.sub .lab2 b { display: block; font-weight: 500; }
+.list .switchrow.sub .lab2 span { display: block; color: var(--mist); font-size: 14px; line-height: 1.4; margin-top: 2px; }
 /* switches */
 .list .switchrow { cursor: pointer; }
 .switch { appearance: none; -webkit-appearance: none; margin: 0 0 0 auto; width: 50px; height: 30px; flex: none; border-radius: 999px; background: var(--line-strong); border: 0; position: relative; cursor: pointer; transition: background .2s; }

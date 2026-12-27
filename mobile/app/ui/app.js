@@ -152,9 +152,16 @@ function askPassword(title, why) {
 const S = { status: null, data: null, ticker: null, fees: null, tab: 'home', syncing: false, syncError: '', contacts: [], hide: false, hidden: [] };
 const gal = { filter: 'all', select: false, picked: new Set() };
 try { S.hide = localStorage.getItem('gb.hideBalance') === '1'; } catch { /* storage unavailable */ }
-try { S.sparkOn = localStorage.getItem('gb.spark') !== '0'; } catch { S.sparkOn = true; }
-function applySpark() { document.body.classList.toggle('no-spark', !S.sparkOn); }
+try { S.sparkOn = localStorage.getItem('gb.spark') !== '0'; S.sparkForce = localStorage.getItem('gb.sparkForce') === '1'; } catch { S.sparkOn = true; S.sparkForce = false; }
+// Android reports "reduce motion" when animations are off (Remove animations, some battery savers,
+// animation scale 0). The spark respects that unless the person chooses to show it anyway.
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+function applySpark() {
+  document.body.classList.toggle('no-spark', !S.sparkOn);
+  document.body.classList.toggle('spark-force', S.sparkOn && S.sparkForce);
+}
 applySpark();
+reduceMotion.addEventListener?.('change', () => { if (S.tab === 'settings') settings(); });
 
 function showTabs(on) { tabs.hidden = !on; document.body.classList.toggle('no-tabs', !on); }
 tabs.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) go(b.dataset.tab); });
@@ -1031,7 +1038,8 @@ function settings() {
       <button class="item" id="st-lock">${icon('lock')}Lock now</button>
     </div>
     <h3>Appearance</h3>
-    <div class="list"><label class="item switchrow" for="st-spark">${icon('spark')}<span class="lab">Spark around the edge</span><input type="checkbox" role="switch" id="st-spark" class="switch" ${S.sparkOn ? 'checked' : ''}></label></div>
+    <div class="list"><label class="item switchrow" for="st-spark">${icon('spark')}<span class="lab">Spark around the edge</span><input type="checkbox" role="switch" id="st-spark" class="switch" ${S.sparkOn ? 'checked' : ''}></label>
+      ${S.sparkOn && reduceMotion.matches ? `<label class="item switchrow sub" for="st-spark-force"><span class="lab2"><b>Show it while animations are off</b><span>Animations are turned off on this phone (in accessibility, battery saver or developer settings), so the spark is ${S.sparkForce ? 'shown because of this switch' : 'hidden'}.</span></span><input type="checkbox" role="switch" id="st-spark-force" class="switch" ${S.sparkForce ? 'checked' : ''}></label>` : ''}</div>
     <h3>Connection</h3>
     <div class="list"><button class="item" id="st-server">${icon('server')}<span class="lab">Wallet server</span><span class="end">${esc((S.status?.server || '').replace(/^https?:\/\//, ''))}</span></button></div>
     <h3>This phone</h3>
@@ -1041,7 +1049,8 @@ function settings() {
   $('#st-net').addEventListener('click', () => { window.scrollTo(0, 0); networkView(true); });
   $('#st-contacts').addEventListener('click', () => { contactsView(); window.scrollTo(0, 0); });
   $('#st-lock').addEventListener('click', async () => { await invoke('lock'); lockScreen(); });
-  $('#st-spark').addEventListener('change', (e) => { S.sparkOn = e.currentTarget.checked; try { localStorage.setItem('gb.spark', S.sparkOn ? '1' : '0'); } catch { /* ignore */ } applySpark(); });
+  $('#st-spark').addEventListener('change', (e) => { S.sparkOn = e.currentTarget.checked; try { localStorage.setItem('gb.spark', S.sparkOn ? '1' : '0'); } catch { /* ignore */ } applySpark(); settings(); });
+  $('#st-spark-force')?.addEventListener('change', (e) => { S.sparkForce = e.currentTarget.checked; try { localStorage.setItem('gb.sparkForce', S.sparkForce ? '1' : '0'); } catch { /* ignore */ } applySpark(); settings(); });
   $('#st-site').addEventListener('click', () => openUrl('https://ordinals.globalboo.st'));
   $('#st-words').addEventListener('click', async () => {
     const pw = await askPassword('See recovery words', 'Make sure no one can see your screen.');

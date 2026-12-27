@@ -56,6 +56,7 @@ jobs:
           api-level: 34
           target: google_apis
           arch: x86_64
+          disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
           script: python3 mobile/app/tests/android_scan.py "$RUNNER_TEMP/app.apk" "$RUNNER_TEMP/scan"
       - uses: actions/upload-artifact@v4
