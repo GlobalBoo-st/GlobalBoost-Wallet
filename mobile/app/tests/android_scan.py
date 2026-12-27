@@ -54,35 +54,35 @@ print("page:", evaluate(ws, "document.title + ' / ' + location.href"), flush=Tru
 print("permissions:", evaluate(ws, "window.__TAURI_INTERNALS__.invoke('plugin:barcode-scanner|check_permissions').then(r => JSON.stringify(r), e => 'ERR ' + e)"), flush=True)
 
 SPARK_JS = """JSON.stringify((() => {
-  const r = document.querySelector('.spark-run .spark-head'), svg = document.getElementById('spark');
+  const r = document.querySelector('.spark-run .spark-head'), svg = document.getElementById('spark'), u = svg && getComputedStyle(svg).getPropertyValue('--u');
   const b = r && r.getBBox ? r.getBBox() : null, cs = r ? getComputedStyle(r) : null, sb = svg ? svg.getBoundingClientRect() : null;
   return { ua: navigator.userAgent.replace(/.*(Chrome\\/[0-9.]+).*/, '$1'), reduce: matchMedia('(prefers-reduced-motion: reduce)').matches,
     body: document.body.className, inner: [innerWidth, innerHeight], svg: sb && [sb.width, sb.height],
     bbox: b && [b.x, b.y, b.width, b.height], len: r && r.getTotalLength ? Math.round(r.getTotalLength()) : null,
     anim: cs && [cs.animationName, cs.animationPlayState, cs.strokeDasharray, cs.strokeDashoffset, cs.display],
-    runDisplay: getComputedStyle(document.querySelector('.spark-run')).display };
+    runDisplay: getComputedStyle(document.querySelector('.spark-run')).display, u };
 })())"""
 
 
 def edge_pixels(tag):
-    # Count spark-colored pixels (bright red or white) within 8 px of the left and right edges, over 4 frames.
-    import struct, zlib
-    hits = 0
-    for k in range(4):
+    # Count spark-colored pixels (red trail or white head, against the navy background) within 10 px
+    # of the left and right edges over 5 frames, and print the most spark-like colors seen.
+    import io
+    from PIL import Image
+    hits, best_red, best_white = 0, (0, None), (0, None)
+    for k in range(5):
         png = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True).stdout
         open(os.path.join(OUT, f"{tag}-{k}.png"), "wb").write(png)
-        try:
-            from PIL import Image  # noqa
-            import io
-            im = Image.open(io.BytesIO(png)).convert("RGB"); w, h = im.size; px = im.load()
-            for y in range(int(h * .1), int(h * .9), 2):
-                for x in list(range(0, 8)) + list(range(w - 8, w)):
-                    r, g, b = px[x, y]
-                    if (r > 180 and g < 90 and b < 110) or (r > 230 and g > 230 and b > 230):
-                        hits += 1
-        except Exception as e:
-            return f"no PIL: {e}"
-        time.sleep(1.5)
+        im = Image.open(io.BytesIO(png)).convert("RGB"); w, h = im.size; px = im.load()
+        for y in range(int(h * .08), int(h * .92)):
+            for x in list(range(0, 10)) + list(range(w - 10, w)):
+                r, g, b = px[x, y]
+                if r - b > best_red[0]: best_red = (r - b, (r, g, b))
+                if min(r, g, b) > best_white[0]: best_white = (min(r, g, b), (r, g, b))
+                if r - b > 70 or min(r, g, b) > 170:
+                    hits += 1
+        time.sleep(1.2)
+    print(f"  {tag}: screen {w}x{h}, reddest edge pixel {best_red[1]}, whitest {best_white[1]}", flush=True)
     return hits
 
 

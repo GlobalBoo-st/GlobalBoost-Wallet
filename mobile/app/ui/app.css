@@ -426,16 +426,17 @@ img.pix { image-rendering: pixelated; }
 /* A light runs around the screen's edge at a steady speed (pathLength 100 = one lap), with a
    fading red trail behind a white head; the corners follow a phone's rounded screen. A second
    light joins while the wallet signs or sends, and the edge flashes green when that succeeds. */
-@keyframes spark-lap { from { stroke-dashoffset: var(--o); } to { stroke-dashoffset: calc(var(--o) - 100); } }
+@keyframes spark-lap { from { stroke-dashoffset: calc(var(--o) * var(--u)); } to { stroke-dashoffset: calc((var(--o) - 100) * var(--u)); } }
 @keyframes spark-ok { 0% { opacity: 0; } 18% { opacity: .95; } 100% { opacity: 0; } }
 @keyframes spark-in { from { opacity: 0; } to { opacity: 1; } }
-.spark { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; pointer-events: none; z-index: 60; overflow: visible; }
-.spark rect { x: 1.5px; y: 1.5px; width: calc(100% - 3px); height: calc(100% - 3px); rx: 26px; fill: none; stroke-linecap: round; }
+/* --u is 1/100 of the edge's length in px, measured by app.js (pathLength isn't applied to <rect> by older Android WebViews) */
+.spark { --u: 18px; position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; pointer-events: none; z-index: 60; overflow: visible; }
+.spark rect { fill: none; stroke-linecap: round; }
 .spark-run rect { animation: spark-lap 12s linear infinite; }
-.spark-tail { stroke: var(--red); stroke-width: 1.75; stroke-dasharray: 14 86; --o: 0; opacity: .32; }
-.spark-tail2 { stroke: #ff3b4e; stroke-width: 2.25; stroke-dasharray: 7 93; --o: -7; opacity: .7; }
-.spark-head { stroke: #fff; stroke-width: 3; stroke-dasharray: 1.2 98.8; --o: -12.8; }
-.spark-glow { stroke: #ff2a3f; stroke-width: 8; stroke-dasharray: 5 95; --o: -9.5; opacity: .55; filter: url(#spark-blur); }
+.spark-tail { stroke: var(--red); stroke-width: 1.75; stroke-dasharray: calc(14 * var(--u)) calc(86 * var(--u)); --o: 0; opacity: .32; }
+.spark-tail2 { stroke: #ff3b4e; stroke-width: 2.25; stroke-dasharray: calc(7 * var(--u)) calc(93 * var(--u)); --o: -7; opacity: .7; }
+.spark-head { stroke: #fff; stroke-width: 3; stroke-dasharray: calc(1.2 * var(--u)) calc(98.8 * var(--u)); --o: -12.8; }
+.spark-glow { stroke: #ff2a3f; stroke-width: 8; stroke-dasharray: calc(5 * var(--u)) calc(95 * var(--u)); --o: -9.5; opacity: .55; filter: url(#spark-blur); }
 .spark-second { display: none; }
 .spark-second rect { animation-delay: -6s; }
 .spark-second .spark-tail, .spark-second .spark-tail2, .spark-second .spark-glow { stroke: #7cc4ff; }

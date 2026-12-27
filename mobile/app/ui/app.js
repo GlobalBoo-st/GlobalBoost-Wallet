@@ -161,6 +161,20 @@ function applySpark() {
   document.body.classList.toggle('spark-force', S.sparkOn && S.sparkForce);
 }
 applySpark();
+// Lay the spark's rectangles along the screen edge in px and tell the CSS how long the edge is.
+function layoutSpark() {
+  const svg = document.getElementById('spark');
+  if (!svg) return;
+  const w = window.innerWidth, h = window.innerHeight, inset = 1.5, rx = Math.min(26, w / 4);
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.querySelectorAll('rect').forEach((r) => {
+    r.setAttribute('x', inset); r.setAttribute('y', inset); r.setAttribute('width', w - 2 * inset); r.setAttribute('height', h - 2 * inset); r.setAttribute('rx', rx);
+  });
+  const rw = w - 2 * inset, rh = h - 2 * inset, len = 2 * (rw + rh) - (8 - 2 * Math.PI) * rx;
+  svg.style.setProperty('--u', `${(len / 100).toFixed(3)}px`);
+}
+layoutSpark();
+window.addEventListener('resize', layoutSpark);
 reduceMotion.addEventListener?.('change', () => { if (S.tab === 'settings') settings(); });
 
 function showTabs(on) { tabs.hidden = !on; document.body.classList.toggle('no-tabs', !on); }
