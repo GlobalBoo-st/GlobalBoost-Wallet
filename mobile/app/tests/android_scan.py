@@ -18,7 +18,20 @@ def alive():
 
 
 def cdp_page():
-    pid = sh("shell", "pidof", PKG)
+    # the app can take a while to come back after a relaunch on a slow emulator: wait, then try once more
+    pid = ""
+    for attempt in range(2):
+        for _ in range(60):
+            pid = sh("shell", "pidof", PKG, check=False)
+            if pid:
+                break
+            time.sleep(1)
+        if pid:
+            break
+        sh("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1", check=False)
+    if not pid:
+        raise RuntimeError("the app didn't start")
+    pid = pid.split()[0]
     sh("forward", "--remove-all", check=False)
     sh("forward", "tcp:9222", f"localabstract:webview_devtools_remote_{pid}")
     for _ in range(30):
