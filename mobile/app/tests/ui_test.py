@@ -143,6 +143,17 @@ with sync_playwright() as p:
     pg.emulate_media(reduced_motion="no-preference"); pg.click("[data-tab=home]"); pg.click("[data-tab=settings]")
     assert pg.locator("#st-spark-force").count() == 0
     # Chain stats: supply, mining, activity, mempool, market, holders, blocks, coin facts; a touchable hash rate chart
+    # Coins: what each holds; plain coins can be set aside (and payments then skip them)
+    pg.evaluate("window.__mock.ins.push({ id: 'cd'.repeat(32) + 'i0', confirmations: 4, vault: false })")
+    pg.click("#st-coins"); pg.wait_for_selector(".coinrow")
+    assert pg.locator(".coinrow[data-k=stray]").count() >= 1 and pg.locator("[data-cvault]").count() >= 1, "stray inscription coin offers Move to vault"
+    n_spend = pg.locator(".coinrow[data-k=spend]").count()
+    pg.click(".coinrow[data-k=spend] [data-clock] >> nth=0"); pg.wait_for_selector(".coinrow[data-k=aside]")
+    assert pg.locator(".coinrow[data-k=spend]").count() == n_spend - 1
+    shot("14h-coins")
+    pg.click(".coinrow[data-k=aside] [data-cunlock]"); pg.wait_for_function("!document.querySelector('.coinrow[data-k=aside]')")
+    pg.evaluate("window.__mock.ins.pop()")
+    pg.click("#co-back"); pg.wait_for_selector("#st-stats")
     pg.click("#st-stats"); pg.wait_for_selector(".net-plot svg"); pg.wait_for_selector(".distbar")
     txt = pg.inner_text("#app")
     for want in ["Market cap", "Next halving", "Block 630,000", "of about 30M BSTY mined", "Who holds BSTY", "Latest blocks", "Taproot", "Fees waiting", "24 hours"]:

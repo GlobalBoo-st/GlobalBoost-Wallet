@@ -38,6 +38,9 @@ struct Stored {
     /// Receive addresses handed out so far (shown, maybe not used yet).
     #[serde(default)]
     receive_next: u32,
+    /// Coins the person set aside ("txid:vout"): never used for payments.
+    #[serde(default)]
+    locked: Vec<String>,
     #[serde(default)]
     cache: Option<State>,
     #[serde(default)]
@@ -335,6 +338,11 @@ fn plan(a: &App, w: &Wallet, r: &SendReq, fresh: bool) -> Result<(State, gbwalle
     } else {
         a.stored.lock().unwrap().cache.clone().ok_or("SYNC: Refresh first.")?
     };
+    // Coins set aside never pay. (Coins with inscriptions or runes, and vault coins, are already
+    // kept out by the wallet core.)
+    let locked = a.stored.lock().unwrap().locked.clone();
+    let mut state = state;
+    state.utxos.retain(|u| !locked.contains(&u.outpoint()));
     let amount = if r.amount.trim().eq_ignore_ascii_case("max") { None } else { Some(parse_bsty(&r.amount).map_err(e)?) };
     let p = w.plan_send(&state, &r.to, amount, r.fee_rate).map_err(e)?;
     Ok((state, p))
@@ -367,6 +375,53 @@ async fn send(app: tauri::AppHandle, request: SendReq) -> Result<Value, String> 
         Ok(json!({ "txid": sent, "localTxid": txid, "amount": amount, "fee": fee }))
     })
     .await?
+}
+
+/// Every coin from the last refresh, what it holds, and whether it's set aside.
+#[tauri::command]
+fn coins(app: TState<'_, App>) -> Result<Value, String> {
+    let st = app.stored.lock().unwrap();
+    let cache = st.cache.as_ref().ok_or("SYNC: Refresh first.")?;
+    let mut list: Vec<Value> = cache
+        .utxos
+        .iter()
+        .map(|u| {
+            json!({
+                "outpoint": u.outpoint(),
+                "value": u.value,
+                "address": u.address,
+                "confirmations": u.confirmations,
+                "inscriptions": u.inscriptions,
+                "runes": u.has_runes,
+                "vault": u.vault,
+                "locked": st.locked.contains(&u.outpoint()),
+            })
+        })
+        .collect();
+    list.sort_by_key(|c| std::cmp::Reverse(c["value"].as_u64().unwrap_or(0)));
+    Ok(Value::Array(list))
+}
+
+/// Set a plain coin aside (never used for payments), or allow it again.
+#[tauri::command]
+fn lock_coin(app: TState<'_, App>, outpoint: String, locked: bool) -> Result<(), String> {
+    let mut st = app.stored.lock().unwrap().clone();
+    let known = st.cache.as_ref().map_or(false, |c| c.utxos.iter().any(|u| u.outpoint() == outpoint));
+    if locked && !known {
+        return Err("That coin isn\u{2019}t in your wallet any more.".into());
+    }
+    st.locked.retain(|o| o != &outpoint);
+    if locked {
+        st.locked.push(outpoint);
+    }
+    // forget coins that were spent
+    if let Some(c) = st.cache.as_ref() {
+        let live: std::collections::HashSet<String> = c.utxos.iter().map(|u| u.outpoint()).collect();
+        st.locked.retain(|o| live.contains(o));
+    }
+    app.save(&st)?;
+    *app.stored.lock().unwrap() = st;
+    Ok(())
 }
 
 /// Check an address the user typed (for instant feedback).
@@ -794,6 +849,8 @@ pub fn run() {
             receive_address,
             fees,
             chain_info,
+            coins,
+            lock_coin,
             explorer_stats,
             preview_send,
             send,

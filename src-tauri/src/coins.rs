@@ -218,7 +218,7 @@ pub fn move_to(
     vout: u64,
     to: &str,
     passphrase: Option<String>,
-    unlock_secs: u64,
+    unlock_secs: u32,
 ) -> Result<Value, String> {
     let o = rpc(ep, w, "gettxout", json!([txid, vout, true]))?;
     if o.is_null() {
@@ -321,7 +321,7 @@ fn tr_from_wpkh(desc: &str) -> Option<String> {
 
 /// Add Taproot (BIP86) keys to a descriptor wallet that doesn't have them, from the same
 /// seed as its SegWit keys. The private descriptors never leave this function.
-pub fn add_taproot(ep: &NodeEndpoint, w: Option<&str>, passphrase: Option<String>, unlock_secs: u64) -> Result<String, String> {
+pub fn add_taproot(ep: &NodeEndpoint, w: Option<&str>, passphrase: Option<String>, unlock_secs: u32) -> Result<String, String> {
     let st = taproot_status(ep, w)?;
     match st["state"].as_str() {
         Some("legacy") => return Err("LEGACY: This wallet is an older kind that can\u{2019}t hold Taproot addresses.".into()),

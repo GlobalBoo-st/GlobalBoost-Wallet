@@ -589,7 +589,7 @@ const commands = {
   async coins() {
     const st = await stateNow();
     const locked = st.locked || new Set();
-    return st.utxos.map((u) => ({ outpoint: outpoint(u), value: u.value, confirmations: u.confirmations, inscriptions: u.inscriptions?.length || 0, runes: u.hasRunes === true, vault: u.vault, change: u.change, address: u.address, locked: locked.has(outpoint(u)) }))
+    return st.utxos.map((u) => ({ outpoint: outpoint(u), value: u.value, confirmations: u.confirmations, inscriptions: u.inscriptions?.length || 0, ids: Array.isArray(u.inscriptions) ? u.inscriptions : [], unknown: u.inscriptions == null, runes: u.hasRunes === true, vault: u.vault, change: u.change, address: u.address, locked: locked.has(outpoint(u)) }))
       .sort((a, b) => b.value - a.value);
   },
   async lockCoin({ outpoint: op, locked }) {

@@ -67,6 +67,17 @@ const cmds = {
     }
     return summary();
   },
+  coins: () => {
+    if (!m.unlocked) throw new Error('LOCKED: Unlock the wallet first.');
+    const tx = (i) => (i.toString(16) + 'ab'.repeat(32)).slice(0, 64);
+    const list = [];
+    if (m.spendable) { list.push({ outpoint: `${tx(1)}:0`, value: Math.round(m.spendable * 0.7), address: ADDR(0), confirmations: 40, inscriptions: [], runes: false, vault: false }); list.push({ outpoint: `${tx(2)}:1`, value: m.spendable - Math.round(m.spendable * 0.7), address: ADDR(1), confirmations: 6, inscriptions: [], runes: false, vault: false }); }
+    m.ins.forEach((it, i) => list.push({ outpoint: `${tx(10 + i)}:0`, value: 10000, address: it.vault ? 'gb1p' + 'v'.repeat(58) : ADDR(0), confirmations: it.confirmations ?? 3, inscriptions: [it.id], runes: false, vault: !!it.vault }));
+    if (m.inVault) list.push({ outpoint: `${tx(30)}:0`, value: m.inVault, address: 'gb1p' + 'v'.repeat(58), confirmations: 9, inscriptions: [], runes: false, vault: true });
+    m.locked = (m.locked || []).filter((o) => list.some((c) => c.outpoint === o));
+    return list.map((c) => ({ ...c, locked: m.locked.includes(c.outpoint) })).sort((a, b) => b.value - a.value);
+  },
+  lock_coin: ({ outpoint, locked }) => { m.locked = (m.locked || []).filter((o) => o !== outpoint); if (locked) m.locked.push(outpoint); },
   receive_address: ({ fresh }) => { if (!m.unlocked) throw new Error('LOCKED: Unlock the wallet first.'); if (fresh) m.receiveNext++; return ADDR(m.receiveNext); },
   fees: () => ({ economy: 1, normal: 2, fast: 4, tip: 614200 }),
   check_address: ({ address }) => {

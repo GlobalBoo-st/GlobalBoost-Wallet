@@ -41,6 +41,7 @@ const ICONS = {
   wait: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/>', refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>',
   spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+  coins: '<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/>',
   stats: '<path d="M5 20V11M10 20V5M15 20v-7M20 20V9"/>',
   pulse: '<path d="M3 12h4l2.5-6 5 12 2.5-6h4"/>',
   back: '<path d="M15 5l-7 7 7 7"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', ext: '<path d="M14 5h5v5M19 5l-8 8M18 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4"/>',
@@ -1237,6 +1238,62 @@ function netChart(fig, pts) {
   pick(pts.length - 1);
 }
 
+// ------------------------------------------------------------------ coins
+
+/** Every coin (output) in the wallet: what it holds, and plain coins can be set aside. */
+async function coinsView() {
+  S.tab = 'coins';
+  const sy = window.scrollY;
+  let list;
+  try { list = await invoke('coins'); } catch (e) {
+    if (code(e) === 'SYNC') { await refresh().catch(() => {}); try { list = await invoke('coins'); } catch (er) { list = null; S.coinsErr = msg(er); } }
+    else { list = null; S.coinsErr = msg(e); }
+  }
+  if (S.tab !== 'coins') return;
+  const kind = (c) => (c.vault ? 'vault' : (c.inscriptions?.length || c.runes) ? 'stray' : c.inscriptions === null && !c.confirmations ? 'wait' : c.locked ? 'aside' : 'spend');
+  const sum = (k) => (list || []).filter((c) => kind(c) === k).reduce((a, c) => a + c.value, 0);
+  const B = (v) => (S.hide ? '••••' : `${bsty(v)} BSTY`);
+  const what = (c) => {
+    const chips = [];
+    for (const id of c.inscriptions || []) { const d = insDetails.get(id); chips.push(`<span class="cchip ins">Inscription ${d?.number != null ? `#${Number(d.number).toLocaleString()}` : ''}</span>`); }
+    if (c.runes) chips.push('<span class="cchip rune">Runes</span>');
+    if (c.vault && !chips.length) chips.push('<span class="cchip">Plain BSTY in your vault</span>');
+    if (!chips.length) chips.push(c.inscriptions === null ? '<span class="cchip">Waiting for a block</span>' : '<span class="muted">Just BSTY</span>');
+    return chips.join(' ');
+  };
+  const act = (c) => {
+    const k = kind(c);
+    if (k === 'stray') return c.confirmations ? `<button class="btn small primary" data-cvault>${icon('vault')}Move to vault</button>` : '';
+    if (k === 'vault') return '<span class="cchip ok">Safe in vault</span>';
+    if (k === 'aside') return `<button class="btn small" data-cunlock="${esc(c.outpoint)}">Allow spending</button>`;
+    if (k === 'spend') return `<button class="btn small ghost" data-clock="${esc(c.outpoint)}">Set aside</button>`;
+    return '';
+  };
+  app.innerHTML = `${top('Coins', { back: 'co-back' })}
+    ${!list ? `<div class="empty"><b>Couldn\u2019t load your coins</b>${esc(S.coinsErr || '')}</div>` : `
+    <div class="net-tiles three">
+      ${tile(S.hide ? '••••' : compact(sum('spend') / SAT, 4), 'Spendable, BSTY')}
+      ${tile(S.hide ? '••••' : compact((sum('vault') + sum('stray')) / SAT, 4), 'With inscriptions or runes')}
+      ${tile(S.hide ? '••••' : compact(sum('aside') / SAT, 4), 'Set aside, BSTY')}
+    </div>
+    ${list.some((c) => kind(c) === 'stray' && c.confirmations) ? `<div class="note warn vaultnote">Some coins with inscriptions or runes are in your payment wallet. They\u2019re never spent there, but your vault is safer. <button class="btn small primary" data-cvault>${icon('vault')}Move to vault</button></div>` : ''}
+    <div class="group">${list.map((c) => `<div class="coinrow" data-k="${kind(c)}"><div class="mid"><b>${esc(B(c.value))}</b><span>${what(c)}</span><span class="small muted mono">${esc(short(c.address, 8))} \u00b7 ${c.confirmations ? `${c.confirmations.toLocaleString()} conf.` : 'unconfirmed'}</span></div><div class="end">${act(c)}</div></div>`).join('') || '<div class="empty">No coins yet. Receive some BSTY to see them here.</div>'}</div>
+    <p class="foot">Coins with inscriptions or runes, and everything in your vault, are never used to pay. Set aside any other coin to keep it out of payments too.</p>`}`;
+  $('#co-back').addEventListener('click', () => go('settings'));
+  $$('[data-cvault]').forEach((b) => b.addEventListener('click', () => vaultAction('move')));
+  $$('[data-clock],[data-cunlock]').forEach((b) => b.addEventListener('click', async () => {
+    const lock = !!b.dataset.clock;
+    try { await invoke('lock_coin', { outpoint: b.dataset.clock || b.dataset.cunlock, locked: lock }); toast(lock ? 'Set aside: payments won\u2019t use this coin' : 'This coin can be spent again'); coinsView(); }
+    catch (e) { toast(msg(e)); }
+  }));
+  window.scrollTo(0, sy);
+  // inscription numbers, asked for once each
+  S.insAsked ||= new Set();
+  const missing = (list || []).flatMap((c) => c.inscriptions || []).filter((id) => !insDetails.has(id) && !S.insAsked.has(id)).slice(0, 60);
+  missing.forEach((id) => S.insAsked.add(id));
+  if (missing.length) invoke('ins_details', { ids: missing }).then((ds) => { const got = (ds || []).filter((d) => d?.id && !insDetails.has(d.id)); got.forEach((d) => insDetails.set(d.id, d)); if (got.length && S.tab === 'coins') coinsView(); }).catch(() => {});
+}
+
 // ------------------------------------------------------------------ settings
 
 function settings() {
@@ -1244,6 +1301,7 @@ function settings() {
   app.innerHTML = `${top('More')}
     <div class="list">
       <button class="item" id="st-contacts">${icon('person')}Contacts<span class="end">${S.contacts?.length || ''}</span></button>
+      <button class="item" id="st-coins">${icon('coins')}Coins</button>
       <button class="item" id="st-stats">${icon('stats')}Chain stats<span class="end">${S.chain?.height ? `Block ${S.chain.height.toLocaleString()}` : ''}</span></button>
       <button class="item" id="st-net">${icon('pulse')}Network<span class="end">${S.chain?.connections?.total != null ? `${S.chain.connections.total} peers` : ''}</span></button>
       <button class="item" id="st-mkt">${icon('chart')}Price and markets<span class="end">${t?.lastUsd ? usd(t.lastUsd) : ''}</span></button>
@@ -1264,6 +1322,7 @@ function settings() {
     <p class="foot">GlobalBoost Wallet ${esc(S.status?.version || '')}. Your keys never leave this phone.</p>`;
   $('#st-mkt').addEventListener('click', () => { S.tab = 'markets'; markets(); window.scrollTo(0, 0); });
   $('#st-net').addEventListener('click', () => { window.scrollTo(0, 0); networkView(true); });
+  $('#st-coins').addEventListener('click', () => { window.scrollTo(0, 0); coinsView(); });
   $('#st-stats').addEventListener('click', () => { window.scrollTo(0, 0); statsView(true); });
   $('#st-contacts').addEventListener('click', () => { contactsView(); window.scrollTo(0, 0); });
   $('#st-lock').addEventListener('click', async () => { await invoke('lock'); lockScreen(); });

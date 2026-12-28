@@ -211,7 +211,7 @@ try:
         pg.fill("#vf-msg", "I own this addresss"); pg.click("#vf-go"); until(pg, "document.querySelector('#vf-out').textContent.includes('doesn')")
 
         step("coins")
-        pg.click("#vf-back"); pg.click("#st-coins"); pg.wait_for_selector("[data-lockc]"); shot(pg, "17-coins")
+        pg.click("#vf-back"); pg.click("#st-coins"); pg.wait_for_selector("[data-lockc]"); pg.wait_for_selector(".coin-tiles"); shot(pg, "17-coins")
         pg.click("[data-lockc]"); until(pg, "!!document.querySelector('[data-lockc][data-on=\"0\"]')")
         pg.click("[data-lockc][data-on='0']"); until(pg, "!document.querySelector('[data-lockc][data-on=\"0\"]')")
 

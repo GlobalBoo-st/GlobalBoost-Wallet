@@ -1031,13 +1031,37 @@ async function coinsScreen() {
   $('#co-back').addEventListener('click', () => go('settings'));
   let coins;
   try { coins = await call('coins'); } catch (e) { if (code(e) === 'LOCKED') return unlockScreen(); app.innerHTML += `<div class="note err">${esc(msg(e))}</div>`; return; }
-  const label = (c) => (c.inscriptions ? `${c.inscriptions} inscription${c.inscriptions > 1 ? 's' : ''}` : c.runes ? 'Runes' : c.vault ? 'Vault' : !c.confirmations ? 'Confirming' : c.locked ? 'Won\u2019t be spent' : 'Spendable');
+  const kind = (c) => (c.vault ? 'vault' : (c.inscriptions || c.runes) ? 'stray' : c.unknown && !c.change ? 'wait' : c.locked ? 'aside' : 'spend');
+  const meta = S.insMeta || (S.insMeta = {});
+  const what = (c) => {
+    const chips = c.ids.map((id) => `<span class="cchip ins">Inscription${meta[id]?.number != null ? ` #${Number(meta[id].number).toLocaleString()}` : ''}</span>`);
+    if (c.runes) chips.push('<span class="cchip rune">Runes</span>');
+    if (!chips.length) chips.push(c.vault ? 'Plain BSTY in your vault' : kind(c) === 'wait' ? 'Waiting for a block' : 'Just BSTY');
+    return chips.join(' ');
+  };
+  const act = (c) => {
+    const k = kind(c);
+    if (k === 'stray') return c.confirmations ? `<button class="btn small primary" data-cvault style="margin-left:auto">Move to vault</button>` : '';
+    if (k === 'vault') return '<span class="cchip ok" style="margin-left:auto">In vault</span>';
+    if (k === 'aside' || k === 'spend') return `<button class="btn small${c.locked ? ' primary' : ''}" data-lockc="${esc(c.outpoint)}" data-on="${c.locked ? '0' : '1'}" style="margin-left:auto">${c.locked ? 'Allow spending' : 'Don\u2019t spend'}</button>`;
+    return '';
+  };
+  const sum = (...ks) => coins.filter((c) => ks.includes(kind(c))).reduce((n, c) => n + c.value, 0);
+  const hide = S.status?.hideBalance;
+  const amt = (v) => (hide ? '\u2022\u2022\u2022\u2022' : (v / 1e8).toLocaleString('en-US', { maximumFractionDigits: 4 }));
   app.innerHTML = `${top('Coins', { back: 'co-back' })}
-    <p class="muted small">Every output this account holds. Coins with inscriptions or runes, and vault coins, are never used to pay. Mark any other coin \u201cDon\u2019t spend\u201d to keep it out of payments too.</p>
-    ${coins.length ? `<div class="list coins">${coins.map((c) => `<div class="item"><span class="lab"><b>${esc(bsty(c.value))} BSTY</b><small>${esc(label(c))}, <span class="mono">${esc(short(c.outpoint, 6))}</span></small></span>
-      ${c.inscriptions || c.runes || c.vault ? '' : `<button class="btn small${c.locked ? ' primary' : ''}" data-lockc="${esc(c.outpoint)}" data-on="${c.locked ? '0' : '1'}" style="margin-left:auto">${c.locked ? 'Allow spending' : 'Don\u2019t spend'}</button>`}</div>`).join('')}</div>` : '<div class="empty">No coins yet.</div>'}`;
+    <div class="coin-tiles"><div><b>${amt(sum('spend'))}</b><span>Spendable, BSTY</span></div><div><b>${amt(sum('vault', 'stray'))}</b><span>With inscriptions or runes</span></div><div><b>${amt(sum('aside'))}</b><span>Set aside, BSTY</span></div></div>
+    ${coins.some((c) => kind(c) === 'stray' && c.confirmations) ? `<div class="note warn vaultnote">Some coins with inscriptions or runes are in your payment wallet. They\u2019re never spent there, but your vault is safer. <button class="btn small primary" data-cvault>Move to vault</button></div>` : ''}
+    ${coins.length ? `<div class="list coins">${coins.map((c) => `<div class="item" data-k="${kind(c)}"><span class="lab"><b>${hide ? '\u2022\u2022\u2022\u2022' : `${esc(bsty(c.value))} BSTY`}</b><small>${what(c)}</small><small class="mono">${esc(short(c.outpoint, 6))}${c.confirmations ? '' : ', unconfirmed'}</small></span>${act(c)}</div>`).join('')}</div>` : '<div class="empty">No coins yet.</div>'}
+    <p class="muted small">Coins with inscriptions or runes, and vault coins, are never used to pay. Mark any other coin \u201cDon\u2019t spend\u201d to keep it out of payments too.</p>`;
   $('#co-back').addEventListener('click', () => go('settings'));
+  $$('[data-cvault]').forEach((b) => b.addEventListener('click', () => vaultFlow('in')));
   $$('[data-lockc]').forEach((b) => b.addEventListener('click', async () => { await call('lockCoin', { outpoint: b.dataset.lockc, locked: b.dataset.on === '1' }); toast(b.dataset.on === '1' ? 'This coin won\u2019t be spent' : 'Coin can be spent'); coinsScreen(); refreshQuiet(); }));
+  const want = coins.flatMap((c) => c.ids).filter((id) => !(id in meta));
+  if (want.length) {
+    want.forEach((id) => { meta[id] = meta[id] || null; });
+    call('inscriptionMeta', { ids: want.slice(0, 40) }).then((m) => { let got = false; for (const [id, v] of Object.entries(m || {})) if (v) { meta[id] = v; got = true; } if (got && $('#co-back')) coinsScreen(); }).catch(() => {});
+  }
 }
 async function refreshQuiet() { try { S.data = await call('sync'); } catch { /* ignore */ } }
 

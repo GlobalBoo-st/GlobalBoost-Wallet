@@ -515,3 +515,14 @@ h3 .muted { font-weight: 500; margin-left: 6px; }
 .ver > b { min-width: 26px; text-align: right; }
 .notice { display: flex; gap: 10px; align-items: flex-start; background: var(--deep); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; color: var(--mist); font-size: 14.5px; line-height: 1.45; margin: 4px 0 14px; }
 .notice svg.i { flex: none; width: 20px; height: 20px; color: #7cc4ff; margin-top: 1px; }
+
+/* coins */
+.coinrow { display: flex; align-items: center; gap: 12px; padding: 13px 0; border-bottom: 1px solid var(--line); }
+.coinrow:last-child { border-bottom: 0; }
+.coinrow .mid { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.coinrow .mid b { font-variant-numeric: tabular-nums; }
+.coinrow .end { flex: none; }
+.cchip { display: inline-block; font-size: 12.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--mist); }
+.cchip.ins { color: #7cc4ff; border-color: rgba(124,196,255,.5); background: rgba(124,196,255,.1); }
+.cchip.rune { color: #c9a6ff; border-color: rgba(201,166,255,.5); background: rgba(201,166,255,.1); }
+.cchip.ok { color: var(--mint); border-color: rgba(52,211,153,.5); background: rgba(52,211,153,.1); }
