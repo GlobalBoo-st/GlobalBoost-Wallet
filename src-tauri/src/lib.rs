@@ -7,6 +7,7 @@
 //! allow-listed GlobalBoost hosts and the user's explorer URLs.
 
 mod applog;
+mod coins;
 mod bootstrap;
 mod miner_rt;
 mod minerpack;
@@ -1185,6 +1186,57 @@ async fn wallet_send(state: State<'_, AppState>, request: SendRequest) -> Result
         })
     })
     .await?
+}
+
+// ------------------------------------------------------------------ coins (inscription-aware)
+
+/// Every coin in the main wallet with what it holds; coins with inscriptions or runes get locked.
+#[tauri::command]
+async fn wallet_coins(state: State<'_, AppState>) -> Result<Value, String> {
+    let ep = state.endpoint();
+    let wallet = state.wallet();
+    blocking(move || coins::list(&ep, wallet.as_deref())).await?
+}
+
+/// Set a coin aside so payments never use it, or allow it again.
+#[tauri::command]
+async fn wallet_lock_coin(state: State<'_, AppState>, txid: String, vout: u64, locked: bool) -> Result<(), String> {
+    let ep = state.endpoint();
+    let wallet = state.wallet();
+    blocking(move || coins::set_locked(&ep, wallet.as_deref(), &txid, vout, locked)).await?
+}
+
+/// Move one coin that holds inscriptions or runes, whole, to the inscriptions wallet.
+#[tauri::command]
+async fn wallet_move_coin(state: State<'_, AppState>, txid: String, vout: u64, passphrase: Option<String>) -> Result<Value, String> {
+    let ep = state.endpoint();
+    let wallet = state.wallet();
+    let unlock_secs = state.settings.lock().unwrap().wallet_opts.unlock_seconds.clamp(10, 600);
+    let ord = ord_for(&state)?;
+    blocking(move || {
+        let r = ord.wallet(&["receive"], None)?;
+        let to = r["addresses"].get(0).or_else(|| r.get("address")).and_then(Value::as_str).map(str::to_string)
+            .ok_or_else(|| "NOORD: Set up the inscriptions wallet first (on the Inscriptions page).".to_string())?;
+        coins::move_to(&ep, wallet.as_deref(), &txid, vout, &to, passphrase, unlock_secs)
+    })
+    .await?
+}
+
+/// Can this wallet make Taproot addresses? "ready", "missing" (keys can be added) or "legacy".
+#[tauri::command]
+async fn wallet_taproot_status(state: State<'_, AppState>) -> Result<Value, String> {
+    let ep = state.endpoint();
+    let wallet = state.wallet();
+    blocking(move || coins::taproot_status(&ep, wallet.as_deref())).await?
+}
+
+/// Add Taproot keys (from the same seed) to a wallet that lacks them; returns a new Taproot address.
+#[tauri::command]
+async fn wallet_add_taproot(state: State<'_, AppState>, passphrase: Option<String>) -> Result<String, String> {
+    let ep = state.endpoint();
+    let wallet = state.wallet();
+    let unlock_secs = state.settings.lock().unwrap().wallet_opts.unlock_seconds.clamp(10, 600);
+    blocking(move || coins::add_taproot(&ep, wallet.as_deref(), passphrase, unlock_secs)).await?
 }
 
 /// What a payment would cost, without sending or unlocking: the node funds it as an
@@ -2554,6 +2606,11 @@ pub fn run() {
             ord_status,
             ord_create,
             ord_restore,
+            wallet_coins,
+            wallet_lock_coin,
+            wallet_move_coin,
+            wallet_taproot_status,
+            wallet_add_taproot,
             ord_query,
             ord_pick_file,
             ord_inscribe,

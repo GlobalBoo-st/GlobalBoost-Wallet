@@ -66,6 +66,7 @@ export function createMock() {
     { txid: hex(64), vout: 0, address: addrs[0], label: 'Mining payout', amount: 800.25, confirmations: 120 },
     { txid: hex(64), vout: 1, address: addrs[2], label: 'Exchange', amount: 484.2807121, confirmations: 33 },
   ];
+  const coinsM = { list: null, fail: false };
   const net = { recv: 4.1e7, sent: 1.2e7 };
   const needUnlock = () => { if (wallet.encrypted && wallet.unlockedUntil < Date.now() / 1000) throw new Error('node error -13: Error: Please enter the wallet passphrase with walletpassphrase first.'); };
   const PSBT_UNSIGNED = 'cHNidP8BAHECAAAAAUZhayB1bnNpZ25lZCBwc2J0IGZvciBVSSB0ZXN0cw==';
@@ -113,7 +114,7 @@ export function createMock() {
       case 'abandontransaction': { const i = txs.findIndex((x) => x.txid === params[0]); if (i >= 0) txs[i].confirmations = -1; return null; }
       case 'listreceivedbyaddress': return received;
       case 'getaddressinfo': return { address: params[0], ismine: received.some((r) => r.address === params[0]) || !!wallet.labels[params[0]] };
-      case 'getnewaddress': { if (wallet.keypoolEmpty && wallet.encrypted && wallet.unlockedUntil < Date.now() / 1000) throw new Error('node error -12: Error: Keypool ran out, please call keypoolrefill first'); const a = params[1] === 'legacy' ? 'Y' + hex(16).replace(/[0lIO]/g, 'k').slice(0, 33).padEnd(33, 'q') : 'gb1q' + hex(38).replace(/[1bio]/g, 'q'); received.unshift({ address: a, amount: 0, confirmations: 0, label: params[0] || '' }); if (params[0]) wallet.labels[a] = [params[0], 'receive']; return a; }
+      case 'getnewaddress': { if (wallet.keypoolEmpty && wallet.encrypted && wallet.unlockedUntil < Date.now() / 1000) throw new Error('node error -12: Error: Keypool ran out, please call keypoolrefill first'); if (params[1] === 'bech32m') { if (wallet.taproot !== 'ready') throw new Error('node error -4: Error: This wallet has no available keys'); const t = 'gb1p' + hex(58).replace(/[1bio]/g, 'q'); received.unshift({ address: t, amount: 0, confirmations: 0, label: params[0] || '' }); return t; } const a = params[1] === 'legacy' ? 'Y' + hex(16).replace(/[0lIO]/g, 'k').slice(0, 33).padEnd(33, 'q') : 'gb1q' + hex(38).replace(/[1bio]/g, 'q'); received.unshift({ address: a, amount: 0, confirmations: 0, label: params[0] || '' }); if (params[0]) wallet.labels[a] = [params[0], 'receive']; return a; }
       case 'listlabels': return [...new Set(Object.values(wallet.labels).filter(([, p]) => !params[0] || p === params[0]).map(([l]) => l))];
       case 'getaddressesbylabel': { const out = {}; for (const [a, [l, p]] of Object.entries(wallet.labels)) if (l === params[0]) out[a] = { purpose: p }; return out; }
       case 'setlabel': wallet.labels[params[0]] = [params[1], wallet.labels[params[0]]?.[1] || (received.some((r) => r.address === params[0]) ? 'receive' : 'send')]; return null;
@@ -344,6 +345,42 @@ export function createMock() {
   const ord = { engine: true, exists: false, sats: 0, pendingSats: 0, confirmAt: 0, items: [], meta: {}, address: 'gb1p' + 'q'.repeat(58) };
   const commands = {
 
+    // Inscription-aware coins and Taproot (main wallet)
+    wallet_coins: async () => {
+      await sleep(150 / speed);
+      if (!coinsM.list) {
+        coinsM.list = [
+          ...utxos.map((u) => ({ txid: u.txid, vout: u.vout, value: Math.round(u.amount * 1e8), address: u.address, label: u.label, confirmations: u.confirmations, safe: true, locked: false, inscriptions: [], runes: [], checked: true })),
+          { txid: hex(64), vout: 0, value: 10000, address: 'gb1p' + hex(58).replace(/[1bio]/g, 'q'), label: '', confirmations: 12, safe: true, locked: false, inscriptions: [hex(64) + 'i0'], runes: [], checked: true },
+          { txid: hex(64), vout: 1, value: 10000, address: 'gb1p' + hex(58).replace(/[1bio]/g, 'q'), label: '', confirmations: 40, safe: true, locked: false, inscriptions: [], runes: ['BOOST•RUNE'], checked: true },
+          { txid: hex(64), vout: 2, value: 250000000, address: addrs[0], label: 'Savings', confirmations: 300, safe: true, locked: true, inscriptions: [], runes: [], checked: true },
+        ];
+      }
+      if (coinsM.fail) return { coins: coinsM.list.map((c) => ({ ...c, checked: false, inscriptions: [], runes: [] })), checked: false, error: 'OFFLINE: Can\u2019t check your coins for inscriptions right now (timed out).', protectedNow: 0 };
+      let n = 0;
+      for (const c of coinsM.list) if ((c.inscriptions.length || c.runes.length) && !c.locked) { c.locked = true; c.protectedNow = true; n++; }
+      const out = { coins: coinsM.list.map((c) => ({ ...c })), checked: true, error: null, protectedNow: n };
+      coinsM.list.forEach((c) => delete c.protectedNow);
+      return out;
+    },
+    wallet_lock_coin: async ({ txid, vout, locked }) => { const c = coinsM.list?.find((x) => x.txid === txid && x.vout === vout); if (!c) throw new Error('Not a coin.'); c.locked = locked; },
+    wallet_move_coin: async ({ txid, vout, passphrase }) => {
+      await sleep(300 / speed);
+      if (!ord.exists) throw new Error('NOORD: Set up the inscriptions wallet first (on the Inscriptions page).');
+      if (wallet.encrypted && !passphrase && wallet.unlockedUntil < Date.now() / 1000) throw new Error('LOCKED: Unlock the wallet first.');
+      if (passphrase === 'wrong') throw new Error('PASSWORD: That passphrase isn\u2019t right.');
+      coinsM.list = coinsM.list.filter((x) => !(x.txid === txid && x.vout === vout));
+      return { txid: hex(64), feeRate: 2 };
+    },
+    wallet_taproot_status: () => ({ state: wallet.taproot === 'ready' ? 'ready' : wallet.taproot || 'missing', encrypted: !!wallet.encrypted }),
+    wallet_add_taproot: async ({ passphrase }) => {
+      await sleep(300 / speed);
+      if (wallet.taproot === 'legacy') throw new Error('LEGACY: This wallet is an older kind that can\u2019t hold Taproot addresses.');
+      if (passphrase === 'wrong') throw new Error('PASSWORD: That passphrase isn\u2019t right.');
+      wallet.taproot = 'ready';
+      return rpc('getnewaddress', ['', 'bech32m']);
+    },
+
     // Inscriptions (bsty-ord) simulator
     ord_status: () => ({ engine: ord.engine, mainnet: true, node: true, walletExists: ord.exists, wallet: 'inscriptions', maxBytes: 389000, postageSats: 10000, extensions: ['png', 'jpg', 'txt'] }),
     ord_create: async () => { if (ord.exists) throw new Error('EXISTS: An inscriptions wallet already exists on this node.'); await sleep(400 / speed); ord.exists = true; return { mnemonic: WORDS.join(' ') }; },
@@ -534,6 +571,6 @@ export function createMock() {
     setSpeed(x) { speed = x; },
     forceShare(kind = 'acc') { if (m.running) share(kind); },
     crash() { if (m.running) { log(`${ts()} SW_ERR: simulated crash`); clearTimers(); m.uptimeCarry += Date.now() - m.runStart; m.running = false; m.stats.lastError = 'SW_ERR: simulated crash'; log('-- miner exited (code 3) --'); setState('error'); emit('miner:message', { text: m.stats.lastError, error: true }); statsOut(); } },
-    node, settings, price: px, ord,
+    node, settings, price: px, ord, coins: coinsM,
   };
 }

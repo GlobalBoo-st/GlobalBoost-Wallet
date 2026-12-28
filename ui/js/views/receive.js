@@ -1,7 +1,7 @@
 // Receive (Qt Receive tab parity): request payment with label/amount/message,
 // address type, QR code, payment URI, requested-payments history (per wallet),
 // plus the wallet's receiving addresses with copy / QR / explorer.
-import { $, esc, bsty, copy, tip, AMOUNT_RE, buildUri, when, addressUrls, openLink } from '../util.js';
+import { $, esc, bsty, copy, tip, ask, AMOUNT_RE, buildUri, when, addressUrls, openLink } from '../util.js';
 import qrcode from '../vendor/qrcode.js';
 
 function qrSvg(text) {
@@ -26,8 +26,8 @@ export default {
           </div>
           <div class="field"><label for="rc-msg">Message (optional)</label><input id="rc-msg" type="text" maxlength="200" placeholder="e.g. Invoice #12"></div>
           <div class="row" style="align-items:flex-end">
-            <div class="field" style="flex:0 0 280px"><label for="rc-type">Address type${tip('Native SegWit (gb1…) has lower fees. Use Legacy (Y…) for pools or services that do not accept gb1 addresses.')}</label>
-              <select id="rc-type"><option value="bech32">Native SegWit (gb1…)</option><option value="legacy">Legacy (Y…)</option></select></div>
+            <div class="field" style="flex:0 0 280px"><label for="rc-type">Address type${tip('Native SegWit (gb1q…) has low fees and works almost everywhere. Taproot (gb1p…) is the newest type, used by inscription and web3 wallets. Use Legacy (Y…) only for pools or services that don\u2019t accept gb1 addresses.')}</label>
+              <select id="rc-type"><option value="bech32">Native SegWit (gb1q…)</option><option value="bech32m">Taproot (gb1p…)</option><option value="legacy">Legacy (Y…)</option></select></div>
             <span></span><button class="btn ghost fixed" id="rc-clear">Clear</button><button class="btn primary fixed" id="rc-new">Create request</button>
           </div>
         </div>
@@ -36,6 +36,7 @@ export default {
           <div class="qr empty" id="rc-qr"><span>Loading your address…</span></div>
           <div class="addr" id="rc-addr" style="text-align:center"></div>
           <div class="uri" id="rc-uri" style="text-align:center"></div>
+          <div class="muted small" id="rc-note" style="text-align:center" hidden>Taproot address. If inscriptions or runes arrive here, the wallet locks those coins so they\u2019re never spent by accident (see Coins). Your inscriptions wallet is still their best home.</div>
           <button class="btn primary" id="rc-copy-a" style="width:100%" disabled>Copy address</button>
           <div class="row" style="width:100%"><button class="btn small" id="rc-copy-u" disabled>Copy link</button><button class="btn small ghost" id="rc-fresh" title="Make a new receiving address">New address</button></div>
         </div>
@@ -60,19 +61,62 @@ export default {
     };
     el('rc-copy-a').addEventListener('click', () => last && copy(last.address));
     el('rc-copy-u').addEventListener('click', () => last && copy(buildUri(last)));
+    // Address type of an address: legacy (Base58), segwit (gb1q…) or taproot (gb1p…).
+    const typeOf = (a) => (!/^[a-z]{1,8}1/i.test(a) ? 'legacy' : /^[a-z]{1,8}1p/i.test(a) ? 'bech32m' : 'bech32');
+    const noteFor = (a) => { el('rc-note').hidden = typeOf(a) !== 'bech32m'; };
+    // Taproot needs a descriptor wallet with Taproot keys and a node that knows Taproot.
+    async function taprootHelp(err) {
+      let st = null;
+      try { st = await invoke('wallet_taproot_status'); } catch { /* fall through */ }
+      if (st?.state === 'legacy') {
+        await ask({ title: 'This wallet can\u2019t hold Taproot addresses', body: '<p>It\u2019s an older kind of wallet file. To use Taproot, create a new wallet on the <b>Wallets</b> page (back up its words), then send your coins to it.</p><p>Native SegWit addresses work as before.</p>', ok: 'OK' });
+        el('rc-type').value = 'bech32'; return null;
+      }
+      if (st?.state === 'missing') {
+        const r = await ask({
+          title: 'Add Taproot addresses to this wallet?',
+          body: '<p>This wallet was made before it had Taproot keys. The app can add them, made from the <b>same recovery seed</b>, so your existing backup still covers them. Nothing is sent and no coins move.</p>' + (st.encrypted ? '<p>Enter your wallet passphrase to add them.</p>' : ''),
+          ok: 'Add Taproot addresses',
+          input: st.encrypted ? { type: 'password', label: 'Wallet passphrase' } : null,
+        });
+        if (!r) { el('rc-type').value = 'bech32'; return null; }
+        try { const a = await invoke('wallet_add_taproot', { passphrase: r.value || null }); toast('Taproot addresses added', 'ok'); return a; }
+        catch (e) { toast(String(e).replace(/^[A-Z]+:\s*/, ''), 'error'); el('rc-type').value = 'bech32'; return null; }
+      }
+      toast(/unknown address type|bech32m/i.test(String(err)) ? 'Your GlobalBoost node doesn\u2019t support Taproot yet. Update the node on the Node page.' : String(err), 'error');
+      el('rc-type').value = 'bech32';
+      return null;
+    }
+    async function newAddress(label) {
+      const type = el('rc-type').value;
+      try { return await rpc('getnewaddress', [label, type]); }
+      catch (e) {
+        if (type === 'bech32m' && !/keypool|walletpassphrase|-1[23]\b/i.test(String(e))) return taprootHelp(e);
+        throw e;
+      }
+    }
     // Show an address straight away: an unused one the wallet already has, or a new one.
     const fresh = async () => {
-      try { const address = await rpc('getnewaddress', ['', el('rc-type').value]); show({ address, amount: '', label: '', message: '' }); el('rc-cap').textContent = 'New address · share it to get paid'; drawTab(); }
+      try { const address = await newAddress(''); if (!address) return; show({ address, amount: '', label: '', message: '' }); noteFor(address); el('rc-cap').textContent = 'New address · share it to get paid'; drawTab(); }
       catch (e) { toast(/keypool|walletpassphrase|-1[23]\b/i.test(String(e)) ? 'Unlock the wallet (click 🔒 in the status bar) to make a new address.' : String(e), 'error'); }
     };
+    // Changing the type shows an unused address of that type, or makes one.
+    el('rc-type').addEventListener('change', async () => {
+      try {
+        const list = await rpc('listreceivedbyaddress', [0, true]);
+        const pick = (list || []).find((r) => !(r.amount > 0) && !/mining/i.test(r.label || '') && typeOf(r.address) === el('rc-type').value);
+        if (pick) { show({ address: pick.address, amount: '', label: pick.label || '', message: '' }); noteFor(pick.address); }
+        else await fresh();
+      } catch { await fresh(); }
+    });
     el('rc-fresh').addEventListener('click', fresh);
     (async () => {
       try {
         const list = await rpc('listreceivedbyaddress', [0, true]);
         const unused = (list || []).filter((r) => !(r.amount > 0) && !/mining/i.test(r.label || ''));
-        const pick = unused.find((r) => !/^[a-z]{1,8}1/.test(r.address) === (el('rc-type').value === 'legacy')) || unused[0];
+        const pick = unused.find((r) => typeOf(r.address) === el('rc-type').value) || unused.find((r) => typeOf(r.address) !== 'legacy') || unused[0];
         if (!alive || last) return;
-        if (pick) show({ address: pick.address, amount: '', label: pick.label || '', message: '' });
+        if (pick) { show({ address: pick.address, amount: '', label: pick.label || '', message: '' }); noteFor(pick.address); }
         else await fresh();
       } catch { if (alive && !last) { el('rc-qr').innerHTML = '<span>Open a wallet to see your address</span>'; } }
     })();
@@ -84,7 +128,9 @@ export default {
       const f = root.querySelector('[data-f="amt"]'); f.classList.toggle('invalid', !!bad); $('.err', f).textContent = bad ? 'Up to 8 decimals, greater than 0.' : '';
       if (bad) return;
       try {
-        const address = await rpc('getnewaddress', [el('rc-label').value.trim(), el('rc-type').value]);
+        const address = await newAddress(el('rc-label').value.trim());
+        if (!address) return;
+        noteFor(address);
         const req = { wallet, address, amount: amt, label: el('rc-label').value.trim(), message: el('rc-msg').value.trim(), created: Math.floor(Date.now() / 1000) };
         show(req);
         const s = store.get().settings;
@@ -126,7 +172,7 @@ export default {
           box.onclick = (e) => {
             const d = e.target.dataset || {};
             if (d.copy) copy(d.copy);
-            if (d.qr) show({ address: d.qr, label: d.label });
+            if (d.qr) { show({ address: d.qr, label: d.label }); noteFor(d.qr); }
             if (d.exp) openLink(addressUrls(d.exp)[3].url);
           };
         } catch (e) { if (alive && my === gen) box.innerHTML = `<div class="empty">${esc(String(e))}</div>`; }

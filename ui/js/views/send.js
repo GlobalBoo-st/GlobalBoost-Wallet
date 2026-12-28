@@ -178,12 +178,21 @@ export default {
 
     // coin control picker
     el('sd-inputs')?.addEventListener('click', async () => {
-      let utxos = [];
-      try { utxos = await rpc('listunspent', [0]); } catch (e) { toast(String(e), 'error'); return; }
+      // Inscription-aware: coins holding inscriptions or runes, and coins set aside, are shown but can't be picked.
+      let utxos = [], checked = true;
+      try {
+        const r = await invoke('wallet_coins');
+        checked = r.checked;
+        utxos = r.coins.map((c) => ({ ...c, amount: c.value / 1e8, why: c.inscriptions.length ? 'Holds an inscription' : c.runes.length ? 'Holds runes' : c.locked ? 'Set aside' : '' }));
+      } catch {
+        try { utxos = await rpc('listunspent', [0]); checked = false; } catch (e) { toast(String(e), 'error'); return; }
+      }
       const res = await modal(`<h2>Choose inputs</h2>
+        ${checked ? '' : '<div class="banner show" data-kind="warning"><div class="msg">Couldn\u2019t check these coins for inscriptions. Pick only coins you know are plain BSTY.</div></div>'}
         <div class="scroll" style="max-height:420px;overflow:auto"><table class="data utxo-table"><thead><tr><th></th><th>Label / address</th><th class="num">Amount</th><th class="num">Confirmations</th></tr></thead><tbody>
-        ${utxos.map((u) => { const k = `${u.txid}:${u.vout}`; return `<tr><td><label class="check"><input type="checkbox" data-k="${esc(k)}" ${selected.has(k) ? 'checked' : ''}></label></td><td>${esc(u.label || '')}<div class="addr muted">${esc(short(u.address, 12))}</div></td><td class="num">${esc(B(u.amount))}</td><td class="num">${int(u.confirmations)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="empty">No spendable coins.</td></tr>'}
+        ${utxos.map((u) => { const k = `${u.txid}:${u.vout}`; return `<tr${u.why ? ' class="dim"' : ''}><td><label class="check"><input type="checkbox" data-k="${esc(k)}" ${selected.has(k) && !u.why ? 'checked' : ''} ${u.why ? 'disabled' : ''}></label></td><td>${esc(u.label || '')}${u.why ? ` <span class="coin-chip${u.locked && !u.inscriptions?.length && !u.runes?.length ? '' : ' ins'}">${esc(u.why)}</span>` : ''}<div class="addr muted">${esc(short(u.address, 12))}</div></td><td class="num">${esc(B(u.amount))}</td><td class="num">${int(u.confirmations)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="empty">No spendable coins.</td></tr>'}
         </tbody></table></div>
+        <p class="muted small" style="margin:8px 0 0">Coins with inscriptions or runes are protected and can\u2019t be spent from here. Manage them on the Coins page.</p>
         <div class="actions"><span class="muted mono" id="cc-total" style="margin-right:auto;align-self:center"></span><button class="btn" data-x="clear">Automatic</button><button class="btn primary" data-x="ok">Use selected</button></div>`,
       { wide: true, onMount: (box, close) => {
         const upd = () => { const sum = $$('input[data-k]:checked', box).reduce((a, c) => a + (utxos.find((u) => `${u.txid}:${u.vout}` === c.dataset.k)?.amount || 0), 0); $('#cc-total', box).textContent = `Selected ${B(sum)}`; };

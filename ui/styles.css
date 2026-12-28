@@ -1107,3 +1107,22 @@ details.adv summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .xfer-done { text-align: center; }
 .xfer-done h3 { margin: 4px 0; }
 @media (max-width: 1000px) { .ins-top { grid-template-columns: minmax(0, 1fr); } .ins-detail { grid-template-columns: minmax(0, 1fr); } .ins-big { max-width: 320px; } }
+
+/* coins (inscription-aware) */
+.coin-sum { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+.coin-sum .lbl { font-size: 13px; color: var(--muted); }
+.coin-sum .val { font-size: 20px; font-weight: 700; margin: 2px 0; }
+.coin-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; vertical-align: middle; }
+.coin-chip.ins { color: var(--brand); border-color: var(--brand); background: var(--brand-soft); }
+.coin-chip.rune { color: var(--share); border-color: var(--share); background: var(--share-soft); }
+.coin-chip.ok { color: var(--positive); border-color: var(--positive); background: var(--positive-soft); }
+.coin-chip.warn { color: var(--warning); border-color: var(--warning); background: var(--warning-soft); }
+.coin-table td { vertical-align: middle; }
+.coin-table .row-actions { justify-content: flex-end; gap: 8px; align-items: center; }
+.utxo-table tr.dim td { opacity: .6; }
+@media (max-width: 760px) { .coin-sum { grid-template-columns: 1fr; } }
+.coin-table .row-actions { flex-direction: column; align-items: flex-end; gap: 6px; }
+.coin-table td:last-child { width: 1%; white-space: nowrap; }
+#co-list { overflow-x: auto !important; }
+.coin-table td:nth-child(2), .coin-table td:nth-child(3) { white-space: normal; }
+.coin-table td:nth-child(2) .coin-chip { margin: 2px 0; }

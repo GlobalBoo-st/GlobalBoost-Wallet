@@ -27,12 +27,14 @@ import links from './views/links.js';
 import markets from './views/markets.js';
 import inscribe from './views/inscribe.js';
 import inscriptions from './views/inscriptions.js';
+import coins from './views/coins.js';
 
 const ICON = {
   overview: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
   send: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   receive: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
   transactions: '<path d="M4 6h16M4 12h16M4 18h10"/>',
+  coins: '<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/>',
   addressbook: '<rect x="5" y="3" width="14" height="18" rx="2"/><circle cx="12" cy="10" r="2.5"/><path d="M8 17c1-2 2.4-3 4-3s3 1 4 3"/>',
   mining: '<path d="M12 2l8.5 5v10L12 22l-8.5-5V7z"/><path d="M12 8l4 2.3v4.4L12 17l-4-2.3v-4.4z"/>',
   schedule: '<rect x="3" y="4.5" width="18" height="16" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/><path d="M12 13v3l2 1.2"/>',
@@ -51,12 +53,12 @@ const ICON = {
   links: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
 };
 const NAV = [
-  ['Wallet', [['overview', 'Overview', 'Alt+1'], ['send', 'Send', 'Alt+2'], ['receive', 'Receive', 'Alt+3'], ['transactions', 'Transactions', 'Alt+4'], ['addressbook', 'Address book', ''], ['inscriptions', 'Inscriptions', 'Alt+8'], ['inscribe', 'Inscribe', 'Alt+7'], ['markets', 'Markets', 'Alt+6']]],
+  ['Wallet', [['overview', 'Overview', 'Alt+1'], ['send', 'Send', 'Alt+2'], ['receive', 'Receive', 'Alt+3'], ['transactions', 'Transactions', 'Alt+4'], ['coins', 'Coins', ''], ['addressbook', 'Address book', ''], ['inscriptions', 'Inscriptions', 'Alt+8'], ['inscribe', 'Inscribe', 'Alt+7'], ['markets', 'Markets', 'Alt+6']]],
   ['Mining', [['mining', 'Mining', 'Alt+5'], ['schedule', 'Schedule', '']]],
   ['Tools', [['signverify', 'Sign / Verify', ''], ['psbt', 'PSBT', ''], ['debug', 'Debug window', '']]],
   ['System', [['wallets', 'Wallets', ''], ['node', 'Node', ''], ['settings', 'Settings', ''], ['links', 'Links', '']]],
 ];
-const VIEWS = { overview, send, receive, transactions, addressbook, inscriptions, inscribe, markets, mining, schedule, signverify, psbt, debug, wallets, node: nodeView, settings: settingsView, links };
+const VIEWS = { overview, send, receive, transactions, coins, addressbook, inscriptions, inscribe, markets, mining, schedule, signverify, psbt, debug, wallets, node: nodeView, settings: settingsView, links };
 
 export const store = createStore({
   info: null, settings: null, node: null, walletInfo: null,
