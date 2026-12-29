@@ -166,6 +166,10 @@ pub struct State {
     pub tip: u64,
     pub history_from: u64,
     pub synced_at: u64,
+    /// Coins the person set aside ("txid:vout"): never used to pay or as fees, in any flow.
+    /// Set by the app from its saved settings before planning; not part of the cached sync.
+    #[serde(skip)]
+    pub locked: BTreeSet<String>,
 }
 
 pub struct Wallet {
@@ -339,6 +343,7 @@ impl Wallet {
             used_receive,
             used_change,
             used_vault,
+            locked: BTreeSet::new(),
             tip: info.tip,
             history_from: info.history_from,
             synced_at: std::time::SystemTime::now()
@@ -352,7 +357,11 @@ impl Wallet {
     /// never anything holding inscriptions or runes, and never unknown unconfirmed outputs.
     fn fee_coins<'a>(&self, state: &'a State) -> Result<Vec<&'a Utxo>> {
         let change = self.change_set(state)?;
-        let mut coins: Vec<&Utxo> = state.utxos.iter().filter(|u| !u.vault && !u.holds_assets() && spendable(u, &change)).collect();
+        let mut coins: Vec<&Utxo> = state
+            .utxos
+            .iter()
+            .filter(|u| !u.vault && !u.holds_assets() && spendable(u, &change) && !state.locked.contains(&u.outpoint()))
+            .collect();
         coins.sort_by(|a, b| b.value.cmp(&a.value).then(a.outpoint().cmp(&b.outpoint())));
         Ok(coins)
     }
@@ -610,6 +619,12 @@ pub struct SendPlan {
 }
 
 /// Confirmed outputs without assets, or this wallet's own unconfirmed change.
+/// Whether a coin can pay, by the wallet's rule (`change` is the wallet's change addresses):
+/// confirmed and checked by the indexer, or this wallet's own unconfirmed change.
+pub fn coin_spendable(u: &Utxo, change: &BTreeSet<String>) -> bool {
+    spendable(u, change)
+}
+
 fn spendable(u: &Utxo, change: &BTreeSet<String>) -> bool {
     if u.confirmations > 0 {
         u.inscriptions.is_some()
@@ -720,6 +735,38 @@ mod tests {
             })
             .collect();
         State { utxos, used_receive: Some(0), used_change: Some(0), used_vault: Some(0), ..Default::default() }
+    }
+
+    #[test]
+    fn coins_set_aside_are_never_spent_in_any_flow() {
+        let w = Wallet::from_mnemonic(ABANDON, Network::Bitcoin).unwrap();
+        let to = w.address(Chain::Receive, 5).unwrap().to_string();
+        let mut st = state_with(
+            &w,
+            vec![
+                (100_000_000, 6, Some(vec![]), Chain::Receive),                 // big plain coin, set aside
+                (10_000, 6, Some(vec!["a".repeat(64) + "i0"]), Chain::Receive), // stray inscription
+                (2_000_000, 6, Some(vec![]), Chain::Receive),                   // small plain coin
+            ],
+        );
+        let aside = st.utxos[0].outpoint();
+        st.locked.insert(aside.clone());
+        let ins = st.utxos[1].outpoint();
+        let spends = |inputs: &[Utxo]| inputs.iter().any(|u| u.outpoint() == aside);
+        let p = w.plan_send(&st, &to, Some(100_000), 2.0).unwrap();
+        assert!(!p.inputs.iter().any(|u| u.outpoint() == aside), "payment");
+        let (inputs, _, _) = w.plan_move_to_vault(&st, 2.0).unwrap();
+        assert!(!spends(&inputs), "move to vault");
+        let (inputs, _, _) = w.plan_send_inscription(&st, &ins, &to, 2.0).unwrap();
+        assert!(!spends(&inputs), "send inscription");
+        let plan = w.plan_inscription(&st, "text/plain", b"hi", 2.0, 0).unwrap();
+        assert!(!plan.commit.inputs.iter().any(|u| u.outpoint() == aside), "inscribe");
+        // sending everything leaves the set-aside coin out
+        let max = w.plan_send(&st, &to, None, 2.0).unwrap();
+        assert!(!max.inputs.iter().any(|u| u.outpoint() == aside), "send all");
+        // with only the set-aside coin left, nothing can pay
+        st.utxos.retain(|u| u.outpoint() == aside);
+        assert!(w.plan_send(&st, &to, Some(100_000), 2.0).is_err());
     }
 
     #[test]

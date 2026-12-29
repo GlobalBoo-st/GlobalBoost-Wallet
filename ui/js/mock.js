@@ -363,7 +363,7 @@ export function createMock() {
       coinsM.list.forEach((c) => delete c.protectedNow);
       return out;
     },
-    wallet_lock_coin: async ({ txid, vout, locked }) => { const c = coinsM.list?.find((x) => x.txid === txid && x.vout === vout); if (!c) throw new Error('Not a coin.'); c.locked = locked; },
+    wallet_lock_coin: async ({ txid, vout, locked }) => { const c = coinsM.list?.find((x) => x.txid === txid && x.vout === vout); if (!c) throw new Error('Not a coin.'); if (!locked && (c.inscriptions.length || c.runes.length)) throw new Error('This coin holds an inscription or runes, so it stays protected.'); if (!locked && coinsM.fail) throw new Error('UNCHECKED: This coin hasn\u2019t been checked for inscriptions yet, so it stays set aside for now.'); c.locked = locked; },
     wallet_move_coin: async ({ txid, vout, passphrase }) => {
       await sleep(300 / speed);
       if (!ord.exists) throw new Error('NOORD: Set up the inscriptions wallet first (on the Inscriptions page).');
@@ -485,6 +485,7 @@ export function createMock() {
       return { fee };
     },
     wallet_send: async ({ request: r }) => {
+      if (coinsM.fail && !r.allowUnchecked) throw new Error('UNCHECKED: Can\u2019t check your coins for inscriptions right now, so this send could spend one by accident.');
       for (const [i, rc] of r.recipients.entries()) {
         if (!ADDR.test(rc.address)) throw new Error(`Recipient ${i + 1}: not a valid GlobalBoost address.`);
         if (!/^\d*(\.\d{1,8})?$/.test(rc.amount) || !(+rc.amount > 0)) throw new Error(`Recipient ${i + 1}: enter an amount greater than 0 with at most 8 decimals.`);

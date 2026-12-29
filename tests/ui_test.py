@@ -434,7 +434,7 @@ with sync_playwright() as p:
     # ── Taproot receiving ───────────────────────────────────────────────
     nav("receive"); pg.wait_for_selector("#rc-new"); pg.wait_for_timeout(300)
     pg.select_option("#rc-type", "bech32m"); pg.wait_for_selector("#modal h2:has-text('Add Taproot addresses')", timeout=4000)
-    check("same recovery seed" in pg.inner_text("#modal"), "offers to add Taproot keys from the same seed")
+    check("own master key" in pg.inner_text("#modal") and "new backup" in pg.inner_text("#modal"), "offers to add Taproot keys and says to make a new backup")
     pg.screenshot(path=str(OUT / "16-taproot-add.png"))
     pg.click("[data-x='1']"); pg.wait_for_function("document.getElementById('rc-addr').textContent.startsWith('gb1p')", timeout=4000)
     check(pg.is_visible("#rc-note"), "Taproot address shown with its note")
@@ -478,6 +478,7 @@ with sync_playwright() as p:
     pg.evaluate("window.__gb.mock.coins.fail = true")
     nav("coins"); pg.wait_for_selector(".coin-table")
     check("Couldn\u2019t check your coins" in pg.inner_text("#co-banner") and pg.locator(".coin-chip.warn").count() > 0, "index unreachable: warning and 'not checked' marks")
+    check(pg.locator("[data-unlock]").count() == 0, "index unreachable: no locked coin can be unlocked")
     pg.evaluate("window.__gb.mock.coins.fail = false")
 
     # ── links page ───────────────────────────────────────────────────────

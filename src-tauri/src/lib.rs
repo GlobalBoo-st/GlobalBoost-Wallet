@@ -1059,6 +1059,9 @@ struct SendRequest {
     fee_rate: Option<String>,
     #[serde(default = "yes")]
     replaceable: bool,
+    /// Go ahead even though the coins couldn't be checked for inscriptions (the person confirmed).
+    #[serde(default)]
+    allow_unchecked: bool,
     /// Coin control: spend exactly these inputs.
     #[serde(default)]
     inputs: Vec<InputRef>,
@@ -1162,7 +1165,10 @@ async fn wallet_send(state: State<'_, AppState>, request: SendRequest) -> Result
         let params = json!([outputs, conf, mode, fee, Value::Object(options)]);
 
         let w = wallet.as_deref();
-        let unlocked = match r.passphrase.filter(|p| !p.is_empty()).filter(|_| !r.psbt_only) {
+        // Inscription-aware: never let a payment or fee spend a coin with an inscription or runes.
+        let chosen: Vec<(String, u64)> = r.inputs.iter().map(|i| (i.txid.clone(), i.vout as u64)).collect();
+        let held = coins::guard_send(&ep, w, &chosen, r.allow_unchecked)?;
+        let unlocked = match r.passphrase.clone().filter(|p| !p.is_empty()).filter(|_| !r.psbt_only) {
             Some(p) => {
                 ep.call("walletpassphrase", json!([p, unlock_secs]), w).map_err(|e| e.to_ui())?;
                 true
@@ -1170,6 +1176,7 @@ async fn wallet_send(state: State<'_, AppState>, request: SendRequest) -> Result
             None => false,
         };
         let res = ep.call("send", params, w);
+        coins::release(&ep, w, held);
         if unlocked {
             let _ = ep.call("walletlock", json!([]), w);
         }

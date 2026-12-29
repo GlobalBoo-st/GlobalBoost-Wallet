@@ -406,6 +406,7 @@ function home() {
       <div class="quick"><button class="btn primary" data-go="send">${icon('out')}Send</button><button class="btn light" data-go="receive">${icon('in')}Receive</button></div>
     </section>
     ${b?.strayAssets ? strayNote(b.strayAssets) : ''}
+    ${b?.held ? `<div class="note">${S.hide ? 'Some BSTY' : `<b>${esc(bsty(b.held))} BSTY</b>`} is set aside and won\u2019t be used to pay. <button class="btn small" id="h-coins">Coins</button></div>` : ''}
     ${b?.inVault ? `<div class="note vaultnote">${S.hide ? 'Some BSTY' : `<b>${esc(bsty(b.inVault))} BSTY</b>`} is in your inscription vault, where you can’t spend it. <button class="btn small" data-vault="sweep">Move to wallet</button></div>` : ''}
     ${hist.length ? groups.map((g) => `<h3 class="day">${esc(g.k)}</h3><div class="group">${g.items.map(txRow).join('')}</div>`).join('')
       : `<div class="empty">${d ? '<b>No activity yet</b>Tap Receive to get your address, then send some BSTY to it.' : S.syncing ? '<b>Loading your wallet</b>This takes a few seconds the first time.' : '<b>Couldn\u2019t load</b>Tap refresh to try again.'}</div>`}
@@ -413,6 +414,7 @@ function home() {
     ${px ? `<p class="foot">1 BSTY is about ${usd(px)}.</p>` : ''}`;
   $('#h-ref').addEventListener('click', refresh);
   $$('[data-vault]').forEach((x) => x.addEventListener('click', () => vaultAction(x.dataset.vault)));
+  $('#h-coins')?.addEventListener('click', () => { window.scrollTo(0, 0); coinsView(); });
   $('#h-hide').addEventListener('click', () => { S.hide = !S.hide; try { localStorage.setItem('gb.hideBalance', S.hide ? '1' : '0'); } catch { /* ignore */ } home(); });
   $$('[data-go]').forEach((x) => x.addEventListener('click', () => go(x.dataset.go)));
   $$('[data-tx]').forEach((x) => x.addEventListener('click', () => txSheet(hist.find((t) => t.txid === x.dataset.tx))));
@@ -1246,40 +1248,49 @@ async function coinsView() {
   const sy = window.scrollY;
   let list;
   try { list = await invoke('coins'); } catch (e) {
-    if (code(e) === 'SYNC') { await refresh().catch(() => {}); try { list = await invoke('coins'); } catch (er) { list = null; S.coinsErr = msg(er); } }
-    else { list = null; S.coinsErr = msg(e); }
+    if (code(e) === 'LOCKED') return lockScreen();
+    if (code(e) === 'SYNC') {
+      for (let i = 0; i < 40 && S.syncing; i++) await new Promise((r) => setTimeout(r, 500)); // a refresh is already running
+      await refresh().catch(() => {});
+      try { list = await invoke('coins'); } catch (er) { list = null; S.coinsErr = msg(er); }
+    } else { list = null; S.coinsErr = msg(e); }
   }
   if (S.tab !== 'coins') return;
-  const kind = (c) => (c.vault ? 'vault' : (c.inscriptions?.length || c.runes) ? 'stray' : c.inscriptions === null && !c.confirmations ? 'wait' : c.locked ? 'aside' : 'spend');
+  // Same rules as the wallet itself: "spendable" and "change" come from the wallet core.
+  const assets = (c) => !!(c.inscriptions?.length || c.runes);
+  const kind = (c) => (c.vault ? (c.inscriptions === null && !c.confirmations ? 'newvault' : 'vault') : assets(c) ? 'stray' : c.locked ? 'aside' : c.spendable ? 'spend' : 'wait');
   const sum = (k) => (list || []).filter((c) => kind(c) === k).reduce((a, c) => a + c.value, 0);
   const B = (v) => (S.hide ? '••••' : `${bsty(v)} BSTY`);
   const what = (c) => {
     const chips = [];
     for (const id of c.inscriptions || []) { const d = insDetails.get(id); chips.push(`<span class="cchip ins">Inscription ${d?.number != null ? `#${Number(d.number).toLocaleString()}` : ''}</span>`); }
     if (c.runes) chips.push('<span class="cchip rune">Runes</span>');
+    if (!chips.length && kind(c) === 'newvault') chips.push('<span class="cchip">New, waiting to be indexed</span>');
     if (c.vault && !chips.length) chips.push('<span class="cchip">Plain BSTY in your vault</span>');
-    if (!chips.length) chips.push(c.inscriptions === null ? '<span class="cchip">Waiting for a block</span>' : '<span class="muted">Just BSTY</span>');
+    if (!chips.length && kind(c) === 'wait') chips.push(c.confirmations ? '<span class="cchip">Not checked yet</span>' : '<span class="cchip">Waiting for a block</span>');
+    if (!chips.length) chips.push('<span class="muted">Just BSTY</span>');
     return chips.join(' ');
   };
   const act = (c) => {
     const k = kind(c);
     if (k === 'stray') return c.confirmations ? `<button class="btn small primary" data-cvault>${icon('vault')}Move to vault</button>` : '';
-    if (k === 'vault') return '<span class="cchip ok">Safe in vault</span>';
+    if (k === 'vault' || k === 'newvault') return '<span class="cchip ok">Safe in vault</span>';
     if (k === 'aside') return `<button class="btn small" data-cunlock="${esc(c.outpoint)}">Allow spending</button>`;
     if (k === 'spend') return `<button class="btn small ghost" data-clock="${esc(c.outpoint)}">Set aside</button>`;
     return '';
   };
   app.innerHTML = `${top('Coins', { back: 'co-back' })}
-    ${!list ? `<div class="empty"><b>Couldn\u2019t load your coins</b>${esc(S.coinsErr || '')}</div>` : `
+    ${!list ? `<div class="empty"><b>Couldn\u2019t load your coins</b>${esc(S.coinsErr || '')}<br><button class="btn small" id="co-retry" style="margin-top:12px">Try again</button></div>` : `
     <div class="net-tiles three">
       ${tile(S.hide ? '••••' : compact(sum('spend') / SAT, 4), 'Spendable, BSTY')}
-      ${tile(S.hide ? '••••' : compact((sum('vault') + sum('stray')) / SAT, 4), 'With inscriptions or runes')}
+      ${tile(S.hide ? '••••' : compact(list.filter((c) => assets(c) || kind(c) === 'newvault').reduce((a, c) => a + c.value, 0) / SAT, 4), 'With inscriptions or runes')}
       ${tile(S.hide ? '••••' : compact(sum('aside') / SAT, 4), 'Set aside, BSTY')}
     </div>
     ${list.some((c) => kind(c) === 'stray' && c.confirmations) ? `<div class="note warn vaultnote">Some coins with inscriptions or runes are in your payment wallet. They\u2019re never spent there, but your vault is safer. <button class="btn small primary" data-cvault>${icon('vault')}Move to vault</button></div>` : ''}
     <div class="group">${list.map((c) => `<div class="coinrow" data-k="${kind(c)}"><div class="mid"><b>${esc(B(c.value))}</b><span>${what(c)}</span><span class="small muted mono">${esc(short(c.address, 8))} \u00b7 ${c.confirmations ? `${c.confirmations.toLocaleString()} conf.` : 'unconfirmed'}</span></div><div class="end">${act(c)}</div></div>`).join('') || '<div class="empty">No coins yet. Receive some BSTY to see them here.</div>'}</div>
     <p class="foot">Coins with inscriptions or runes, and everything in your vault, are never used to pay. Set aside any other coin to keep it out of payments too.</p>`}`;
   $('#co-back').addEventListener('click', () => go('settings'));
+  $('#co-retry')?.addEventListener('click', () => coinsView());
   $$('[data-cvault]').forEach((b) => b.addEventListener('click', () => vaultAction('move')));
   $$('[data-clock],[data-cunlock]').forEach((b) => b.addEventListener('click', async () => {
     const lock = !!b.dataset.clock;
@@ -1357,6 +1368,11 @@ function settings() {
 
 // "move": inscriptions in the payment wallet → vault. "sweep": plain BSTY in the vault → wallet.
 async function vaultAction(kind) {
+  if (S.vaultBusy) return; // a second tap while the sheet is being prepared
+  S.vaultBusy = true;
+  try { return await vaultActionInner(kind); } finally { S.vaultBusy = false; }
+}
+async function vaultActionInner(kind) {
   if (!S.fees) { try { S.fees = await invoke('fees'); } catch { /* defaults */ } }
   const feeRate = S.fees?.normal || 2;
   let p;

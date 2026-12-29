@@ -169,7 +169,11 @@ async function sync() {
     S.syncing = { key, p };
   }
   const st = await S.syncing.p;
-  st.locked = new Set((await acctData('locked')).value || []);
+  const saved = (await acctData('locked')).value || [];
+  // forget set-aside coins this fresh sync shows were spent
+  const live = new Set(st.utxos.map(outpoint));
+  st.locked = new Set(saved.filter((o) => live.has(o)));
+  if (st.locked.size !== saved.length) await setAcctData('locked', [...st.locked]);
   const unlockedCoins = new Set(w.feeCoins({ ...st, locked: new Set() }).map(outpoint));
   const held = st.utxos.filter((u) => unlockedCoins.has(outpoint(u)) && st.locked.has(outpoint(u))).reduce((n, u) => n + u.value, 0);
   st.balance = { ...st.balance, spendable: st.balance.spendable - held, held };
@@ -589,7 +593,8 @@ const commands = {
   async coins() {
     const st = await stateNow();
     const locked = st.locked || new Set();
-    return st.utxos.map((u) => ({ outpoint: outpoint(u), value: u.value, confirmations: u.confirmations, inscriptions: u.inscriptions?.length || 0, ids: Array.isArray(u.inscriptions) ? u.inscriptions : [], unknown: u.inscriptions == null, runes: u.hasRunes === true, vault: u.vault, change: u.change, address: u.address, locked: locked.has(outpoint(u)) }))
+    const payable = new Set((await needWallet()).feeCoins({ ...st, locked: new Set() }).map(outpoint)); // the wallet's own spendable rule
+    return st.utxos.map((u) => ({ outpoint: outpoint(u), spendable: payable.has(outpoint(u)), value: u.value, confirmations: u.confirmations, inscriptions: u.inscriptions?.length || 0, ids: Array.isArray(u.inscriptions) ? u.inscriptions : [], unknown: u.inscriptions == null, runes: u.hasRunes === true, vault: u.vault, change: u.change, address: u.address, locked: locked.has(outpoint(u)) }))
       .sort((a, b) => b.value - a.value);
   },
   async lockCoin({ outpoint: op, locked }) {

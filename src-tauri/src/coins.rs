@@ -29,7 +29,24 @@ fn agent() -> ureq::Agent {
 }
 
 fn rpc(ep: &NodeEndpoint, w: Option<&str>, method: &str, params: Value) -> Result<Value, String> {
-    ep.call_raw(method, params, w, RPC_TIMEOUT).map_err(|e| friendly(&e))
+    raw(ep, w, method, params).map_err(|e| friendly(&e))
+}
+
+/// Like NodeEndpoint::call: with several wallets open, the default wallet ("") must be named.
+fn raw(ep: &NodeEndpoint, w: Option<&str>, method: &str, params: Value) -> Result<Value, RpcError> {
+    let r = ep.call_raw(method, params.clone(), w, RPC_TIMEOUT);
+    if w.is_none() {
+        if let Err(e) = &r {
+            if e.to_ui().contains("Wallet file not specified") {
+                return ep.call_raw(method, params, Some(""), RPC_TIMEOUT);
+            }
+        }
+    }
+    r
+}
+
+fn valid_txid(txid: &str) -> bool {
+    txid.len() == 64 && txid.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn friendly(e: &RpcError) -> String {
@@ -48,17 +65,22 @@ fn amount(units: u64) -> String {
     format!("{}.{:08}", units / 100_000_000, units % 100_000_000)
 }
 
-/// What the indexer knows about one output.
+/// What the indexer knows about one output. `known` is false unless the indexer has indexed the
+/// output and said what it holds: anything else is treated as "not checked", never as "plain".
 #[derive(Default, Clone)]
 pub struct Contents {
     pub inscriptions: Vec<String>,
     pub runes: Vec<String>,
-    pub indexed: bool,
+    pub known: bool,
 }
 
 impl Contents {
     pub fn holds_assets(&self) -> bool {
         !self.inscriptions.is_empty() || !self.runes.is_empty()
+    }
+    /// Checked by the indexer and holds nothing but BSTY.
+    pub fn plain(&self) -> bool {
+        self.known && !self.holds_assets()
     }
 }
 
@@ -75,63 +97,123 @@ fn rune_names(v: &Value) -> Vec<String> {
     }
 }
 
-/// Ask the indexer about many outputs ("txid:vout"), 100 at a time.
+fn parse_output(d: &Value) -> Contents {
+    // A missing "indexed" or "inscriptions" field means the indexer didn't say: not checked.
+    // (Runes activate on BSTY at block 625,000; until then, and on indexers without the runes
+    // index, "runes" is empty or null, which means none.)
+    let indexed = d["indexed"].as_bool().unwrap_or(false);
+    let Some(list) = d["inscriptions"].as_array() else { return Contents::default() };
+    let inscriptions = list.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+    Contents { inscriptions, runes: rune_names(&d["runes"]), known: indexed }
+}
+
+fn post_outputs(chunk: &[String]) -> Result<Vec<Value>, ureq::Error> {
+    agent()
+        .post(&format!("{API_URL}/outputs"))
+        .set("Accept", "application/json")
+        .send_json(json!(chunk))?
+        .into_json::<Vec<Value>>()
+        .map_err(|e| ureq::Error::from(e))
+}
+
+/// Ask the indexer about many outputs ("txid:vout"), 100 at a time. If a batch is refused (the
+/// indexer rejects a whole batch when one output is unknown to it, e.g. a local unconfirmed
+/// one), each output is asked about on its own and the ones it can't answer stay "not checked".
 pub fn contents(outpoints: &[String]) -> Result<HashMap<String, Contents>, String> {
+    let offline = |e: &dyn std::fmt::Display| format!("OFFLINE: Can\u{2019}t check your coins for inscriptions right now ({e}).");
     let mut out = HashMap::new();
     for chunk in outpoints.chunks(100) {
-        let list: Vec<Value> = agent()
-            .post(&format!("{API_URL}/outputs"))
-            .set("Accept", "application/json")
-            .send_json(json!(chunk))
-            .map_err(|e| format!("OFFLINE: Can\u{2019}t check your coins for inscriptions right now ({e})."))?
-            .into_json()
-            .map_err(|e| format!("SERVER: The inscriptions server answered unexpectedly ({e})."))?;
-        if list.len() != chunk.len() {
-            return Err("SERVER: The inscriptions server answered unexpectedly.".to_string());
-        }
-        for (op, d) in chunk.iter().zip(list.iter()) {
-            let inscriptions = d["inscriptions"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-                .unwrap_or_default();
-            out.insert(
-                op.clone(),
-                Contents { inscriptions, runes: rune_names(&d["runes"]), indexed: d["indexed"].as_bool().unwrap_or(true) },
-            );
+        match post_outputs(chunk) {
+            Ok(list) if list.len() == chunk.len() => {
+                for (op, d) in chunk.iter().zip(list.iter()) {
+                    out.insert(op.clone(), parse_output(d));
+                }
+            }
+            Err(ureq::Error::Transport(t)) => return Err(offline(&t)),
+            _ => {
+                for op in chunk {
+                    match post_outputs(std::slice::from_ref(op)) {
+                        Ok(list) if list.len() == 1 => {
+                            out.insert(op.clone(), parse_output(&list[0]));
+                        }
+                        Err(ureq::Error::Transport(t)) => return Err(offline(&t)),
+                        _ => {
+                            out.insert(op.clone(), Contents::default());
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(out)
 }
 
-fn lock_outputs(ep: &NodeEndpoint, w: Option<&str>, outs: &[(String, u64)], lock: bool) -> Result<(), String> {
-    let list: Vec<Value> = outs.iter().map(|(t, v)| json!({"txid": t, "vout": v})).collect();
-    if lock {
-        // persistent locks (GlobalBoost Core 23+) survive a restart; older nodes don't take the flag
-        if rpc(ep, w, "lockunspent", json!([false, list, true])).is_ok() {
-            return Ok(());
+fn lock_one(ep: &NodeEndpoint, w: Option<&str>, txid: &str, vout: u64, lock: bool, persistent: bool) -> Result<(), String> {
+    let list = json!([{"txid": txid, "vout": vout}]);
+    if !lock {
+        return rpc(ep, w, "lockunspent", json!([true, list])).map(|_| ());
+    }
+    if !persistent {
+        return rpc(ep, w, "lockunspent", json!([false, list])).map(|_| ());
+    }
+    match raw(ep, w, "lockunspent", json!([false, list.clone(), true])) {
+        Ok(_) => Ok(()),
+        // only a node too old for persistent locks gets a plain (until-restart) lock
+        Err(RpcError::Node { code: -1, .. }) | Err(RpcError::Node { code: -8, .. }) => {
+            rpc(ep, w, "lockunspent", json!([false, list])).map(|_| ())
         }
-        rpc(ep, w, "lockunspent", json!([false, list])).map(|_| ())
-    } else {
-        rpc(ep, w, "lockunspent", json!([true, list])).map(|_| ())
+        Err(e) => Err(friendly(&e)),
     }
 }
 
-/// Every coin in the wallet, what it holds, and whether it's locked. Coins that hold
-/// inscriptions or runes and aren't locked yet are locked now.
-pub fn list(ep: &NodeEndpoint, w: Option<&str>) -> Result<Value, String> {
-    let mut rows: Vec<serde_json::Map<String, Value>> = Vec::new();
+/// Lock or unlock coins one at a time, so one coin that was just spent (or is already in the
+/// wanted state) can't stop the others. Returns the coins that couldn't be changed.
+fn lock_outputs(ep: &NodeEndpoint, w: Option<&str>, outs: &[(String, u64)], lock: bool, persistent: bool) -> Vec<(String, u64)> {
+    let already: std::collections::HashSet<(String, u64)> = rpc(ep, w, "listlockunspent", json!([]))
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|l| Some((l["txid"].as_str()?.to_string(), l["vout"].as_u64()?)))
+        .collect();
+    outs.iter()
+        .filter(|o| already.contains(*o) != lock) // skip ones already locked (or already unlocked)
+        .filter(|(t, v)| lock_one(ep, w, t, *v, lock, persistent).is_err())
+        .cloned()
+        .collect()
+}
+
+/// One coin in the wallet, as the node and the indexer see it.
+struct Row {
+    m: serde_json::Map<String, Value>,
+    txid: String,
+    vout: u64,
+    locked: bool,
+    confirmations: u64,
+    safe: bool,
+    c: Contents,
+}
+
+/// Read every coin (unlocked and locked) and ask the indexer what each holds. Coins holding
+/// inscriptions or runes that aren't locked yet get a persistent lock now.
+fn check(ep: &NodeEndpoint, w: Option<&str>) -> Result<(Vec<Row>, Option<String>, usize), String> {
+    let mut rows: Vec<Row> = Vec::new();
     let unspent = rpc(ep, w, "listunspent", json!([0, 9_999_999, [], true]))?;
     for u in unspent.as_array().cloned().unwrap_or_default() {
-        let mut r = serde_json::Map::new();
-        r.insert("txid".into(), u["txid"].clone());
-        r.insert("vout".into(), u["vout"].clone());
-        r.insert("value".into(), json!(sats(&u["amount"])));
-        r.insert("address".into(), u["address"].clone());
-        r.insert("label".into(), u.get("label").cloned().unwrap_or(json!("")));
-        r.insert("confirmations".into(), u["confirmations"].clone());
-        r.insert("safe".into(), u.get("safe").cloned().unwrap_or(json!(true)));
-        r.insert("locked".into(), json!(false));
-        rows.push(r);
+        let (Some(txid), Some(vout)) = (u["txid"].as_str(), u["vout"].as_u64()) else { continue };
+        let mut m = serde_json::Map::new();
+        m.insert("value".into(), json!(sats(&u["amount"])));
+        m.insert("address".into(), u["address"].clone());
+        m.insert("label".into(), u.get("label").cloned().unwrap_or(json!("")));
+        rows.push(Row {
+            m,
+            txid: txid.to_string(),
+            vout,
+            locked: false,
+            confirmations: u["confirmations"].as_u64().unwrap_or(0),
+            safe: u.get("safe").and_then(Value::as_bool).unwrap_or(true),
+            c: Contents::default(),
+        });
     }
     let locked = rpc(ep, w, "listlockunspent", json!([]))?;
     for l in locked.as_array().cloned().unwrap_or_default() {
@@ -146,55 +228,137 @@ pub fn list(ep: &NodeEndpoint, w: Option<&str>) -> Result<Value, String> {
             .and_then(|a| rpc(ep, w, "getaddressinfo", json!([a])).ok())
             .and_then(|i| i["labels"].get(0).cloned())
             .unwrap_or(json!(""));
-        let mut r = serde_json::Map::new();
-        r.insert("txid".into(), json!(txid));
-        r.insert("vout".into(), json!(vout));
-        r.insert("value".into(), json!(sats(&o["value"])));
-        r.insert("address".into(), address);
-        r.insert("label".into(), label);
-        r.insert("confirmations".into(), o["confirmations"].clone());
-        r.insert("safe".into(), json!(true));
-        r.insert("locked".into(), json!(true));
-        rows.push(r);
+        let mut m = serde_json::Map::new();
+        m.insert("value".into(), json!(sats(&o["value"])));
+        m.insert("address".into(), address);
+        m.insert("label".into(), label);
+        rows.push(Row { m, txid: txid.to_string(), vout, locked: true, confirmations: o["confirmations"].as_u64().unwrap_or(0), safe: true, c: Contents::default() });
     }
-    let ops: Vec<String> = rows
-        .iter()
-        .map(|r| format!("{}:{}", r["txid"].as_str().unwrap_or(""), r["vout"].as_u64().unwrap_or(0)))
-        .collect();
+    let ops: Vec<String> = rows.iter().map(|r| format!("{}:{}", r.txid, r.vout)).collect();
     let (found, error) = match contents(&ops) {
         Ok(m) => (Some(m), None),
         Err(e) => (None, Some(e)),
     };
     let mut protect = Vec::new();
-    for (r, op) in rows.iter_mut().zip(ops.iter()) {
-        let c = found.as_ref().map(|m| m.get(op).cloned().unwrap_or_default());
-        let checked = c.as_ref().map_or(false, |c| c.indexed);
-        let holds = c.as_ref().map_or(false, Contents::holds_assets);
-        r.insert("checked".into(), json!(checked));
-        r.insert("inscriptions".into(), json!(c.as_ref().map(|c| c.inscriptions.clone()).unwrap_or_default()));
-        r.insert("runes".into(), json!(c.as_ref().map(|c| c.runes.clone()).unwrap_or_default()));
-        if holds && r["locked"] == json!(false) {
-            protect.push((r["txid"].as_str().unwrap_or("").to_string(), r["vout"].as_u64().unwrap_or(0)));
-            r.insert("locked".into(), json!(true));
-            r.insert("protectedNow".into(), json!(true));
+    if let Some(m) = &found {
+        for (r, op) in rows.iter_mut().zip(ops.iter()) {
+            r.c = m.get(op).cloned().unwrap_or_default();
+            if r.c.holds_assets() && !r.locked {
+                protect.push((r.txid.clone(), r.vout));
+            }
         }
     }
-    if !protect.is_empty() {
-        lock_outputs(ep, w, &protect, true)?;
+    let failed = lock_outputs(ep, w, &protect, true, true);
+    let mut newly = 0;
+    for r in rows.iter_mut() {
+        if protect.contains(&(r.txid.clone(), r.vout)) && !failed.contains(&(r.txid.clone(), r.vout)) {
+            r.locked = true;
+            r.m.insert("protectedNow".into(), json!(true));
+            newly += 1;
+        }
     }
-    rows.sort_by_key(|r| std::cmp::Reverse(r["value"].as_u64().unwrap_or(0)));
-    Ok(json!({ "coins": rows, "checked": found.is_some(), "error": error, "protectedNow": protect.len() }))
+    Ok((rows, error, newly))
 }
 
-/// Set a coin aside (locked) or allow it to be spent again.
+/// Every coin in the wallet, what it holds, and whether it's locked.
+pub fn list(ep: &NodeEndpoint, w: Option<&str>) -> Result<Value, String> {
+    let (mut rows, error, newly) = check(ep, w)?;
+    rows.sort_by_key(|r| std::cmp::Reverse(r.m["value"].as_u64().unwrap_or(0)));
+    let coins: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            let mut m = r.m;
+            m.insert("txid".into(), json!(r.txid));
+            m.insert("vout".into(), json!(r.vout));
+            m.insert("confirmations".into(), json!(r.confirmations));
+            m.insert("safe".into(), json!(r.safe));
+            m.insert("locked".into(), json!(r.locked));
+            m.insert("checked".into(), json!(r.c.known));
+            m.insert("inscriptions".into(), json!(r.c.inscriptions));
+            m.insert("runes".into(), json!(r.c.runes));
+            Value::Object(m)
+        })
+        .collect();
+    Ok(json!({ "coins": coins, "checked": error.is_none(), "error": error, "protectedNow": newly }))
+}
+
+/// Coins kept out of one automatic-selection send; unlocked again by `release`.
+pub struct Held(Vec<(String, u64)>);
+
+/// Run before every send. Coins with inscriptions or runes are locked for good (by `check`).
+/// - Coins picked by hand must be plain, checked and not set aside.
+/// - With automatic selection, confirmed coins the indexer couldn't vouch for (it's behind,
+///   or the coin is new to it) are locked just for this send. The wallet's own unconfirmed
+///   change is fine: this wallet never spends protected coins, so its change is plain.
+/// - If the indexer can't be reached at all, the send stops unless `allow_unchecked`.
+pub fn guard_send(ep: &NodeEndpoint, w: Option<&str>, inputs: &[(String, u64)], allow_unchecked: bool) -> Result<Held, String> {
+    let (rows, error, _) = check(ep, w)?;
+    if error.is_some() && !allow_unchecked {
+        return Err("UNCHECKED: Can\u{2019}t check your coins for inscriptions right now, so this send could spend one by accident.".into());
+    }
+    if !inputs.is_empty() {
+        for (t, v) in inputs {
+            let Some(r) = rows.iter().find(|r| &r.txid == t && r.vout == *v) else {
+                return Err("One of the chosen coins isn\u{2019}t in this wallet any more.".into());
+            };
+            if r.c.holds_assets() {
+                return Err("One of the chosen coins holds an inscription or runes. Move it to your inscriptions wallet from the Coins page instead.".into());
+            }
+            if r.locked {
+                return Err("One of the chosen coins is set aside. Allow spending it on the Coins page first.".into());
+            }
+            if !r.c.known && error.is_none() && r.confirmations > 0 && !allow_unchecked {
+                return Err("UNCHECKED: One of the chosen coins hasn\u{2019}t been checked for inscriptions yet.".into());
+            }
+        }
+        return Ok(Held(Vec::new()));
+    }
+    if error.is_some() {
+        return Ok(Held(Vec::new())); // allowed unchecked: the person chose to go ahead
+    }
+    let hold: Vec<(String, u64)> = rows
+        .iter()
+        .filter(|r| !r.locked && r.safe && r.confirmations > 0 && !r.c.known)
+        .map(|r| (r.txid.clone(), r.vout))
+        .collect();
+    let failed = lock_outputs(ep, w, &hold, true, false);
+    Ok(Held(hold.into_iter().filter(|o| !failed.contains(o)).collect()))
+}
+
+/// Undo the send-only locks from `guard_send`.
+pub fn release(ep: &NodeEndpoint, w: Option<&str>, held: Held) {
+    if !held.0.is_empty() {
+        let _ = lock_outputs(ep, w, &held.0, false, false);
+    }
+}
+
+/// Set a coin aside (locked) or allow it to be spent again. A coin is only unlocked when the
+/// indexer confirms it holds nothing but BSTY.
 pub fn set_locked(ep: &NodeEndpoint, w: Option<&str>, txid: &str, vout: u64, lock: bool) -> Result<(), String> {
-    if txid.len() != 64 || !txid.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !valid_txid(txid) {
         return Err("Not a coin.".into());
     }
-    lock_outputs(ep, w, &[(txid.to_string(), vout)], lock)
+    if !lock {
+        let op = format!("{txid}:{vout}");
+        let c = contents(&[op.clone()])?.remove(&op).unwrap_or_default();
+        if c.holds_assets() {
+            return Err("This coin holds an inscription or runes, so it stays protected.".into());
+        }
+        if !c.known {
+            return Err("UNCHECKED: This coin hasn\u{2019}t been checked for inscriptions yet, so it stays set aside for now.".into());
+        }
+    }
+    match lock_outputs(ep, w, &[(txid.to_string(), vout)], lock, true).is_empty() {
+        true => Ok(()),
+        false => Err(if lock { "Couldn\u{2019}t set this coin aside." } else { "Couldn\u{2019}t allow spending this coin." }.into()),
+    }
 }
 
-fn inscription_offset(id: &str) -> Result<u64, String> {
+/// Where an inscription sits within `op` ("txid:vout"): its offset in sats.
+fn inscription_offset(id: &str, op: &str) -> Result<u64, String> {
+    if !crate::ord_rt::valid_id(id) {
+        return Err("SERVER: The inscriptions server gave an unexpected inscription.".into());
+    }
     let j: Value = agent()
         .get(&format!("{API_URL}/inscription/{id}"))
         .set("Accept", "application/json")
@@ -202,15 +366,18 @@ fn inscription_offset(id: &str) -> Result<u64, String> {
         .map_err(|e| format!("OFFLINE: Couldn\u{2019}t look up an inscription in this coin ({e})."))?
         .into_json()
         .map_err(|e| e.to_string())?;
-    j["satpoint"]
-        .as_str()
-        .and_then(|s| s.rsplit(':').next())
-        .and_then(|o| o.parse::<u64>().ok())
-        .ok_or_else(|| "SERVER: Couldn\u{2019}t tell where the inscription sits in this coin.".to_string())
+    let sp = j["satpoint"].as_str().unwrap_or("");
+    let rest = sp
+        .strip_prefix(&format!("{op}:"))
+        .ok_or_else(|| "SERVER: The inscriptions server isn\u{2019}t up to date about this coin. Try again in a few minutes.".to_string())?;
+    rest.parse::<u64>().map_err(|_| "SERVER: Couldn\u{2019}t tell where the inscription sits in this coin.".to_string())
 }
 
 /// Send one protected coin, whole, to the inscriptions wallet. The fee comes out of the coin
-/// itself, so the check below makes sure it can't reach any inscription in it.
+/// itself, so the check below makes sure it can't reach any inscription in it. The coin stays
+/// locked: locks only keep coins out of automatic selection, and this spends it by name. The
+/// transaction can't be fee-bumped, since a bump would add an input and change, and could
+/// move the inscription into the change or the fee.
 pub fn move_to(
     ep: &NodeEndpoint,
     w: Option<&str>,
@@ -220,6 +387,9 @@ pub fn move_to(
     passphrase: Option<String>,
     unlock_secs: u32,
 ) -> Result<Value, String> {
+    if !valid_txid(txid) {
+        return Err("Not a coin.".into());
+    }
     let o = rpc(ep, w, "gettxout", json!([txid, vout, true]))?;
     if o.is_null() {
         return Err("SPENT: That coin was already spent.".into());
@@ -227,12 +397,15 @@ pub fn move_to(
     let value = sats(&o["value"]);
     let op = format!("{txid}:{vout}");
     let c = contents(&[op.clone()])?.remove(&op).unwrap_or_default();
+    if !c.known {
+        return Err("SERVER: The inscriptions server hasn\u{2019}t indexed this coin yet. Try again in a few minutes.".into());
+    }
     if !c.holds_assets() {
         return Err("PLAIN: This coin holds no inscriptions or runes, so it can stay here.".into());
     }
     let mut last = 0u64;
     for id in &c.inscriptions {
-        last = last.max(inscription_offset(id)?);
+        last = last.max(inscription_offset(id, &op)?);
     }
     let room = value.saturating_sub(last + 1);
     if room < FEE_ROOM {
@@ -248,16 +421,13 @@ pub fn move_to(
     if rate * MOVE_VBYTES * 2 > room {
         return Err("TIGHT: Network fees are too high right now to move this coin safely. Try again later.".into());
     }
-    let out = vec![(txid.to_string(), vout)];
-    lock_outputs(ep, w, &out, false)?;
+    // keep it locked even if a lock went missing (non-persistent locks don't survive a restart)
+    let _ = lock_outputs(ep, w, &[(txid.to_string(), vout)], true, true);
     let unlocked = match passphrase.filter(|p| !p.is_empty()) {
-        Some(p) => match rpc(ep, w, "walletpassphrase", json!([p, unlock_secs])) {
-            Ok(_) => true,
-            Err(e) => {
-                let _ = lock_outputs(ep, w, &out, true);
-                return Err(e);
-            }
-        },
+        Some(p) => {
+            rpc(ep, w, "walletpassphrase", json!([p, unlock_secs]))?;
+            true
+        }
         None => false,
     };
     let mut send_to = serde_json::Map::new();
@@ -266,23 +436,27 @@ pub fn move_to(
         "inputs": [{"txid": txid, "vout": vout}],
         "add_inputs": false,
         "subtract_fee_from_outputs": [0],
-        "replaceable": true,
+        "replaceable": false,
     });
-    let res = rpc(ep, w, "send", json!([[Value::Object(send_to)], Value::Null, "unset", rate, options]));
+    let params = json!([[Value::Object(send_to)], Value::Null, "unset", rate, options]);
+    let mut res = rpc(ep, w, "send", params.clone());
+    // If this node won't spend a locked coin even by name, unlock it just for this send.
+    if matches!(&res, Err(e) if e.to_ascii_lowercase().contains("lock") && !e.starts_with("LOCKED")) {
+        let out = [(txid.to_string(), vout)];
+        let _ = lock_outputs(ep, w, &out, false, false);
+        res = rpc(ep, w, "send", params);
+        if res.is_err() {
+            let _ = lock_outputs(ep, w, &out, true, true);
+        }
+    }
     if unlocked {
         let _ = rpc(ep, w, "walletlock", json!([]));
     }
-    match res {
-        Ok(v) if v["complete"].as_bool().unwrap_or(false) => Ok(json!({ "txid": v["txid"], "feeRate": rate })),
-        Ok(_) => {
-            let _ = lock_outputs(ep, w, &out, true);
-            Err("LOCKED: Unlock the wallet first.".into())
-        }
-        Err(e) => {
-            let _ = lock_outputs(ep, w, &out, true);
-            Err(e)
-        }
+    let v = res?;
+    if !v["complete"].as_bool().unwrap_or(false) {
+        return Err("LOCKED: Unlock the wallet first.".into());
     }
+    Ok(json!({ "txid": v["txid"], "feeRate": rate }))
 }
 
 /// Whether this wallet can make Taproot addresses, and why not if it can't.
@@ -293,10 +467,16 @@ pub fn taproot_status(ep: &NodeEndpoint, w: Option<&str>) -> Result<Value, Strin
     if !descriptors {
         return Ok(json!({ "state": "legacy", "encrypted": encrypted }));
     }
-    let has = rpc(ep, w, "listdescriptors", json!([]))
-        .ok()
-        .and_then(|d| d["descriptors"].as_array().cloned())
-        .map(|a| a.iter().any(|d| d["desc"].as_str().map_or(false, |s| s.starts_with("tr(")) && d["active"].as_bool().unwrap_or(false)))
+    let d = rpc(ep, w, "listdescriptors", json!([]))?;
+    let has = d["descriptors"]
+        .as_array()
+        .map(|a| {
+            a.iter().any(|d| {
+                d["desc"].as_str().map_or(false, |s| s.starts_with("tr("))
+                    && d["active"].as_bool().unwrap_or(false)
+                    && !d["internal"].as_bool().unwrap_or(false)
+            })
+        })
         .unwrap_or(false);
     Ok(json!({ "state": if has { "ready" } else { "missing" }, "encrypted": encrypted }))
 }
@@ -335,14 +515,18 @@ pub fn add_taproot(ep: &NodeEndpoint, w: Option<&str>, passphrase: Option<String
                 None => false,
             };
             let result = (|| {
-                let d = rpc(ep, w, "listdescriptors", json!([true]))?;
+                let d = raw(ep, w, "listdescriptors", json!([true])).map_err(|e| match e {
+                    RpcError::Node { code: -13, .. } => "LOCKED: Unlock the wallet first.".to_string(),
+                    _ => "Couldn\u{2019}t read this wallet\u{2019}s keys.".to_string(),
+                })?;
                 let mut imports = Vec::new();
                 for x in d["descriptors"].as_array().cloned().unwrap_or_default() {
                     if !x["active"].as_bool().unwrap_or(false) {
                         continue;
                     }
                     let Some(tr) = x["desc"].as_str().and_then(tr_from_wpkh) else { continue };
-                    let info = rpc(ep, w, "getdescriptorinfo", json!([tr]))?;
+                    // errors from calls that carry private descriptors are never passed on as-is
+                    let info = raw(ep, w, "getdescriptorinfo", json!([tr])).map_err(|_| "Couldn\u{2019}t prepare the Taproot keys.".to_string())?;
                     let sum = info["checksum"].as_str().ok_or("Couldn\u{2019}t prepare the Taproot keys.")?.to_string();
                     imports.push(json!({
                         "desc": format!("{tr}#{sum}"),
@@ -355,17 +539,15 @@ pub fn add_taproot(ep: &NodeEndpoint, w: Option<&str>, passphrase: Option<String
                 if imports.is_empty() {
                     return Err("UNSUPPORTED: This wallet\u{2019}s keys aren\u{2019}t in a form Taproot keys can be added to.".to_string());
                 }
-                let r = rpc(ep, w, "importdescriptors", Value::Array(imports))?;
+                let r = raw(ep, w, "importdescriptors", Value::Array(imports)).map_err(|e| match e {
+                    RpcError::Node { code: -13, .. } => "LOCKED: Unlock the wallet first.".to_string(),
+                    _ => "The node couldn\u{2019}t add Taproot keys.".to_string(),
+                })?;
                 let ok = r.as_array().map_or(false, |a| a.iter().all(|i| i["success"].as_bool().unwrap_or(false)));
                 if ok {
                     Ok(())
                 } else {
-                    Err(format!(
-                        "The node couldn\u{2019}t add Taproot keys: {}",
-                        r.as_array()
-                            .and_then(|a| a.iter().find_map(|i| i["error"]["message"].as_str().map(str::to_string)))
-                            .unwrap_or_default()
-                    ))
+                    Err("The node couldn\u{2019}t add Taproot keys.".to_string())
                 }
             })();
             if unlocked {
@@ -388,6 +570,18 @@ mod tests {
         assert_eq!(tr_from_wpkh("wpkh([d34db33f/84'/0'/0']xprvB/0/*)"), None);
         assert_eq!(tr_from_wpkh("pkh(xprvA/44h/0h/0h/0/*)"), None);
         assert_eq!(tr_from_wpkh("wpkh(xprvA/0/*)"), None);
+    }
+
+    #[test]
+    fn indexer_answers_fail_closed() {
+        let plain = parse_output(&json!({"indexed": true, "inscriptions": [], "runes": {}}));
+        assert!(plain.plain());
+        let ins = parse_output(&json!({"indexed": true, "inscriptions": ["ab".repeat(32) + "i0"], "runes": {}}));
+        assert!(ins.holds_assets() && !ins.plain());
+        // not indexed yet, no "indexed" field, or no inscriptions list: not checked, never "plain"
+        assert!(!parse_output(&json!({"indexed": false, "inscriptions": [], "runes": {}})).plain());
+        assert!(!parse_output(&json!({"inscriptions": [], "runes": {}})).plain());
+        assert!(!parse_output(&json!({"indexed": true, "inscriptions": null})).plain());
     }
 
     #[test]

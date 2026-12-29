@@ -250,7 +250,12 @@ async fn delete_wallet(app: TState<'_, App>, password: String) -> Result<(), Str
     Ok(())
 }
 
-fn summary(s: &State) -> Value {
+/// The coins set aside, for the wallet core's planning (it never spends them in any flow).
+fn locks(a: &App) -> std::collections::BTreeSet<String> {
+    a.stored.lock().unwrap().locked.iter().cloned().collect()
+}
+
+fn summary(s: &State, locked: &[String]) -> Value {
     let inscriptions: Vec<Value> = s
         .utxos
         .iter()
@@ -263,8 +268,20 @@ fn summary(s: &State) -> Value {
         })
         .flatten()
         .collect();
+    // Coins set aside aren't available to send: report them separately.
+    let held: u64 = s
+        .utxos
+        .iter()
+        .filter(|u| locked.contains(&u.outpoint()) && !u.vault && !u.holds_assets() && u.confirmations > 0 && u.inscriptions.is_some())
+        .map(|u| u.value)
+        .sum();
+    let mut balance = serde_json::to_value(&s.balance).unwrap_or(Value::Null);
+    if let Some(sp) = balance.get("spendable").and_then(Value::as_u64) {
+        balance["spendable"] = json!(sp.saturating_sub(held));
+        balance["held"] = json!(held);
+    }
     json!({
-        "balance": s.balance,
+        "balance": balance,
         "history": s.history,
         "inscriptions": inscriptions,
         "tip": s.tip,
@@ -286,13 +303,19 @@ async fn sync(app: tauri::AppHandle) -> Result<Value, String> {
         let a = app.state::<App>();
         let api = a.api();
         let state = with_wallet(&a, |w| w.sync(&api).map_err(e))?;
-        let mut st = a.stored.lock().unwrap().clone();
+        let mut guard = a.stored.lock().unwrap();
+        let mut st = guard.clone();
         let used_next = state.used_receive.map_or(0, |u| u + 1);
         st.receive_next = st.receive_next.max(used_next);
+        // forget set-aside coins that this fresh sync shows were spent
+        let live: std::collections::HashSet<String> = state.utxos.iter().map(|u| u.outpoint()).collect();
+        st.locked.retain(|o| live.contains(o));
         st.cache = Some(state.clone());
         let _ = a.save(&st);
-        *a.stored.lock().unwrap() = st;
-        Ok(summary(&state))
+        let locked = st.locked.clone();
+        *guard = st;
+        drop(guard);
+        Ok(summary(&state, &locked))
     })
     .await?
 }
@@ -338,11 +361,9 @@ fn plan(a: &App, w: &Wallet, r: &SendReq, fresh: bool) -> Result<(State, gbwalle
     } else {
         a.stored.lock().unwrap().cache.clone().ok_or("SYNC: Refresh first.")?
     };
-    // Coins set aside never pay. (Coins with inscriptions or runes, and vault coins, are already
-    // kept out by the wallet core.)
-    let locked = a.stored.lock().unwrap().locked.clone();
+    // Coins set aside never pay (the core also keeps out coins with inscriptions or runes).
     let mut state = state;
-    state.utxos.retain(|u| !locked.contains(&u.outpoint()));
+    state.locked = locks(a);
     let amount = if r.amount.trim().eq_ignore_ascii_case("max") { None } else { Some(parse_bsty(&r.amount).map_err(e)?) };
     let p = w.plan_send(&state, &r.to, amount, r.fee_rate).map_err(e)?;
     Ok((state, p))
@@ -377,11 +398,13 @@ async fn send(app: tauri::AppHandle, request: SendReq) -> Result<Value, String> 
     .await?
 }
 
-/// Every coin from the last refresh, what it holds, and whether it's set aside.
+/// Every coin from the last refresh, what it holds, whether it can pay (the wallet core's rule)
+/// and whether it's set aside. Needs the wallet unlocked.
 #[tauri::command]
 fn coins(app: TState<'_, App>) -> Result<Value, String> {
-    let st = app.stored.lock().unwrap();
-    let cache = st.cache.as_ref().ok_or("SYNC: Refresh first.")?;
+    let cache = app.stored.lock().unwrap().cache.clone().ok_or("SYNC: Refresh first.")?;
+    let locked = locks(&app);
+    let change = with_wallet(&app, |w| w.change_set(&cache).map_err(e))?;
     let mut list: Vec<Value> = cache
         .utxos
         .iter()
@@ -394,7 +417,9 @@ fn coins(app: TState<'_, App>) -> Result<Value, String> {
                 "inscriptions": u.inscriptions,
                 "runes": u.has_runes,
                 "vault": u.vault,
-                "locked": st.locked.contains(&u.outpoint()),
+                "change": change.contains(&u.address),
+                "spendable": gbwallet::coin_spendable(u, &change),
+                "locked": locked.contains(&u.outpoint()),
             })
         })
         .collect();
@@ -402,25 +427,31 @@ fn coins(app: TState<'_, App>) -> Result<Value, String> {
     Ok(Value::Array(list))
 }
 
-/// Set a plain coin aside (never used for payments), or allow it again.
+/// Set a plain coin in the payment wallet aside (never used to pay or as a fee), or allow it
+/// again. Needs the wallet unlocked.
 #[tauri::command]
 fn lock_coin(app: TState<'_, App>, outpoint: String, locked: bool) -> Result<(), String> {
-    let mut st = app.stored.lock().unwrap().clone();
-    let known = st.cache.as_ref().map_or(false, |c| c.utxos.iter().any(|u| u.outpoint() == outpoint));
-    if locked && !known {
-        return Err("That coin isn\u{2019}t in your wallet any more.".into());
+    if app.session.lock().unwrap().is_none() {
+        return Err("LOCKED: Unlock the wallet first.".into());
     }
+    let mut guard = app.stored.lock().unwrap();
+    if locked {
+        let ok = guard
+            .cache
+            .as_ref()
+            .and_then(|c| c.utxos.iter().find(|u| u.outpoint() == outpoint))
+            .map_or(false, |u| !u.vault && !u.holds_assets());
+        if !ok {
+            return Err("Only plain coins in your payment wallet can be set aside.".into());
+        }
+    }
+    let mut st = guard.clone();
     st.locked.retain(|o| o != &outpoint);
     if locked {
         st.locked.push(outpoint);
     }
-    // forget coins that were spent
-    if let Some(c) = st.cache.as_ref() {
-        let live: std::collections::HashSet<String> = c.utxos.iter().map(|u| u.outpoint()).collect();
-        st.locked.retain(|o| live.contains(o));
-    }
     app.save(&st)?;
-    *app.stored.lock().unwrap() = st;
+    *guard = st;
     Ok(())
 }
 
@@ -569,11 +600,13 @@ struct InsSendReq {
 type Planned = (State, Vec<gbwallet::Utxo>, Vec<bitcoin::TxOut>, u64);
 
 fn cached_or_fresh(a: &App, w: &Wallet, fresh: bool) -> Result<State, String> {
-    if fresh {
-        w.sync(&a.api()).map_err(e)
+    let mut state = if fresh {
+        w.sync(&a.api()).map_err(e)?
     } else {
-        a.stored.lock().unwrap().cache.clone().ok_or_else(|| "SYNC: Refresh first.".to_string())
-    }
+        a.stored.lock().unwrap().cache.clone().ok_or_else(|| "SYNC: Refresh first.".to_string())?
+    };
+    state.locked = locks(a);
+    Ok(state)
 }
 
 fn plan_ins(a: &App, w: &Wallet, r: &InsSendReq, fresh: bool) -> Result<Planned, String> {
@@ -727,10 +760,11 @@ async fn inscribe_preview(app: tauri::AppHandle, request: InscribeReq) -> Result
     blocking(move || {
         let a = app.state::<App>();
         let body = gbwallet::content::base64_decode(&request.data).map_err(e)?;
-        let (state, index) = {
+        let (mut state, index) = {
             let st = a.stored.lock().unwrap();
             (st.cache.clone().ok_or("SYNC: Refresh first.")?, st.reveal_next)
         };
+        state.locked = locks(&a);
         with_wallet(&a, |w| {
             let p = w.plan_inscription(&state, &request.content_type, &body, request.fee_rate, index).map_err(e)?;
             Ok(json!({ "commitFee": p.commit.fee, "revealFee": p.reveal_fee, "postage": p.postage, "total": p.total, "size": p.size, "contentType": p.content_type }))
@@ -759,7 +793,8 @@ async fn inscribe(app: tauri::AppHandle, request: InscribeReq) -> Result<Value, 
         let body = gbwallet::content::base64_decode(&request.data).map_err(e)?;
         let api = a.api();
         let (plan, signed) = with_wallet(&a, |w| {
-            let state = w.sync(&api).map_err(e)?;
+            let mut state = w.sync(&api).map_err(e)?;
+            state.locked = locks(&a);
             let index = bump_reveal(&a)?;
             let plan = w.plan_inscription(&state, &request.content_type, &body, request.fee_rate, index).map_err(e)?;
             let signed = w.sign_inscription(&state, &plan, &body).map_err(e)?;

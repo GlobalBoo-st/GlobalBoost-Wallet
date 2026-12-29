@@ -26,7 +26,7 @@ export default {
           </div>
           <div class="field"><label for="rc-msg">Message (optional)</label><input id="rc-msg" type="text" maxlength="200" placeholder="e.g. Invoice #12"></div>
           <div class="row" style="align-items:flex-end">
-            <div class="field" style="flex:0 0 280px"><label for="rc-type">Address type${tip('Native SegWit (gb1q…) has low fees and works almost everywhere. Taproot (gb1p…) is the newest type, used by inscription and web3 wallets. Use Legacy (Y…) only for pools or services that don\u2019t accept gb1 addresses.')}</label>
+            <div class="field" style="flex:1 1 200px;min-width:0;max-width:280px"><label for="rc-type">Address type${tip('Native SegWit (gb1q…) has low fees and works almost everywhere. Taproot (gb1p…) is the newest type, used by inscription and web3 wallets. Use Legacy (Y…) only for pools or services that don\u2019t accept gb1 addresses.')}</label>
               <select id="rc-type"><option value="bech32">Native SegWit (gb1q…)</option><option value="bech32m">Taproot (gb1p…)</option><option value="legacy">Legacy (Y…)</option></select></div>
             <span></span><button class="btn ghost fixed" id="rc-clear">Clear</button><button class="btn primary fixed" id="rc-new">Create request</button>
           </div>
@@ -62,26 +62,31 @@ export default {
     el('rc-copy-a').addEventListener('click', () => last && copy(last.address));
     el('rc-copy-u').addEventListener('click', () => last && copy(buildUri(last)));
     // Address type of an address: legacy (Base58), segwit (gb1q…) or taproot (gb1p…).
-    const typeOf = (a) => (!/^[a-z]{1,8}1/i.test(a) ? 'legacy' : /^[a-z]{1,8}1p/i.test(a) ? 'bech32m' : 'bech32');
-    const noteFor = (a) => { el('rc-note').hidden = typeOf(a) !== 'bech32m'; };
+    // Bech32 addresses are lowercase hrp + "1" + data from the bech32 alphabet; Base58 (Legacy) ones never fit that.
+    const typeOf = (a) => { const m = /^[a-z]{1,8}1([qp])[02-9ac-hj-np-z]{38,}$/.exec(a || ''); return !m ? 'legacy' : m[1] === 'p' ? 'bech32m' : 'bech32'; };
+    // The note and the type menu follow whichever address is shown.
+    const noteFor = (a) => { el('rc-note').hidden = typeOf(a) !== 'bech32m'; if (a) el('rc-type').value = typeOf(a); };
     // Taproot needs a descriptor wallet with Taproot keys and a node that knows Taproot.
     async function taprootHelp(err) {
       let st = null;
       try { st = await invoke('wallet_taproot_status'); } catch { /* fall through */ }
       if (st?.state === 'legacy') {
-        await ask({ title: 'This wallet can\u2019t hold Taproot addresses', body: '<p>It\u2019s an older kind of wallet file. To use Taproot, create a new wallet on the <b>Wallets</b> page (back up its words), then send your coins to it.</p><p>Native SegWit addresses work as before.</p>', ok: 'OK' });
+        await ask({ title: 'This wallet can\u2019t hold Taproot addresses', body: '<p>It\u2019s an older kind of wallet file. To use Taproot, create a new wallet on the <b>Wallets</b> page and back it up, then send your coins to it.</p><p>Native SegWit addresses work as before.</p>', ok: 'OK' });
         el('rc-type').value = 'bech32'; return null;
       }
       if (st?.state === 'missing') {
         const r = await ask({
           title: 'Add Taproot addresses to this wallet?',
-          body: '<p>This wallet was made before it had Taproot keys. The app can add them, made from the <b>same recovery seed</b>, so your existing backup still covers them. Nothing is sent and no coins move.</p>' + (st.encrypted ? '<p>Enter your wallet passphrase to add them.</p>' : ''),
+          body: '<p>This wallet was made before it had Taproot keys. The app can add them, made from <b>this wallet\u2019s own master key</b>. Nothing is sent and no coins move.</p><p>Afterwards, <b>make a new backup</b> (Settings, Backup wallet): older backups don\u2019t include the Taproot addresses.</p>' + (st.encrypted ? '<p>Enter your wallet passphrase to add them.</p>' : ''),
           ok: 'Add Taproot addresses',
           input: st.encrypted ? { type: 'password', label: 'Wallet passphrase' } : null,
         });
         if (!r) { el('rc-type').value = 'bech32'; return null; }
-        try { const a = await invoke('wallet_add_taproot', { passphrase: r.value || null }); toast('Taproot addresses added', 'ok'); return a; }
-        catch (e) { toast(String(e).replace(/^[A-Z]+:\s*/, ''), 'error'); el('rc-type').value = 'bech32'; return null; }
+        try { const a = await invoke('wallet_add_taproot', { passphrase: r.value || null }); toast('Taproot addresses added. Make a new backup so it includes them.', 'ok'); return a; }
+        catch (e) {
+          if (/^(Error:\s*)?PASSWORD:/.test(String(e))) { toast('That passphrase isn\u2019t right. Try again.', 'error'); return taprootHelp(err); }
+          toast(String(e).replace(/^(Error:\s*)?[A-Z]+:\s*/, ''), 'error'); el('rc-type').value = 'bech32'; return null;
+        }
       }
       toast(/unknown address type|bech32m/i.test(String(err)) ? 'Your GlobalBoost node doesn\u2019t support Taproot yet. Update the node on the Node page.' : String(err), 'error');
       el('rc-type').value = 'bech32';
@@ -91,7 +96,12 @@ export default {
       const type = el('rc-type').value;
       try { return await rpc('getnewaddress', [label, type]); }
       catch (e) {
-        if (type === 'bech32m' && !/keypool|walletpassphrase|-1[23]\b/i.test(String(e))) return taprootHelp(e);
+        if (type === 'bech32m' && !/keypool|walletpassphrase|-1[23]\b/i.test(String(e))) {
+          const a = await taprootHelp(e);
+          // keys added: make the address again so it carries the label
+          if (a && label) { try { return await rpc('getnewaddress', [label, 'bech32m']); } catch { return a; } }
+          return a;
+        }
         throw e;
       }
     }

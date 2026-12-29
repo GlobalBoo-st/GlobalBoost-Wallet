@@ -2,7 +2,7 @@
 // "subtract fee", address book picker, paste globalboost: URIs, fee target or
 // custom fee rate, Replace-By-Fee, coin control (inputs + custom change address),
 // "Create Unsigned" PSBT, review step and one-shot unlock.
-import { $, $$, esc, bsty, plain, modal, copy, debounce, tip, AMOUNT_RE, ADDR_RE, parseUri, txUrls, openLink, short, int } from '../util.js';
+import { $, $$, esc, bsty, plain, modal, ask, copy, debounce, tip, AMOUNT_RE, ADDR_RE, parseUri, txUrls, openLink, short, int } from '../util.js';
 import { unlockDialog, isWrongPass } from '../unlock.js';
 
 const TARGETS = [[2, '~20 min (fast)'], [6, '~1 hour (normal)'], [12, '~2 hours'], [24, '~4 hours'], [144, '~1 day (cheap)'], [1008, '~1 week (cheapest)']];
@@ -20,7 +20,16 @@ export default {
     // Amounts on this page are typed in BSTY, so show balances in BSTY too.
     const B = (n, o = {}) => bsty(n, { ...o, as: 'BSTY' });
     const showAvail = () => { if (alive && el('sd-avail')) el('sd-avail').textContent = available == null ? 'balance unavailable' : `Available ${B(available)}`; };
-    const loadAvail = () => rpc('getbalances').then((b) => { available = b.mine.trusted; showAvail(); }).catch(() => showAvail());
+    // Spendable now: coins the wallet would actually use (locked and protected coins don't count).
+    const loadAvail = () => rpc('listunspent', [0]).then((list) => { available = Math.round((list || []).filter((u) => u.safe !== false).reduce((a, u) => a + u.amount * 1e8, 0)) / 1e8; showAvail(); })
+      .catch(() => rpc('getbalances').then((b) => { available = b.mine.trusted; showAvail(); }).catch(() => showAvail()));
+    let allowUnchecked = false; // set once the person agrees to send though coins couldn't be checked
+    const uncheckedOk = async (err) => {
+      if (!/^UNCHECKED:/.test(String(err).replace(/^Error:\s*/, ''))) return false;
+      const r = await ask({ title: 'Send without checking for inscriptions?', body: `<p>${esc(String(err).replace(/^(Error:\s*)?UNCHECKED:\s*/, ''))}</p><p>If none of your coins hold inscriptions or runes, it\u2019s safe to go ahead. Otherwise wait, or choose the coins yourself.</p>`, ok: 'Send anyway', danger: true });
+      if (r) allowUnchecked = true;
+      return !!r;
+    };
     const ccSum = () => { const sum = [...selected.values()].reduce((a, u) => a + u.amount, 0); if (alive && el('sd-cc-sum')) el('sd-cc-sum').textContent = selected.size ? `${selected.size} input(s) selected · ${B(sum)}` : 'Automatically selected'; };
     this.refreshAmounts = () => { showAvail(); ccSum(); };
 
@@ -183,14 +192,17 @@ export default {
       try {
         const r = await invoke('wallet_coins');
         checked = r.checked;
-        utxos = r.coins.map((c) => ({ ...c, amount: c.value / 1e8, why: c.inscriptions.length ? 'Holds an inscription' : c.runes.length ? 'Holds runes' : c.locked ? 'Set aside' : '' }));
+        utxos = r.coins.map((c) => ({ ...c, amount: c.value / 1e8, why: c.inscriptions.length ? 'Holds an inscription' : c.runes.length ? 'Holds runes' : c.locked ? (r.checked ? 'Set aside' : 'Locked') : '' }));
+        // a chosen coin that has since become protected or set aside (or is gone) is dropped
+        for (const k of [...selected.keys()]) { const u = utxos.find((x) => `${x.txid}:${x.vout}` === k); if (!u || u.why) selected.delete(k); }
+        ccSum();
       } catch {
         try { utxos = await rpc('listunspent', [0]); checked = false; } catch (e) { toast(String(e), 'error'); return; }
       }
       const res = await modal(`<h2>Choose inputs</h2>
         ${checked ? '' : '<div class="banner show" data-kind="warning"><div class="msg">Couldn\u2019t check these coins for inscriptions. Pick only coins you know are plain BSTY.</div></div>'}
         <div class="scroll" style="max-height:420px;overflow:auto"><table class="data utxo-table"><thead><tr><th></th><th>Label / address</th><th class="num">Amount</th><th class="num">Confirmations</th></tr></thead><tbody>
-        ${utxos.map((u) => { const k = `${u.txid}:${u.vout}`; return `<tr${u.why ? ' class="dim"' : ''}><td><label class="check"><input type="checkbox" data-k="${esc(k)}" ${selected.has(k) && !u.why ? 'checked' : ''} ${u.why ? 'disabled' : ''}></label></td><td>${esc(u.label || '')}${u.why ? ` <span class="coin-chip${u.locked && !u.inscriptions?.length && !u.runes?.length ? '' : ' ins'}">${esc(u.why)}</span>` : ''}<div class="addr muted">${esc(short(u.address, 12))}</div></td><td class="num">${esc(B(u.amount))}</td><td class="num">${int(u.confirmations)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="empty">No spendable coins.</td></tr>'}
+        ${utxos.map((u) => { const k = `${u.txid}:${u.vout}`; return `<tr${u.why ? ' class="dim"' : ''}><td><label class="check"><input type="checkbox" data-k="${esc(k)}" ${selected.has(k) && !u.why ? 'checked' : ''} ${u.why ? 'disabled' : ''}></label></td><td>${esc(u.label || '')}${u.why ? ` <span class="coin-chip${u.locked && !u.inscriptions?.length && !u.runes?.length ? '' : ' ins'}">${esc(u.why)}</span>` : u.checked === false && u.confirmations ? ' <span class="coin-chip warn">Not checked yet</span>' : ''}<div class="addr muted">${esc(short(u.address, 12))}</div></td><td class="num">${esc(B(u.amount))}</td><td class="num">${int(u.confirmations)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="empty">No spendable coins.</td></tr>'}
         </tbody></table></div>
         <p class="muted small" style="margin:8px 0 0">Coins with inscriptions or runes are protected and can\u2019t be spent from here. Manage them on the Coins page.</p>
         <div class="actions"><span class="muted mono" id="cc-total" style="margin-right:auto;align-self:center"></span><button class="btn" data-x="clear">Automatic</button><button class="btn primary" data-x="ok">Use selected</button></div>`,
@@ -214,6 +226,7 @@ export default {
       changeAddress: el('sd-change')?.value.trim() || null,
       psbtOnly,
       passphrase: passphrase || null,
+      allowUnchecked,
     });
 
     el('sd-psbt')?.addEventListener('click', async (ev) => {
@@ -221,7 +234,8 @@ export default {
       btn.disabled = true;
       try { if (!(await check(true))) return; } finally { btn.disabled = false; }
       try {
-        const r = await invoke('wallet_send', { request: request(true) });
+        let r;
+        try { r = await invoke('wallet_send', { request: request(true) }); } catch (err) { if (await uncheckedOk(err)) r = await invoke('wallet_send', { request: request(true) }); else throw err; }
         banner(`Unsigned transaction (PSBT) created. Sign it on the PSBT page or with your signing device. <button class="btn ghost small" id="sd-cp">Copy PSBT</button> <a href="#psbt" class="btn ghost small" id="sd-open">Open PSBT page</a>`, 'success');
         sessionStorage.setItem('gb-psbt', r.psbt || '');
         $('#sd-cp', root)?.addEventListener('click', () => copy(r.psbt));
@@ -274,10 +288,12 @@ export default {
       try { info = await rpc('getwalletinfo'); } catch { /* unknown: try without */ }
       const locked = info && info.unlocked_until !== undefined && info.unlocked_until <= Date.now() / 1000;
       el('sd-go').disabled = true; el('sd-go').textContent = 'Sending…';
+      const attempt = () => (locked
+        ? unlockDialog({ store, invoke }, { title: 'Unlock to send', why: `Enter your wallet passphrase to send <b>${esc(B(total, { mask: false }))}</b>. The wallet locks again right after.`, once: (pp) => invoke('wallet_send', { request: request(false, pp) }) })
+        : invoke('wallet_send', { request: request(false, undefined) }));
       try {
-        const r = locked
-          ? await unlockDialog({ store, invoke }, { title: 'Unlock to send', why: `Enter your wallet passphrase to send <b>${esc(B(total, { mask: false }))}</b>. The wallet locks again right after.`, once: (pp) => invoke('wallet_send', { request: request(false, pp) }) })
-          : await invoke('wallet_send', { request: request(false, undefined) });
+        let r;
+        try { r = await attempt(); } catch (err) { if (await uncheckedOk(err)) r = await attempt(); else throw err; }
         if (!r) return; // cancelled at the passphrase
         if (!alive) { toast('Payment sent', 'ok'); return; }
         const links = txUrls(r.txid).map((u, i) => `<button class="btn ghost small" data-open="${esc(u)}">Explorer ${i + 1} ↗</button>`).join('');
