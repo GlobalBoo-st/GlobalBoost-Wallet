@@ -160,7 +160,7 @@ fn status(app: TState<'_, App>) -> Value {
         "unlocked": app.session.lock().unwrap().is_some(),
         "server": st.server.clone().unwrap_or_else(|| DEFAULT_SERVER.into()),
         "currency": st.currency.clone().unwrap_or_else(|| "USD".into()),
-        "cache": st.cache.as_ref().map(summary),
+        "cache": st.cache.as_ref().map(|c| summary(c, &st.locked)),
         "pendingReveal": st.pending_reveal.as_ref().map(|p| json!({ "id": p.inscription_id, "error": p.error })),
         "version": env!("CARGO_PKG_VERSION"),
     })
